@@ -391,7 +391,7 @@ int ssl_hook_Access(request_rec *r)
                      !renegotiate && (n < sk_SSL_CIPHER_num(cipher_list));
                      n++)
                 {
-                    SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list, n);
+                    const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list, n);
 
                     if (sk_SSL_CIPHER_find(cipher_list_old, value) < 0) {
                         renegotiate = TRUE;
@@ -402,7 +402,7 @@ int ssl_hook_Access(request_rec *r)
                      !renegotiate && (n < sk_SSL_CIPHER_num(cipher_list_old));
                      n++)
                 {
-                    SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list_old, n);
+                    const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list_old, n);
 
                     if (sk_SSL_CIPHER_find(cipher_list, value) < 0) {
                         renegotiate = TRUE;
@@ -1491,10 +1491,15 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
             X509_NAME_print(bio, issuer, 0);
 
             BIO_printf(bio, ", lastUpdate: ");
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
             ASN1_UTCTIME_print(bio, X509_CRL_get_lastUpdate(crl));
-
             BIO_printf(bio, ", nextUpdate: ");
             ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
+#else
+            ASN1_UTCTIME_print(bio, X509_CRL_get0_lastUpdate(crl));
+            BIO_printf(bio, ", nextUpdate: ");
+            ASN1_UTCTIME_print(bio, X509_CRL_get0_nextUpdate(crl));
+#endif
 
             n = BIO_read(bio, buff, sizeof(buff) - 1);
             buff[n > 0 ? n : 0] = '\0';
@@ -1531,7 +1536,11 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
         /*
          * Check date of CRL to make sure it's not expired
          */
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
         i = X509_cmp_current_time(X509_CRL_get_nextUpdate(crl));
+#else
+        i = X509_cmp_current_time(X509_CRL_get0_nextUpdate(crl));
+#endif
 
         if (i == 0) {
             ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s,
@@ -1848,7 +1857,11 @@ int ssl_callback_NewSessionCacheEntry(SSL *ssl, SSL_SESSION *session)
  *  of our other Apache pre-forked server processes.
  */
 SSL_SESSION *ssl_callback_GetSessionCacheEntry(SSL *ssl,
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
                                                unsigned char *id,
+#else
+                                               const unsigned char *id,
+#endif
                                                int idlen, int *do_copy)
 {
     /* Get Apache context back through OpenSSL context */
@@ -1859,9 +1872,9 @@ SSL_SESSION *ssl_callback_GetSessionCacheEntry(SSL *ssl,
     /*
      * Try to retrieve the SSL_SESSION from the inter-process cache
      */
-    session = ssl_scache_retrieve(s, id, idlen);
+    session = ssl_scache_retrieve(s, (unsigned char *)id, idlen);
 
-    ssl_session_log(s, "GET", id, idlen,
+    ssl_session_log(s, "GET", (unsigned char *)id, idlen,
                     session ? "FOUND" : "MISSED",
                     session ? "reuse" : "renewal", 0);
 
@@ -1886,7 +1899,6 @@ void ssl_callback_DelSessionCacheEntry(SSL_CTX *ctx,
                                        SSL_SESSION *session)
 {
     server_rec *s;
-    SSLSrvConfigRec *sc;
     unsigned char *id;
     unsigned int idlen;
 
@@ -1897,7 +1909,6 @@ void ssl_callback_DelSessionCacheEntry(SSL_CTX *ctx,
         return; /* on server shutdown Apache is already gone */
     }
 
-    sc = mySrvConfig(s);
 
     /*
      * Remove the SSL_SESSION from the inter-process cache

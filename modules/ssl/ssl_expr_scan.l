@@ -39,6 +39,7 @@
 #include "ssl_expr_parse.h"
 
 #define YY_NO_UNPUT 1
+#define YY_NO_INPUT 1
 int yyinput(char *buf, int max_size);
 
 #undef  YY_INPUT

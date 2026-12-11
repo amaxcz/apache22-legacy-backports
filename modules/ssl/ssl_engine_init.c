@@ -376,16 +376,38 @@ static void ssl_init_ctx_protocol(server_rec *s,
 #endif
 #ifdef HAVE_TLSV1_X
     if (protocol == SSL_PROTOCOL_TLSV1_1) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
         method = mctx->pkp ?
             TLSv1_1_client_method() : /* proxy */
             TLSv1_1_server_method();  /* server */
         ctx = SSL_CTX_new(method);
+#else
+        method = mctx->pkp ?
+            TLS_client_method() : /* proxy */
+            TLS_server_method();  /* server */
+        ctx = SSL_CTX_new(method);
+        if (ctx) {
+            SSL_CTX_set_min_proto_version(ctx, TLS1_1_VERSION);
+            SSL_CTX_set_max_proto_version(ctx, TLS1_1_VERSION);
+        }
+#endif
     }
     else if (protocol == SSL_PROTOCOL_TLSV1_2) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
         method = mctx->pkp ?
             TLSv1_2_client_method() : /* proxy */
             TLSv1_2_server_method();  /* server */
         ctx = SSL_CTX_new(method);
+#else
+        method = mctx->pkp ?
+            TLS_client_method() : /* proxy */
+            TLS_server_method();  /* server */
+        ctx = SSL_CTX_new(method);
+        if (ctx) {
+            SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+            SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION);
+        }
+#endif
     }
     else
 #endif
@@ -980,7 +1002,7 @@ static void ssl_init_server_certs(server_rec *s,
      * or configure NIST P-256 (required to enable ECDHE for earlier versions)
      */
     else {
-#if defined(SSL_CTX_set_ecdh_auto)
+#if defined(SSL_CTX_set_ecdh_auto) && (OPENSSL_VERSION_NUMBER < 0x10100000L)
         SSL_CTX_set_ecdh_auto(mctx->ssl_ctx, 1);
 #else
         eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);

@@ -60,20 +60,28 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
      * cannot exactly determine the suffixes we try all possibilities.
      */
     if (geteuid() == 0 /* is superuser */) {
-        chown(mc->szSessionCacheDataFile, unixd_config.user_id, -1 /* no gid change */);
+        if (chown(mc->szSessionCacheDataFile, unixd_config.user_id, -1) < 0) {
+            /* best effort */
+        }
         if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_DIR, NULL),
                   unixd_config.user_id, -1) == -1) {
             if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".db", NULL),
-                      unixd_config.user_id, -1) == -1)
-                chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".dir", NULL),
-                      unixd_config.user_id, -1);
+                      unixd_config.user_id, -1) == -1) {
+                if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".dir", NULL),
+                          unixd_config.user_id, -1) < 0) {
+                    /* best effort */
+                }
+            }
         }
         if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_PAG, NULL),
                   unixd_config.user_id, -1) == -1) {
             if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".db", NULL),
-                      unixd_config.user_id, -1) == -1)
-                chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".pag", NULL),
-                      unixd_config.user_id, -1);
+                      unixd_config.user_id, -1) == -1) {
+                if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".pag", NULL),
+                          unixd_config.user_id, -1) < 0) {
+                    /* best effort */
+                }
+            }
         }
     }
 #endif

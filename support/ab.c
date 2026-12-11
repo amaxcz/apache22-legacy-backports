@@ -2230,7 +2230,11 @@ int main(int argc, const char * const argv[])
             meth = SSLv23_client_method();
 #endif
                 } else if (strncasecmp(optarg, "TLS1", 4) == 0) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
                     meth = TLSv1_client_method();
+#else
+                    meth = TLS_client_method();
+#endif
                 }
                 break;
 #endif
