@@ -45,6 +45,10 @@
 #include "ap_config.h"
 #include "httpd.h"
 #include "http_config.h"
+#include "http_connection.h"
+#if APR_HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 #include "http_protocol.h"
 #include "http_core.h"
 #include "http_log.h"      /* for errors in parse_htaccess */
@@ -1545,8 +1549,8 @@ static int fname_alphasort(const void *fn1, const void *fn2)
 }
 
 static int fname_valid(const char *fname) {
-    const unsigned char *c = fname;
-    unsigned char bad_dpkg[] = "*.dpkg*";
+    const unsigned char *c = (const unsigned char *)fname;
+    const char bad_dpkg[] = "*.dpkg*";
 
     if (!apr_isalnum(*c)) {
         return 0;
