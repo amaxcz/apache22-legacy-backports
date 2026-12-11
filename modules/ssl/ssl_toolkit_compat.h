@@ -57,6 +57,8 @@
  * using the same sames as the sslc functions
  */
 
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+#define IDCONST
 #define EVP_PKEY_key_type(k)              (EVP_PKEY_type(k->type))
 
 #define X509_NAME_get_entries(xs)         (xs->entries)
@@ -77,14 +79,28 @@
 #define SSL_SESSION_get_session_id(s)      (s->session_id)
 #define SSL_SESSION_get_session_id_length(s) (s->session_id_length)
 
-/**
- * Support for retrieving/overriding states
- */
 #ifndef SSL_get_state
 #define SSL_get_state(ssl) SSL_state(ssl)
 #endif
-
 #define SSL_set_state(ssl,val) (ssl)->state = val
+#define BIO_set_init(x,v)          ((x)->init=(v))
+#define BIO_get_data(x)            ((x)->ptr)
+#define BIO_set_data(x,v)          ((x)->ptr=(v))
+#define BIO_get_shutdown(x)        ((x)->shutdown)
+#define BIO_set_shutdown(x,v)      ((x)->shutdown=(v))
+#define DH_bits(x)                 (BN_num_bits((x)->p))
+#else
+#define IDCONST const
+#define EVP_PKEY_key_type(k)              (EVP_PKEY_base_id(k))
+#define X509_REVOKED_get_serialNumber(xs) ((ASN1_INTEGER *)X509_REVOKED_get0_serialNumber(xs))
+#define X509_get_signature_algorithm(xs) ((ASN1_OBJECT *)(X509_get0_tbs_sigalg(xs)->algorithm))
+#define X509_NAME_ENTRY_get_data_ptr(xs) ((unsigned char *)ASN1_STRING_get0_data(X509_NAME_ENTRY_get_data(xs)))
+#define X509_NAME_ENTRY_get_data_len(xs) (ASN1_STRING_length(X509_NAME_ENTRY_get_data(xs)))
+#define SSL_CIPHER_get_valid(s)            (1)
+#define SSL_ST_OK                          TLS_ST_OK
+#define SSL3_ST_SR_CLNT_HELLO_A            TLS_ST_SR_CLNT_HELLO
+#define SSL23_ST_SR_CLNT_HELLO_A           TLS_ST_SR_CLNT_HELLO
+#endif
 
 #define MODSSL_BIO_CB_ARG_TYPE const char
 #define MODSSL_CRYPTO_CB_ARG_TYPE const char
@@ -137,13 +153,20 @@ typedef int (modssl_read_bio_cb_fn)(char*,int,int,void*);
 
 #define modssl_free OPENSSL_free
 
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
 #define EVP_PKEY_reference_inc(pkey) \
    CRYPTO_add(&((pkey)->references), +1, CRYPTO_LOCK_X509_PKEY)
 
 #define X509_reference_inc(cert) \
    CRYPTO_add(&((cert)->references), +1, CRYPTO_LOCK_X509)
+#else
+#define EVP_PKEY_reference_inc(pkey) EVP_PKEY_up_ref(pkey)
+#define X509_reference_inc(cert) X509_up_ref(cert)
+#endif
 
+#ifndef OPENSSL_NO_EGD
 #define HAVE_SSL_RAND_EGD /* since 9.5.1 */
+#endif
 
 #define HAVE_SSL_X509V3_EXT_d2i
 

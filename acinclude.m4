@@ -458,7 +458,7 @@ if test "x$ap_ssltk_configured" = "x"; then
   liberrors=""
   if test "$ap_ssltk_type" = "openssl"; then
     AC_CHECK_HEADERS([openssl/engine.h])
-    AC_CHECK_FUNCS([SSLeay_version SSL_CTX_new], [], [liberrors="yes"])
+    AC_CHECK_FUNCS([SSL_CTX_new], [], [liberrors="yes"])
     AC_CHECK_FUNCS([ENGINE_init ENGINE_load_builtin_engines])
   else
     AC_CHECK_FUNCS([SSLC_library_version SSL_CTX_new], [], [liberrors="yes"])

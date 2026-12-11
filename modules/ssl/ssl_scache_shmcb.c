@@ -690,8 +690,34 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
                              "shmcb_subcache_retrieve internal error");
                 return NULL;
             }
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
             s_id = SSL_SESSION_get_session_id(pSession);
             s_idlen = SSL_SESSION_get_session_id_length(pSession);
+#else
+            {
+                unsigned int tmp_idlen = 0;
+                s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+                s_idlen = (int)tmp_idlen;
+            }
+#endif
+#else
+            unsigned int tmp_idlen = 0;
+            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+            s_idlen = (int)tmp_idlen;
+#endif
+#else
+            unsigned int tmp_idlen = 0;
+            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+            s_idlen = (int)tmp_idlen;
+#endif
+#else
+            unsigned int tmp_idlen = 0;
+            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+            s_idlen = (int)tmp_idlen;
+#endif
             if (s_idlen == idlen && memcmp(s_id, id, idlen) == 0) {
                 /* Found the matching session */
                 ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
@@ -749,8 +775,16 @@ static BOOL shmcb_subcache_remove(server_rec *s, SHMCBHeader *header,
                              "shmcb_subcache_remove internal error");
                 return FALSE;
             }
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
             s_id = SSL_SESSION_get_session_id(pSession);
             s_idlen = SSL_SESSION_get_session_id_length(pSession);
+#else
+            {
+                unsigned int tmp_idlen = 0;
+                s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+                s_idlen = (int)tmp_idlen;
+            }
+#endif
             if (s_idlen == idlen && memcmp(s_id, id, idlen) == 0) {
                 /* Found the matching session, remove it quietly. */
                 idx->removed = 1;

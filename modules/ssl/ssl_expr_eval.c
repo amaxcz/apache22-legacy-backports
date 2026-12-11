@@ -230,7 +230,7 @@ apr_array_header_t *ssl_extlist_by_oid(request_rec *r, const char *oidstr)
     for (j = 0; j < count; j++) {
         X509_EXTENSION *ext = X509_get_ext(xs, j);
 
-        if (OBJ_cmp(ext->object, oid) == 0) {
+        if (OBJ_cmp(X509_EXTENSION_get_object(ext), oid) == 0) {
             BIO *bio = BIO_new(BIO_s_mem());
 
             if (X509V3_EXT_print(bio, ext, 0, 0) == 1) {

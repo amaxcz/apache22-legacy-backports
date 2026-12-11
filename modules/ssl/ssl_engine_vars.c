@@ -291,10 +291,16 @@ static char *ssl_var_lookup_ssl(apr_pool_t *p, conn_rec *c, char *var)
         char buf[SSL_SESSION_ID_STRING_LEN];
         SSL_SESSION *pSession = SSL_get_session(ssl);
         if (pSession) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
             result = apr_pstrdup(p, SSL_SESSION_id2sz(
                                      SSL_SESSION_get_session_id(pSession),
                                      SSL_SESSION_get_session_id_length(pSession),
                                      buf, sizeof(buf)));
+#else
+            unsigned int idlen = 0;
+            const unsigned char *id = SSL_SESSION_get_id(pSession, &idlen);
+            result = apr_pstrdup(p, SSL_SESSION_id2sz((unsigned char *)id, (int)idlen, buf, sizeof(buf)));
+#endif
         }
     }
     else if (ssl != NULL && strlen(var) >= 6 && strcEQn(var, "CIPHER", 6)) {
@@ -396,7 +402,13 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
         resdup = FALSE;
     }
     else if (strcEQ(var, "A_KEY")) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
         nid = OBJ_obj2nid((ASN1_OBJECT *)X509_get_key_algorithm(xs));
+#else
+        ASN1_OBJECT *paoid = NULL;
+        X509_PUBKEY_get0_param(&paoid, NULL, NULL, NULL, X509_get_X509_PUBKEY(xs));
+        nid = paoid ? OBJ_obj2nid(paoid) : NID_undef;
+#endif
         result = apr_pstrdup(p,
                              (nid == NID_undef) ? "UNKNOWN" : OBJ_nid2ln(nid));
         resdup = FALSE;
@@ -458,11 +470,16 @@ static char *ssl_var_lookup_ssl_cert_dn(apr_pool_t *p, X509_NAME *xsname, char *
     for (i = 0; ssl_var_lookup_ssl_cert_dn_rec[i].name != NULL; i++) {
         if (strEQn(var, ssl_var_lookup_ssl_cert_dn_rec[i].name, varlen)
             && strlen(ssl_var_lookup_ssl_cert_dn_rec[i].name) == varlen) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
             for (j = 0; j < sk_X509_NAME_ENTRY_num((STACK_OF(X509_NAME_ENTRY) *)
                                                  X509_NAME_get_entries(xsname));
                  j++) {
                 xsne = sk_X509_NAME_ENTRY_value((STACK_OF(X509_NAME_ENTRY) *)
                                              X509_NAME_get_entries(xsname), j);
+#else
+            for (j = 0; j < X509_NAME_entry_count(xsname); j++) {
+                xsne = X509_NAME_get_entry(xsname, j);
+#endif
 
                 n =OBJ_obj2nid((ASN1_OBJECT *)X509_NAME_ENTRY_get_object(xsne));
 
@@ -688,7 +705,9 @@ static char *ssl_var_lookup_ssl_version(apr_pool_t *p, char *var)
 static void extract_dn(apr_table_t *t, apr_hash_t *nids, const char *pfx, 
                        X509_NAME *xn, apr_pool_t *p)
 {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     STACK_OF(X509_NAME_ENTRY) *ents = X509_NAME_get_entries(xn);
+#endif
     X509_NAME_ENTRY *xsne;
     apr_hash_t *count;
     int i, nid;
@@ -698,10 +717,17 @@ static void extract_dn(apr_table_t *t, apr_hash_t *nids, const char *pfx,
     count = apr_hash_make(p);
 
     /* For each RDN... */
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     for (i = 0; i < sk_X509_NAME_ENTRY_num(ents); i++) {
          const char *tag;
 
          xsne = sk_X509_NAME_ENTRY_value(ents, i);
+#else
+    for (i = 0; i < X509_NAME_entry_count(xn); i++) {
+         const char *tag;
+
+         xsne = X509_NAME_get_entry(xn, i);
+#endif
 
          /* Retrieve the nid, and check whether this is one of the nids
           * which are to be extracted. */
@@ -804,7 +830,7 @@ const char *ssl_ext_lookup(apr_pool_t *p, conn_rec *c, int peer,
     for (j = 0; j < count; j++) {
         X509_EXTENSION *ext = X509_get_ext(xs, j);
 
-        if (OBJ_cmp(ext->object, oid) == 0) {
+        if (OBJ_cmp(X509_EXTENSION_get_object(ext), oid) == 0) {
             BIO *bio = BIO_new(BIO_s_mem());
 
             if (X509V3_EXT_print(bio, ext, 0, 0) == 1) {
@@ -836,7 +862,11 @@ static char *ssl_var_lookup_ssl_compress_meth(SSL *ssl)
     SSL_SESSION *pSession = SSL_get_session(ssl);
 
     if (pSession) {
+        #if OPENSSL_VERSION_NUMBER < 0x10100000L
         switch (pSession->compress_meth) {
+#else
+        switch (SSL_SESSION_get_compress_id(pSession)) {
+#endif
         case 0:
             /* default "NULL" already set */
             break;
