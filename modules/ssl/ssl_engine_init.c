@@ -675,12 +675,14 @@ static void ssl_init_ctx_cert_chain(server_rec *s,
         }
     }
 
+    ERR_clear_error();
     n = SSL_CTX_use_certificate_chain(mctx->ssl_ctx,
                                       (char *)chain,
                                       skip_first, NULL);
     if (n < 0) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                 "Failed to configure CA certificate chain!");
+        ERR_print_errors_fp(stderr);
         ssl_die();
     }
 
