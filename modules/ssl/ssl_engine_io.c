@@ -1132,6 +1132,25 @@ static int ssl_io_filter_connect(ssl_filter_ctx_t *filter_ctx)
         if ((sc->proxy_ssl_check_peer_cn == SSL_ENABLED_TRUE)
             && ((hostname_note =
                  apr_table_get(c->notes, "proxy-request-hostname")) != NULL)) {
+#if OPENSSL_VERSION_NUMBER >= 0x10002000L
+            X509 *peer_cert = SSL_get_peer_certificate(filter_ctx->pssl);
+            int host_ok = 0;
+
+            apr_table_unset(c->notes, "proxy-request-hostname");
+            if (peer_cert) {
+                host_ok = (X509_check_host(peer_cert, hostname_note,
+                                           strlen(hostname_note), 0, NULL) == 1);
+                X509_free(peer_cert);
+            }
+            if (!host_ok) {
+                ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, c,
+                              "SSL Proxy: Peer certificate hostname mismatch:"
+                              " Requested hostname: %s", hostname_note);
+                ssl_filter_io_shutdown(filter_ctx, c, 1);
+                apr_table_set(c->notes, "SSL_connect_rv", "err");
+                return HTTP_BAD_GATEWAY;
+            }
+#else
             const char *hostname;
 
             hostname = ssl_var_lookup(NULL, server, c, NULL,
@@ -1142,11 +1161,11 @@ static int ssl_io_filter_connect(ssl_filter_ctx_t *filter_ctx)
                               "SSL Proxy: Peer certificate CN mismatch:"
                               " Certificate CN: %s Requested hostname: %s",
                               hostname, hostname_note);
-                /* ensure that the SSL structures etc are freed, etc: */
                 ssl_filter_io_shutdown(filter_ctx, c, 1);
                 apr_table_set(c->notes, "SSL_connect_rv", "err");
                 return HTTP_BAD_GATEWAY;
             }
+#endif
         }
 
         apr_table_set(c->notes, "SSL_connect_rv", "ok");
@@ -1371,6 +1390,10 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
     apr_size_t len = sizeof(inctx->buffer);
     int is_init = (mode == AP_MODE_INIT);
 
+    if (readbytes < 0) {
+        return APR_EINVAL;
+    }
+
     if (f->c->aborted) {
         /* XXX: Ok, if we aborted, we ARE at the EOS.  We also have
          * aborted.  This 'double protection' is probably redundant,
@@ -1414,7 +1437,7 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
         inctx->mode == AP_MODE_SPECULATIVE) {
         /* Protected from truncation, readbytes < MAX_SIZE_T
          * FIXME: No, it's *not* protected.  -- jre */
-        if (readbytes < len) {
+        if ((apr_uint64_t)readbytes < (apr_uint64_t)len) {
             len = (apr_size_t)readbytes;
         }
         status = ssl_io_input_read(inctx, inctx->buffer, &len);

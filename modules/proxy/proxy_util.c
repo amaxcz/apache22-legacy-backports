@@ -203,9 +203,9 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
 
     for (i = 0, j = 0; i < len; i++, j++) {
 /* always handle '/' first */
-        ch = x[i];
-        if (strchr(reserved, ch)) {
-            y[j] = ch;
+        ch = (unsigned char)x[i];
+        if (ch != 0 && strchr(reserved, ch)) {
+            y[j] = (char)ch;
             continue;
         }
 /*
@@ -213,10 +213,10 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
  * unless specifically forced
  */
         if ((forcedec || (proxyreq && proxyreq != PROXYREQ_REVERSE)) && ch == '%') {
-            if (!apr_isxdigit(x[i + 1]) || !apr_isxdigit(x[i + 2])) {
+            if (i + 2 >= len || !apr_isxdigit(x[i + 1]) || !apr_isxdigit(x[i + 2])) {
                 return NULL;
             }
-            ch = ap_proxy_hex2c(&x[i + 1]);
+            ch = (unsigned char)ap_proxy_hex2c(&x[i + 1]);
             i += 2;
             if (ch != 0 && strchr(reserved, ch)) {  /* keep it encoded */
                 ap_proxy_c2hex(ch, &y[j]);
@@ -225,12 +225,12 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
             }
         }
 /* recode it, if necessary */
-        if (!apr_isalnum(ch) && !strchr(allowed, ch)) {
+        if (ch == 0 || (!apr_isalnum(ch) && !strchr(allowed, ch))) {
             ap_proxy_c2hex(ch, &y[j]);
             j += 2;
         }
         else {
-            y[j] = ch;
+            y[j] = (char)ch;
         }
     }
     y[j] = '\0';
@@ -2049,6 +2049,18 @@ PROXY_DECLARE(int) ap_proxy_release_connection(const char *proxy_function,
     return OK;
 }
 
+static apr_status_t proxy_forward_auth_cleanup(void *data)
+{
+    char *auth = (char *)data;
+    if (auth) {
+        volatile unsigned char *vp = (volatile unsigned char *)auth;
+        while (*vp) {
+            *vp++ = 0;
+        }
+    }
+    return APR_SUCCESS;
+}
+
 PROXY_DECLARE(int)
 ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
                               proxy_server_conf *conf,
@@ -2112,6 +2124,7 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
          (r->connection->keepalives &&
          (r->proxyreq == PROXYREQ_PROXY || r->proxyreq == PROXYREQ_REVERSE) &&
          (strcasecmp(conn->hostname, uri->hostname) != 0) ) ) {
+        conn->forward = NULL;
         if (proxyname) {
             conn->hostname = apr_pstrdup(conn->pool, proxyname);
             conn->port = proxyport;
@@ -2124,23 +2137,20 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
             if (conn->is_ssl) {
                 const char *proxy_auth;
 
-                forward_info *forward = apr_pcalloc(conn->pool, sizeof(forward_info));
+                forward_info *forward = apr_pcalloc(r->pool, sizeof(forward_info));
                 conn->forward = forward;
                 forward->use_http_connect = 1;
-                forward->target_host = apr_pstrdup(conn->pool, uri->hostname);
+                forward->target_host = apr_pstrdup(r->pool, uri->hostname);
                 forward->target_port = uri->port;
-                /* Do we want to pass Proxy-Authorization along?
-                 * If we haven't used it, then YES
-                 * If we have used it then MAYBE: RFC2616 says we MAY propagate it.
-                 * So let's make it configurable by env.
-                 * The logic here is the same used in mod_proxy_http.
-                 */
                 proxy_auth = apr_table_get(r->headers_in, "Proxy-Authorization");
                 if (proxy_auth != NULL &&
                     proxy_auth[0] != '\0' &&
                     r->user == NULL && /* we haven't yet authenticated */
                     apr_table_get(r->subprocess_env, "Proxy-Chain-Auth")) {
-                    forward->proxy_auth = apr_pstrdup(conn->pool, proxy_auth);
+                    forward->proxy_auth = apr_pstrdup(r->pool, proxy_auth);
+                    apr_pool_cleanup_register(r->pool, (void *)forward->proxy_auth,
+                                              proxy_forward_auth_cleanup,
+                                              apr_pool_cleanup_null);
                 }
             }
         }

@@ -69,7 +69,18 @@ static int set_group_privs(void)
 
         if (unixd_config.user_name[0] == '#') {
             struct passwd *ent;
-            uid_t uid = atoi(&unixd_config.user_name[1]);
+            char *endp = NULL;
+            apr_int64_t uid_val;
+            uid_t uid;
+
+            errno = 0;
+            uid_val = apr_strtoi64(&unixd_config.user_name[1], &endp, 10);
+            if (errno != 0 || endp == &unixd_config.user_name[1] || *endp != '\0' || uid_val < 0) {
+                ap_log_error(APLOG_MARK, APLOG_ALERT, 0, NULL,
+                             "Invalid numeric User id: %s", unixd_config.user_name);
+                return -1;
+            }
+            uid = (uid_t)uid_val;
 
             if ((ent = getpwuid(uid)) == NULL) {
                 ap_log_error(APLOG_MARK, APLOG_ALERT, errno, NULL,

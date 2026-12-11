@@ -1191,10 +1191,13 @@ static const char *gen_nonce(apr_pool_t *p, apr_time_t now, const char *opaque,
         t.time = now;
     }
     else if (otn_counter) {
-        /* this counter is not synch'd, because it doesn't really matter
-         * if it counts exactly.
-         */
+        if (opaque_lock) {
+            apr_global_mutex_lock(opaque_lock);
+        }
         t.time = ++(*otn_counter);
+        if (opaque_lock) {
+            apr_global_mutex_unlock(opaque_lock);
+        }
     }
     else {
         /* XXX: WHAT IS THIS CONSTANT? */
@@ -1434,7 +1437,7 @@ static int check_and_record_nonce(request_rec *r, digest_header_rec *resp,
         errno = 0;
         nc_val = strtol(snc, &endptr, 16);
         if (!apr_isxdigit(*snc) || errno == ERANGE || nc_val < 0 ||
-            (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
+            *endptr != '\0') {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "Digest: invalid nc %s received - not a number", snc);
             return note_digest_auth_failure(r, conf, resp, 0);
@@ -1480,12 +1483,11 @@ static int check_nonce(request_rec *r, digest_header_rec *resp,
         return note_digest_auth_failure(r, conf, resp, 1);
     }
 
+    memset(&nonce_time, 0, sizeof(nonce_time));
     tmp = resp->nonce[NONCE_TIME_LEN];
     resp->nonce[NONCE_TIME_LEN] = '\0';
-    len = apr_base64_decode_binary(nonce_time.arr, resp->nonce);
     gen_nonce_hash(hash, resp->nonce, resp->opaque, r->server, conf);
     resp->nonce[NONCE_TIME_LEN] = tmp;
-    resp->nonce_time = nonce_time.time;
 
     if (!digest_consttime_equals(hash, resp->nonce+NONCE_TIME_LEN, NONCE_HASH_LEN)) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -1493,6 +1495,12 @@ static int check_nonce(request_rec *r, digest_header_rec *resp,
                       resp->nonce);
         return note_digest_auth_failure(r, conf, resp, 1);
     }
+
+    tmp = resp->nonce[NONCE_TIME_LEN];
+    resp->nonce[NONCE_TIME_LEN] = '\0';
+    len = apr_base64_decode_binary(nonce_time.arr, resp->nonce);
+    resp->nonce[NONCE_TIME_LEN] = tmp;
+    resp->nonce_time = nonce_time.time;
 
     dt = r->request_time - nonce_time.time;
     if (conf->nonce_lifetime > 0 && dt < 0) {

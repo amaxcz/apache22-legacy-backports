@@ -192,6 +192,10 @@ static apr_status_t uldap_connection_cleanup(void *param)
 
         /* free the username and password */
         if (ldc->bindpw) {
+            volatile unsigned char *vp = (volatile unsigned char *)ldc->bindpw;
+            while (*vp) {
+                *vp++ = 0;
+            }
             free((void*)ldc->bindpw);
         }
         if (ldc->binddn) {

@@ -35,7 +35,6 @@
 **  _________________________________________________________________
 */
 
-static int ssl_rand_choosenum(int, int);
 static int ssl_rand_feedfp(apr_pool_t *, apr_file_t *, int);
 
 int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
@@ -44,10 +43,9 @@ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
     apr_array_header_t *apRandSeed;
     ssl_randseed_t *pRandSeeds;
     ssl_randseed_t *pRandSeed;
-    unsigned char stackdata[256];
     int nReq, nDone;
     apr_file_t *fp;
-    int i, n, l;
+    int i, l;
 
     mc = myModConfig(s);
     nReq  = 0;
@@ -115,11 +113,11 @@ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
                 nDone += l;
 
                 /*
-                 * seed in some current state of the run-time stack (128 bytes)
+                 * seed from OS CSPRNG via RAND_poll() instead of uninitialized stack
                  */
-                n = ssl_rand_choosenum(0, sizeof(stackdata)-128-1);
-                RAND_seed(stackdata+n, 128);
-                nDone += 128;
+                if (RAND_poll() == 1) {
+                    nDone += 128;
+                }
 
             }
         }
@@ -164,16 +162,4 @@ static int ssl_rand_feedfp(apr_pool_t *p, apr_file_t *fp, int nReq)
     return nDone;
 }
 
-static int ssl_rand_choosenum(int l, int h)
-{
-    int i;
-    char buf[50];
-
-    apr_snprintf(buf, sizeof(buf), "%.0f",
-                 (((double)(rand()%RAND_MAX)/RAND_MAX)*(h-l)));
-    i = atoi(buf)+1;
-    if (i < l) i = l;
-    if (i > h) i = h;
-    return i;
-}
 

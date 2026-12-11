@@ -117,9 +117,16 @@ static void to64(char *s, unsigned long v, int n)
 
 static void generate_salt(char *s, size_t size)
 {
-    static unsigned char tbl[] = 
+    static unsigned char tbl[] =
         "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    unsigned char rnd[32];
     size_t i;
+    if (size <= sizeof(rnd) && apr_generate_random_bytes(rnd, size) == APR_SUCCESS) {
+        for (i = 0; i < size; ++i) {
+            s[i] = tbl[rnd[i] & 63];
+        }
+        return;
+    }
     for (i = 0; i < size; ++i) {
         int idx = (int) (64.0 * rand() / (RAND_MAX + 1.0));
         s[i] = tbl[idx];

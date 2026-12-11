@@ -586,9 +586,9 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
 
             /* Nuke trailing whitespace */
 
-            char *endp = l + strlen(l) - 1;
-            while (endp > l && apr_isspace(*endp)) {
-                *endp-- = '\0';
+            apr_size_t len = strlen(l);
+            while (len > 0 && apr_isspace(l[len - 1])) {
+                l[--len] = '\0';
             }
 
             tmp = apr_pstrdup(r->pool, l);

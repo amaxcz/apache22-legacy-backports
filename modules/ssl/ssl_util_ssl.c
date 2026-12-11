@@ -387,10 +387,13 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
         if (nid == NID_commonName) {
             data_ptr = X509_NAME_ENTRY_get_data_ptr(xsne);
             data_len = X509_NAME_ENTRY_get_data_len(xsne);
-            *cppCN = apr_palloc(p, data_len+1);
-            apr_cpystrn(*cppCN, (char *)data_ptr, data_len+1);
+            if (data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
+                return FALSE;
+            }
+            *cppCN = apr_palloc(p, (apr_size_t)data_len + 1);
+            memcpy(*cppCN, data_ptr, (size_t)data_len);
             (*cppCN)[data_len] = NUL;
-            ap_xlate_proto_from_ascii(*cppCN, data_len);
+            ap_xlate_proto_from_ascii(*cppCN, (apr_size_t)data_len);
             return TRUE;
         }
     }

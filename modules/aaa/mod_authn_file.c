@@ -101,6 +101,13 @@ static authn_status check_password(request_rec *r, const char *user,
         }
     }
     ap_cfg_closefile(f);
+    {
+        volatile unsigned char *vp = (volatile unsigned char *)l;
+        apr_size_t n = sizeof(l);
+        while (n--) {
+            *vp++ = 0;
+        }
+    }
 
     if (!file_password) {
         return AUTH_USER_NOT_FOUND;

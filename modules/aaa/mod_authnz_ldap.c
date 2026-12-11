@@ -214,7 +214,12 @@ static void authn_ldap_build_filter(char *filtbuf,
     char *outbuf;
 
     if (sent_user != NULL) {
-        user = apr_pstrdup (r->pool, sent_user);
+        if (sent_user == NULL) {
+        filtbuf[0] = '\0';
+        return;
+    }
+
+    user = apr_pstrdup (r->pool, sent_user);
     }
     else
         return;
@@ -556,6 +561,10 @@ static int authz_ldap_check_user_access(request_rec *r)
     require_line *reqs = reqs_arr ? (require_line *)reqs_arr->elts : NULL;
 
     register int x;
+
+    if (!reqs_arr || reqs_arr->nelts == 0) {
+        return DECLINED;
+    }
     const char *t;
     char *w, *value;
     int method_restricted = 0;
@@ -616,19 +625,19 @@ static int authz_ldap_check_user_access(request_rec *r)
      * If there are no elements in the group attribute array, the default should be
      * member and uniquemember; populate the array now.
      */
+#if APR_HAS_THREADS
+    apr_thread_mutex_lock(sec->lock);
+#endif
     if (sec->groupattr->nelts == 0) {
         struct mod_auth_ldap_groupattr_entry_t *grp;
-#if APR_HAS_THREADS
-        apr_thread_mutex_lock(sec->lock);
-#endif
         grp = apr_array_push(sec->groupattr);
         grp->name = "member";
         grp = apr_array_push(sec->groupattr);
         grp->name = "uniquemember";
-#if APR_HAS_THREADS
-        apr_thread_mutex_unlock(sec->lock);
-#endif
     }
+#if APR_HAS_THREADS
+    apr_thread_mutex_unlock(sec->lock);
+#endif
 
     /*
      * If we have been authenticated by some other module than mod_auth_ldap,
@@ -640,7 +649,8 @@ static int authz_ldap_check_user_access(request_rec *r)
     if ((!r->user) || (strlen(r->user) == 0)) {
         ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
             "ldap authorize: Userid is blank, AuthType=%s",
-            r->ap_auth_type);
+            r->ap_auth_type ? r->ap_auth_type : "(none)");
+        return sec->auth_authoritative ? HTTP_UNAUTHORIZED : DECLINED;
     }
 
     if(!req) {

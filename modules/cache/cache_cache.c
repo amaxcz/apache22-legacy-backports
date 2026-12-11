@@ -117,12 +117,18 @@ void cache_insert(cache_cache_t* c, void *entry)
     long priority;
 
     c->set_pri(c->queue_clock, entry);
+    if (c->max_entries == 0 || c->size_entry(entry) > c->max_size) {
+        return;
+    }
+
     /* FIX: check if priority of bottom item is greater than inserted one */
     while ((cache_pq_size(c->pq) >= c->max_entries) ||
             ((c->current_size + c->size_entry(entry)) > c->max_size)) {
 
         ejected = cache_pq_pop(c->pq);
-        /* FIX: If ejected is NULL, we'll segfault here */
+        if (!ejected) {
+            break;
+        }
         priority = c->get_pri(ejected);
 
         if (c->queue_clock > priority)

@@ -226,6 +226,9 @@ static void do_pattmatch(ap_filter_t *f, apr_bucket *inb,
                         /* first, grab the replacement string */
                         repl = ap_pregsub(tmp_pool, script->replacement, p,
                                           AP_MAX_REG_MATCH, regm);
+                        if (!repl) {
+                            break;
+                        }
                         if (script->flatten && !force_quick) {
                             SEDSCAT(s1, s2, tmp_pool, p, regm[0].rm_so, repl);
                         }
@@ -237,10 +240,9 @@ static void do_pattmatch(ap_filter_t *f, apr_bucket *inb,
                                              f->r->connection->bucket_alloc);
                             APR_BUCKET_INSERT_BEFORE(b, tmp_b);
                         }
-                        /*
-                         * reset to past what we just did. buff now maps to b
-                         * again
-                         */
+                        if (regm[0].rm_eo == 0) {
+                            break;
+                        }
                         p += regm[0].rm_eo;
                     }
                     if (script->flatten && s1 && !force_quick) {

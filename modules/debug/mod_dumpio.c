@@ -64,8 +64,11 @@ static void dumpit(ap_filter_t *f, apr_bucket *b)
         apr_size_t nbytes;
         char *obuf;
         if (apr_bucket_read(b, &buf, &nbytes, APR_BLOCK_READ) == APR_SUCCESS) {
-            if (nbytes) {
-                obuf = malloc(nbytes+1);    /* use pool? */
+            if (nbytes && nbytes < APR_SIZE_MAX) {
+                obuf = malloc(nbytes + 1);    /* use pool? */
+                if (!obuf) {
+                    return;
+                }
                 memcpy(obuf, buf, nbytes);
 #if APR_CHARSET_EBCDIC
                 ap_xlate_proto_from_ascii(obuf, nbytes);
@@ -76,7 +79,7 @@ static void dumpit(ap_filter_t *f, apr_bucket *b)
                      f->frec->name,
                      (APR_BUCKET_IS_METADATA(b)) ? "metadata" : "data",
                      b->type->name,
-                     obuf);
+                     ap_escape_logitem(c->pool, obuf));
                 free(obuf);
             }
         } else {

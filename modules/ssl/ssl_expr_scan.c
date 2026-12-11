@@ -834,8 +834,14 @@ YY_RULE_SETUP
 #line 109 "ssl_expr_scan.l"
 {
     char *cp = yytext;
-    while (*cp != NUL)
+    while (*cp != NUL) {
+        if (cpStr >= caStr + sizeof(caStr) - 1) {
+            *cpStr = NUL;
+            ssl_expr_error = "String literal exceeds maximum length";
+            return 0;
+        }
         *cpStr++ = *cp++;
+    }
 }
         YY_BREAK
 case 14:

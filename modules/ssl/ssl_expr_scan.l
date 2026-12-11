@@ -108,8 +108,14 @@ int yyinput(char *buf, int max_size);
 }
 <str>[^\\\n\"]+ {
     char *cp = yytext;
-    while (*cp != NUL)
+    while (*cp != NUL) {
+        if (cpStr >= caStr + sizeof(caStr) - 1) {
+            *cpStr = NUL;
+            ssl_expr_error = "String literal exceeds maximum length";
+            return 0;
+        }
         *cpStr++ = *cp++;
+    }
 }
 <str>. {
     *cpStr++ = yytext[1];
