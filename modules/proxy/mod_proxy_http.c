@@ -1251,7 +1251,10 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
      * Read header lines until we get the empty separator line, a read error,
      * the connection closes (EOF), or we timeout.
      */
-    while ((len = ap_getline(buffer, size, rr, 1)) > 0) {
+    while ((len = ap_getline(buffer, size, rr, 1)) >= 0) {
+        if (len == 0) {
+            break;
+        }
 
         if (!(value = strchr(buffer, ':'))) {     /* Find the colon separator */
 
@@ -1325,9 +1328,14 @@ end)
                     >= MAX_STRING_LEN - 1) {
                 /* soak up the extra data */
             }
-            if (len == 0) /* time to exit the larger loop as well */
+            if (len <= 0) /* time to exit the larger loop as well */
                 break;
         }
+    }
+    if (len < 0) {
+        ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,
+                     "proxy: Error reading headers from backend");
+        r->headers_out = NULL;
     }
 }
 
