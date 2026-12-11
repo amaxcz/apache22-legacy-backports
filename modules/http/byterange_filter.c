@@ -274,10 +274,10 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
         boundary = apr_psprintf(r->pool, "%" APR_UINT64_T_HEX_FMT "%lx",
                                 (apr_uint64_t)r->request_time, c->id);
 
-        ap_set_content_type(r, apr_pstrcat(r->pool, "multipart",
-                                           use_range_x(r) ? "/x-" : "/",
-                                           "byteranges; boundary=",
-                                           boundary, NULL));
+        ap_set_content_type_ex(r, apr_pstrcat(r->pool, "multipart",
+                                              use_range_x(r) ? "/x-" : "/",
+                                              "byteranges; boundary=",
+                                              boundary, NULL), 1);
 
         if (strcasecmp(orig_ct, NO_CONTENT_TYPE)) {
             bound_head = apr_pstrcat(r->pool,

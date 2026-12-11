@@ -1712,10 +1712,10 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
         proxy_dir_conf *dconf = ap_get_module_config(r->per_dir_config,
                                                      &proxy_module);
 
-        ap_set_content_type(r, apr_pstrcat(p, "text/html;charset=",
-                                           dconf->ftp_directory_charset ?
-                                           dconf->ftp_directory_charset :
-                                           "ISO-8859-1",  NULL));
+        ap_set_content_type_ex(r, apr_pstrcat(p, "text/html;charset=",
+                                              dconf->ftp_directory_charset ?
+                                              dconf->ftp_directory_charset :
+                                              "ISO-8859-1",  NULL), 1);
     }
     else {
         if (r->content_type) {
@@ -1723,7 +1723,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
                      "proxy: FTP: Content-Type set to %s", r->content_type);
         }
         else {
-            ap_set_content_type(r, ap_default_type(r));
+            ap_set_content_type_ex(r, ap_default_type(r), 1);
         }
         if (xfer_type != 'A' && size != NULL) {
             /* We "trust" the ftp server to really serve (size) bytes... */
