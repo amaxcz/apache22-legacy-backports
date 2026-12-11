@@ -680,6 +680,7 @@ int ssl_hook_Access(request_rec *r)
 
         if (renegotiate_quick) {
             STACK_OF(X509) *cert_stack;
+            BOOL own_cert_stack = FALSE;
 
             /* perform just a manual re-verification of the peer */
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
@@ -697,13 +698,21 @@ int ssl_hook_Access(request_rec *r)
                  * we put it back here for the purpose of quick_renegotiation.
                  */
                 cert_stack = sk_X509_new_null();
-                sk_X509_push(cert_stack, MODSSL_PCHAR_CAST cert);
+                if (cert_stack) {
+                    sk_X509_push(cert_stack, MODSSL_PCHAR_CAST cert);
+                    own_cert_stack = TRUE;
+                }
             }
 
             if (!cert_stack || (sk_X509_num(cert_stack) == 0)) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Cannot find peer certificate chain");
-
+                if (own_cert_stack) {
+                    sk_X509_pop_free(cert_stack, X509_free);
+                }
+                else if (cert) {
+                    X509_free(cert);
+                }
                 return HTTP_FORBIDDEN;
             }
 
@@ -712,7 +721,12 @@ int ssl_hook_Access(request_rec *r)
             {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Cannot find certificate storage");
-
+                if (own_cert_stack) {
+                    sk_X509_pop_free(cert_stack, X509_free);
+                }
+                else if (cert) {
+                    X509_free(cert);
+                }
                 return HTTP_FORBIDDEN;
             }
 
@@ -722,6 +736,17 @@ int ssl_hook_Access(request_rec *r)
 
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
             cert_store_ctx_p = X509_STORE_CTX_new();
+            if (!cert_store_ctx_p) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Cannot allocate X509_STORE_CTX");
+                if (own_cert_stack) {
+                    sk_X509_pop_free(cert_stack, X509_free);
+                }
+                else if (cert && cert != sk_X509_value(cert_stack, 0)) {
+                    X509_free(cert);
+                }
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
 #endif
             X509_STORE_CTX_init(cert_store_ctx_p, cert_store, cert, cert_stack);
             depth = SSL_get_verify_depth(ssl);
@@ -747,9 +772,12 @@ int ssl_hook_Access(request_rec *r)
             X509_STORE_CTX_free(cert_store_ctx_p);
 #endif
 
-            if (cert_stack != SSL_get_peer_cert_chain(ssl)) {
-                /* we created this ourselves, so free it */
+            if (own_cert_stack) {
+                /* we created this ourselves, so free it (also frees cert) */
                 sk_X509_pop_free(cert_stack, X509_free);
+            }
+            else if (cert && cert != sk_X509_value(cert_stack, 0)) {
+                X509_free(cert);
             }
         }
         else {

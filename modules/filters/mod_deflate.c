@@ -659,6 +659,9 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
         /* initialize deflate output buffer */
         ctx->stream.next_out = ctx->buffer;
         ctx->stream.avail_out = c->bufferSize;
+        ctx->libz_end_func = inflateEnd;
+        apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
+                                  apr_pool_cleanup_null);
     }
 
     while (!APR_BRIGADE_EMPTY(bb))
@@ -773,7 +776,12 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
         }
 
         /* read */
-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+        {
+            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
+        }
 
         /* This crc32 function is from zlib. */
         ctx->crc = crc32(ctx->crc, (const Bytef *)data, len);
@@ -917,6 +925,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         /* initialize deflate output buffer */
         ctx->stream.next_out = ctx->buffer;
         ctx->stream.avail_out = c->bufferSize;
+        ctx->libz_end_func = inflateEnd;
+        apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
+                                  apr_pool_cleanup_null);
 
         apr_brigade_cleanup(ctx->bb);
     }
@@ -984,7 +995,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             }
 
             /* read */
-            apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
+            rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
 
             /* pass through zlib inflate. */
             ctx->stream.next_in = (unsigned char *)data;
@@ -1311,7 +1325,12 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
         }
 
         /* read */
-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+        {
+            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
+        }
 
         /* first bucket contains zlib header */
         if (!ctx->inflate_init++) {

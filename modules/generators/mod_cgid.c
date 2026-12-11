@@ -663,7 +663,11 @@ static int cgid_server(void *data)
         }
     }
 
-    unixd_setup_child(); /* if running as root, switch to configured user/group */
+    if (unixd_setup_child()) { /* if running as root, switch to configured user/group */
+        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, main_server,
+                     "cgid: couldn't drop privileges");
+        return errno ? errno : 1;
+    }
 
     while (!daemon_should_exit) {
         int errfileno = STDERR_FILENO;

@@ -585,7 +585,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
                               ap_escape_html(p, filename), "</a>\n", NULL);
         }
         else {
-            strcat(ctx->buffer, "\n"); /* re-append the newline */
+            if (strlen(ctx->buffer) + 1 < sizeof(ctx->buffer)) {
+                strcat(ctx->buffer, "\n"); /* re-append the newline */
+            }
             str = ap_escape_html(p, ctx->buffer);
         }
 

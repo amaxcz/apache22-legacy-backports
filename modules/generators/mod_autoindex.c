@@ -460,7 +460,7 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
             else {
                 int width = atoi(&w[10]);
 
-                if (width && (width < 5)) {
+                if (width < 5) {
                     return "NameWidth value must be greater than 5";
                 }
                 d_cfg->name_width = width;
@@ -485,7 +485,7 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
             else {
                 int width = atoi(&w[17]);
 
-                if (width && (width < 12)) {
+                if (width < 12) {
                     return "DescriptionWidth value must be greater than 12";
                 }
                 d_cfg->desc_width = width;

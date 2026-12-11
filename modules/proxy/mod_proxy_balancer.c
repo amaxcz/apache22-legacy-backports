@@ -29,6 +29,20 @@ module AP_MODULE_DECLARE_DATA proxy_balancer_module;
 
 static char balancer_nonce[APR_UUID_FORMATTED_LENGTH + 1];
 
+static int balancer_consttime_equals(const char *a, const char *b)
+{
+    apr_size_t alen = strlen(a);
+    apr_size_t blen = strlen(b);
+    volatile unsigned char diff = (alen != blen);
+    apr_size_t i;
+    apr_size_t len = (alen < blen) ? alen : blen;
+
+    for (i = 0; i < len; i++) {
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
 static int proxy_balancer_canon(request_rec *r, char *url)
 {
     char *host, *path;
@@ -731,7 +745,7 @@ static int balancer_handler(request_rec *r)
     /* Check that the supplied nonce matches this server's nonce;
      * otherwise ignore all parameters, to prevent a CSRF attack. */
     if ((name = apr_table_get(params, "nonce")) == NULL 
-        || strcmp(balancer_nonce, name) != 0) {
+        || !balancer_consttime_equals(balancer_nonce, name)) {
         apr_table_clear(params);
     }
 

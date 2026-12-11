@@ -2119,7 +2119,7 @@ int main(int argc, const char * const argv[])
                                              * something */
                 break;
             case 'T':
-                strcpy(content_type, optarg);
+                apr_cpystrn(content_type, optarg, sizeof(content_type));
                 break;
             case 'C':
                 cookie = apr_pstrcat(cntxt, "Cookie: ", optarg, "\r\n", NULL);
@@ -2190,7 +2190,7 @@ int main(int argc, const char * const argv[])
                         p++;
                         proxyport = atoi(p);
                     }
-                    strcpy(proxyhost, optarg);
+                    apr_cpystrn(proxyhost, optarg, sizeof(proxyhost));
                     isproxy = 1;
                 }
                 break;

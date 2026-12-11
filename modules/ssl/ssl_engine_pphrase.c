@@ -604,7 +604,7 @@ static int pipe_get_passwd_cb(char *buf, int length, char *prompt, int verify)
     apr_file_puts(APR_EOL_STR, writetty);
 
     if (rc != APR_SUCCESS || apr_file_eof(readtty)) {
-        memset(buf, 0, length);
+        OPENSSL_cleanse(buf, length);
         return 1;  /* failure */
     }
     if ((p = strchr(buf, '\n')) != NULL) {
@@ -690,7 +690,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
                                  "Init: Failed to create pass phrase pipe '%s'",
                                  sc->server->pphrase_dialog_path);
                     PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
-                    memset(buf, 0, (unsigned int)bufsize);
+                    OPENSSL_cleanse(buf, (unsigned int)bufsize);
                     return (-1);
                 }
             }
@@ -700,7 +700,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
         else { /* sc->server->pphrase_dialog_type == SSL_PPTYPE_BUILTIN */
 #ifdef WIN32
             PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
-            memset(buf, 0, (unsigned int)bufsize);
+            OPENSSL_cleanse(buf, (unsigned int)bufsize);
             return (-1);
 #else
             /*
@@ -751,7 +751,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
             }
             if (i != 0) {
                 PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
-                memset(buf, 0, (unsigned int)bufsize);
+                OPENSSL_cleanse(buf, (unsigned int)bufsize);
                 return (-1);
             }
             len = strlen(buf);

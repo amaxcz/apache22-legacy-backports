@@ -610,7 +610,12 @@ static int spool_reqbody_cl(apr_pool_t *p,
                 const char *data;
                 apr_size_t bytes_read, bytes_written;
 
-                apr_bucket_read(e, &data, &bytes_read, APR_BLOCK_READ);
+                status = apr_bucket_read(e, &data, &bytes_read, APR_BLOCK_READ);
+                if (status != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                 "proxy: read of request body failed");
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
                 status = apr_file_write_full(tmpfile, data, bytes_read, &bytes_written);
                 if (status != APR_SUCCESS) {
                     const char *tmpfile_name;

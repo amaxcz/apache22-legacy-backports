@@ -761,6 +761,12 @@ apr_status_t  ajp_parse_data(request_rec  *r, ajp_msg_t *msg,
      * 1                 : The last byte of this message always seems to be
      *                     0x00 and is not part of the chunk.
      */
+    if (msg->len < (AJP_HEADER_LEN + AJP_HEADER_SZ_LEN + 1 + 1)) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+               "ajp_parse_data: message too short (%u bytes)",
+               (unsigned int)msg->len);
+        return AJP_EBAD_HEADER;
+    }
     expected_len = msg->len - (AJP_HEADER_LEN + AJP_HEADER_SZ_LEN + 1 + 1);
     if (*len != expected_len) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
