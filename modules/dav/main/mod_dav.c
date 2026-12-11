@@ -146,8 +146,8 @@ static void *dav_merge_server_config(apr_pool_t *p, void *base, void *overrides)
 static void *dav_create_dir_config(apr_pool_t *p, char *dir)
 {
     /* NOTE: dir==NULL creates the default per-dir config */
-
     dav_dir_conf *conf;
+
 
     conf = (dav_dir_conf *)apr_pcalloc(p, sizeof(*conf));
 
@@ -2463,7 +2463,6 @@ static int dav_method_mkcol(request_rec *r)
     dav_error *err;
     dav_error *err2;
     int result;
-    dav_dir_conf *conf;
     dav_response *multi_status;
 
     /* handle the request body */
@@ -2472,8 +2471,6 @@ static int dav_method_mkcol(request_rec *r)
         return result;
     }
 
-    conf = (dav_dir_conf *)ap_get_module_config(r->per_dir_config,
-                                                &dav_module);
 
     /* Ask repository module to resolve the resource */
     err = dav_get_resource(r, 0 /* label_allowed */, 0 /* use_checked_in */,

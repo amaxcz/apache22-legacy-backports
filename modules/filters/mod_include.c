@@ -1151,6 +1151,7 @@ static int parse_expr(include_ctx_t *ctx, const char *expr, int *was_error)
         }
 
         DEBUG_DUMP_UNMATCHED(ctx, was_unmatched);
+        (void)was_unmatched;
         DEBUG_DUMP_TOKEN(ctx, &new->token);
 
         if (!current) {

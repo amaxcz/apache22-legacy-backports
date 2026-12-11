@@ -997,8 +997,6 @@ static int config_log_transaction(request_rec *r, config_log_state *cls,
     apr_size_t len = 0;
     apr_array_header_t *format;
     char *envar;
-    apr_status_t rv;
-
     if (cls->fname == NULL) {
         return DECLINED;
     }
@@ -1047,7 +1045,7 @@ static int config_log_transaction(request_rec *r, config_log_state *cls,
                 "log writer isn't correctly setup");
          return HTTP_INTERNAL_SERVER_ERROR;
     }
-    rv = log_writer(r, cls->log_writer, strs, strl, format->nelts, len);
+    (void)log_writer(r, cls->log_writer, strs, strl, format->nelts, len);
     /* xxx: do we return an error on log_writer? */
     return OK;
 }
