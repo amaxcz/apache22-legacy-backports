@@ -14831,11 +14831,11 @@ if test "$MPM_NAME" = "winnt" ; then
 
 fi
 
-htpasswd_LTFLAGS=""
+htpasswd_LTFLAGS="-lcrypt"
 htdigest_LTFLAGS=""
 rotatelogs_LTFLAGS=""
 logresolve_LTFLAGS=""
-htdbm_LTFLAGS=""
+htdbm_LTFLAGS="-lcrypt"
 ab_LTFLAGS=""
 checkgid_LTFLAGS=""
 htcacheclean_LTFLAGS=""
