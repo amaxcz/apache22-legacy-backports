@@ -1267,12 +1267,17 @@ const char *ssl_cmd_SSLRequire(cmd_parms *cmd,
 const char *ssl_cmd_SSLRenegBufferSize(cmd_parms *cmd, void *dcfg, const char *arg)
 {
     SSLDirConfigRec *dc = dcfg;
-    
-    dc->nRenegBufferSize = atoi(arg);
-    if (dc->nRenegBufferSize < 0) {
+    char *endp = NULL;
+    apr_int64_t val;
+
+    errno = 0;
+    val = apr_strtoi64(arg, &endp, 10);
+    if (errno != 0 || endp == arg || *endp != '\0' ||
+        val < 0 || (apr_uint64_t)val > (apr_uint64_t)APR_SIZE_MAX) {
         return apr_pstrcat(cmd->pool, "Invalid size for SSLRenegBufferSize: ",
                            arg, NULL);
     }
+    dc->nRenegBufferSize = (apr_size_t)val;
 
     return NULL;
 }

@@ -23,7 +23,8 @@
 
 #define APR_WANT_BYTEFUNC   /* for htons() et al */
 #include "apr_want.h"
-#include "apr_general.h"    /* for APR_OFFSETOF                */
+#include "apr_general.h"
+#include "apr_atomic.h"    /* for APR_OFFSETOF                */
 #include "apr_network_io.h"
 
 #include "httpd.h"
@@ -119,6 +120,7 @@ typedef struct {
 static unsigned global_in_addr;
 
 static unique_id_rec cur_unique_id;
+static apr_uint32_t unique_id_counter;
 
 /*
  * Number of elements in the structure unique_id_rec.
@@ -251,6 +253,7 @@ static void unique_id_child_init(apr_pool_t *p, server_rec *s)
     /* Some systems have very low variance on the low end of their system
      * counter, defend against that.
      */
+    apr_atomic_set32(&unique_id_counter, (apr_uint32_t)(apr_time_usec(tv) / 10));
     cur_unique_id.counter = (unsigned short)(apr_time_usec(tv) / 10);
 
     /*
@@ -288,7 +291,6 @@ static int gen_unique_id(request_rec *r)
         unsigned char pad[2];
     } paddedbuf;
     unsigned char *x,*y;
-    unsigned short counter;
     const char *e;
     int i,j,k;
 
@@ -302,7 +304,7 @@ static int gen_unique_id(request_rec *r)
 
     new_unique_id.in_addr = cur_unique_id.in_addr;
     new_unique_id.pid = cur_unique_id.pid;
-    new_unique_id.counter = cur_unique_id.counter;
+    new_unique_id.counter = htons((apr_uint16_t)apr_atomic_inc32(&unique_id_counter));
 
     new_unique_id.stamp = htonl((unsigned int)apr_time_sec(r->request_time));
     new_unique_id.thread_index = htonl((unsigned int)r->connection->id);
@@ -341,10 +343,7 @@ static int gen_unique_id(request_rec *r)
     /* set the environment variable */
     apr_table_setn(r->subprocess_env, "UNIQUE_ID", str);
 
-    /* and increment the identifier for the next call */
-
-    counter = ntohs(new_unique_id.counter) + 1;
-    cur_unique_id.counter = htons(counter);
+    /* counter was incremented atomically above */
 
     return DECLINED;
 }

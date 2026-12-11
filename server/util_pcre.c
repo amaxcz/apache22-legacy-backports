@@ -171,8 +171,6 @@ int allocated_ovector = 0;
 if ((eflags & AP_REG_NOTBOL) != 0) options |= PCRE_NOTBOL;
 if ((eflags & AP_REG_NOTEOL) != 0) options |= PCRE_NOTEOL;
 
-((ap_regex_t *)preg)->re_erroffset = (apr_size_t)(-1);  /* Only has meaning after compile */
-
 if (nmatch > (apr_size_t)INT_MAX / (3 * sizeof(int))) {
     return AP_REG_ESPACE;
 }

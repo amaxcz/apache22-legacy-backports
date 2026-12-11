@@ -723,7 +723,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
+            if (sconf->lock) {
+                apr_thread_mutex_lock(sconf->lock);
+            }
             obj->complete = 1;
+            if (sconf->lock) {
+                apr_thread_mutex_unlock(sconf->lock);
+            }
             return APR_SUCCESS;
         }
 
@@ -820,7 +826,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached url: %s", obj->key);
+            if (sconf->lock) {
+                apr_thread_mutex_lock(sconf->lock);
+            }
             obj->complete = 1;
+            if (sconf->lock) {
+                apr_thread_mutex_unlock(sconf->lock);
+            }
             break;
         }
         rv = apr_bucket_read(e, &s, &len, eblock);
