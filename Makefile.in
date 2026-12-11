@@ -225,7 +225,7 @@ install-suexec:
 	fi
 
 suexec:
-	cd support && $(MAKE) suexec
+	cd support && $(MAKE) suexec suexec-custom
 
 x-local-distclean:
 	@rm -rf autom4te.cache
