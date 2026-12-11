@@ -1,0 +1,28 @@
+Description: Debian 7 Wheezy apr-util packaging adjustments for static expat/openssl and custom versioning.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+--- a/debian/rules
++++ b/debian/rules
+@@ -17,8 +17,8 @@
+ endif
+ 
+ # hardening options
+-H_CFLAGS := -Wformat -Wformat-security -D_FORTIFY_SOURCE=2 -fstack-protector
+-H_LDFLAGS := -Wl,-z,relro
++H_CFLAGS := -Wformat -Werror=format-security -D_FORTIFY_SOURCE=2 -fstack-protector --param=ssp-buffer-size=4
++H_LDFLAGS := -Wl,-z,relro -Wl,-z,now -Wl,--exclude-libs,libexpat.a -Wl,--exclude-libs,libssl.a -Wl,--exclude-libs,libcrypto.a
+ 
+ # Enable debug builds
+ ifneq (,$(findstring debug,$(DEB_BUILD_OPTIONS)))
+@@ -55,7 +55,7 @@
+ config.status: configure.in
+ 	dh_testdir
+ 	./buildconf --with-apr=$(shell apr-1-config --srcdir)
+-	$(CONFFLAGS) ./configure --host=$(DEB_HOST_GNU_TYPE) --build=$(DEB_BUILD_GNU_TYPE) --enable-layout=Debian --with-apr=/usr/bin/apr-1-config --with-ldap=yes --with-dbm=db --with-sqlite3 --with-pgsql=/usr --without-gdbm --without-sqlite2 --with-berkeley-db --with-mysql=/usr --with-freetds=/usr --with-odbc=/usr --with-openssl=/usr
++	$(CONFFLAGS) ./configure --host=$(DEB_HOST_GNU_TYPE) --build=$(DEB_BUILD_GNU_TYPE) --enable-layout=Debian --with-apr=/usr/bin/apr-1-config --with-ldap=yes --with-dbm=db --with-sqlite3 --with-pgsql=/usr --without-gdbm --without-sqlite2 --with-berkeley-db --with-mysql=/usr --with-freetds=/usr --with-odbc=/usr --with-openssl=/opt/openssl-static --with-expat=/opt/expat-static
+ 
+ build: build-arch build-indep
+ build-arch: build-stamp

@@ -1,0 +1,552 @@
+Description: Hardening and code-audit fixes (SSL CRL/BIO/pphrase/ASN.1 cleanup, proxy bounds, AJP/deflate/vhost/cache bounds, Basic password scrubbing, and digest nc validation).
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+Index: src/modules/aaa/mod_auth_digest.c
+===================================================================
+--- src.orig/modules/aaa/mod_auth_digest.c	2026-12-11 14:38:30.495827078 +0100
++++ src/modules/aaa/mod_auth_digest.c	2026-12-11 15:27:39.670826399 +0100
+@@ -1412,12 +1412,16 @@
+     }
+ 
+     if (snc != NULL) {
+-        nc = strtol(snc, &endptr, 16);
+-        if (!*snc || (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
++        long nc_val;
++        errno = 0;
++        nc_val = strtol(snc, &endptr, 16);
++        if (!apr_isxdigit(*snc) || errno == ERANGE || nc_val < 0 ||
++            (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                           "Digest: invalid nc %s received - not a number", snc);
+             return note_digest_auth_failure(r, conf, resp, 0);
+         }
++        nc = (unsigned long)nc_val;
+     }
+     else if (conf->check_nc) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+@@ -1467,8 +1471,8 @@
+ 
+     if (!digest_consttime_equals(hash, resp->nonce+NONCE_TIME_LEN, NONCE_HASH_LEN)) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                      "Digest: invalid nonce %s received - hash is not %s",
+-                      resp->nonce, hash);
++                      "Digest: invalid nonce %s received - hash mismatch",
++                      resp->nonce);
+         return note_digest_auth_failure(r, conf, resp, 1);
+     }
+ 
+Index: src/modules/mappers/mod_vhost_alias.c
+===================================================================
+--- src.orig/modules/mappers/mod_vhost_alias.c	2026-12-11 07:50:36.296784622 +0100
++++ src/modules/mappers/mod_vhost_alias.c	2026-12-11 14:38:30.779884339 +0100
+@@ -275,7 +275,7 @@
+     const char *p;
+ 
+     ndots = 0;
+-    dots[ndots++] = name-1; /* slightly naughty */
++    dots[ndots++] = NULL;
+     for (p = name; *p; ++p){
+         if (*p == '.' && ndots < MAXDOTS) {
+             dots[ndots++] = p;
+@@ -337,7 +337,7 @@
+             }
+         }
+         /* note that N and M are one-based indices, not zero-based */
+-        start = dots[0]+1; /* ptr to the first character */
++        start = name; /* ptr to the first character */
+         end = dots[ndots]; /* ptr to the character after the last one */
+         if (N != 0) {
+             if (N > ndots) {
+@@ -345,14 +345,14 @@
+                 end = start+1;
+             }
+             else if (!Nd) {
+-                start = dots[N-1]+1;
++                start = dots[N-1] ? dots[N-1]+1 : name;
+                 if (!Np) {
+                     end = dots[N];
+                 }
+             }
+             else {
+                 if (!Np) {
+-                    start = dots[ndots-N]+1;
++                    start = dots[ndots-N] ? dots[ndots-N]+1 : name;
+                 }
+                 end = dots[ndots-N+1];
+             }
+Index: src/modules/proxy/ajp_msg.c
+===================================================================
+--- src.orig/modules/proxy/ajp_msg.c	2026-12-11 07:50:36.262391239 +0100
++++ src/modules/proxy/ajp_msg.c	2026-12-11 14:38:30.779436651 +0100
+@@ -51,16 +51,25 @@
+         current = line;
+ 
+         for (j = 0; j < 16; j++) {
+-             x = msg->buf[i + j];
+-
+-            *current++ = hex_table[x >> 4];
+-            *current++ = hex_table[x & 0x0f];
++            if (i + j < len) {
++                x = msg->buf[i + j];
++                *current++ = hex_table[x >> 4];
++                *current++ = hex_table[x & 0x0f];
++            }
++            else {
++                *current++ = ' ';
++                *current++ = ' ';
++            }
+             *current++ = ' ';
+         }
+         *current++ = ' ';
+         *current++ = '-';
+         *current++ = ' ';
+         for (j = 0; j < 16; j++) {
++            if (i + j >= len) {
++                *current++ = ' ';
++                continue;
++            }
+             x = msg->buf[i + j];
+ 
+             if (x > 0x20 && x < 0x7F) {
+@@ -448,7 +457,8 @@
+     status = ajp_msg_get_uint16(msg, &size);
+     start = msg->pos;
+ 
+-    if ((status != APR_SUCCESS) || (size + start > msg->max_size)) {
++    if ((status != APR_SUCCESS) || (start >= msg->max_size) ||
++        ((apr_size_t)size + 1 > msg->max_size - start)) {
+         return ajp_log_overflow(msg, "ajp_msg_get_string");
+     }
+ 
+Index: src/modules/proxy/proxy_util.c
+===================================================================
+--- src.orig/modules/proxy/proxy_util.c	2026-12-11 09:34:39.638619776 +0100
++++ src/modules/proxy/proxy_util.c	2026-12-11 14:38:30.779246912 +0100
+@@ -1229,6 +1229,10 @@
+         ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
+         l1 = strlen(newpath);
+         if (newdomain) {
++            if ((doffs > poffs && domainp < pathe) ||
++                (poffs > doffs && pathp < domaine)) {
++                return str;
++            }
+             l2 = strlen(newdomain);
+             if (doffs > poffs) {
+                 memcpy(ret, str, poffs);
+Index: src/modules/ssl/ssl_engine_io.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_io.c	2026-12-11 07:50:35.759849465 +0100
++++ src/modules/ssl/ssl_engine_io.c	2026-12-11 14:38:30.778820485 +0100
+@@ -1780,7 +1780,6 @@
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+     filter_ctx->pbioRead = BIO_new(&bio_filter_in_method);
+ #else
+-    init_bio_methods();
+     filter_ctx->pbioRead = BIO_new(bio_filter_in_method);
+ #endif
+     BIO_set_data(filter_ctx->pbioRead, (void *)inctx);
+@@ -1812,7 +1811,6 @@
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+     filter_ctx->pbioWrite       = BIO_new(&bio_filter_out_method);
+ #else
+-    init_bio_methods();
+     filter_ctx->pbioWrite       = BIO_new(bio_filter_out_method);
+ #endif
+     BIO_set_data(filter_ctx->pbioWrite, (void *)bio_filter_out_ctx_new(filter_ctx, c));
+@@ -1838,6 +1836,9 @@
+ 
+ void ssl_io_filter_register(apr_pool_t *p)
+ {
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++    init_bio_methods();
++#endif
+     /* This filter MUST be after the HTTP_HEADER filter, but it also must be
+      * a resource-level filter so it has the request_rec.
+      */
+Index: src/modules/ssl/ssl_engine_kernel.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_kernel.c	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/ssl_engine_kernel.c	2026-12-11 15:27:39.733827129 +0100
+@@ -1403,7 +1403,7 @@
+     X509_OBJECT obj;
+     X509_OBJECT *obj_p = &obj;
+ #else
+-    X509_OBJECT *obj_p = X509_OBJECT_new();
++    X509_OBJECT *obj_p = NULL;
+ #endif
+     X509_NAME *subject, *issuer;
+     X509 *cert;
+@@ -1418,6 +1418,12 @@
+     if (!mctx->crl) {
+         return ok;
+     }
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++    obj_p = X509_OBJECT_new();
++    if (!obj_p) {
++        return FALSE;
++    }
++#endif
+ 
+     /*
+      * Determine certificate ingredients in advance
+@@ -1480,7 +1486,7 @@
+         if (s->loglevel >= APLOG_DEBUG) {
+             char buff[512]; /* should be plenty */
+             BIO *bio = BIO_new(BIO_s_mem());
+-
++            if (bio) {
+             BIO_printf(bio, "CA CRL: Issuer: ");
+             X509_NAME_print(bio, issuer, 0);
+ 
+@@ -1491,11 +1497,12 @@
+             ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
+ 
+             n = BIO_read(bio, buff, sizeof(buff) - 1);
+-            buff[n] = '\0';
++            buff[n > 0 ? n : 0] = '\0';
+ 
+             BIO_free(bio);
+ 
+             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s, "%s", buff);
++            }
+         }
+ 
+         /*
+@@ -1556,10 +1563,11 @@
+             return FALSE;
+         }
+ 
+-        #if OPENSSL_VERSION_NUMBER < 0x10100000L
+-            X509_OBJECT_free_contents(obj_p);
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
++        X509_OBJECT_free_contents(obj_p);
+ #else
+-            X509_OBJECT_free(obj_p);
++        X509_OBJECT_free(obj_p);
++        obj_p = NULL;
+ #endif
+     }
+ 
+@@ -1570,8 +1578,14 @@
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+     memset((char *)obj_p, 0, sizeof(*obj_p));
+ #else
+-    if (obj_p) X509_OBJECT_free(obj_p);
++    if (obj_p) {
++        X509_OBJECT_free(obj_p);
++        obj_p = NULL;
++    }
+     obj_p = X509_OBJECT_new();
++    if (!obj_p) {
++        return FALSE;
++    }
+ #endif
+     rc = SSL_X509_STORE_lookup(mctx->crl,
+                                X509_LU_CRL, issuer, obj_p);
+@@ -1615,12 +1629,18 @@
+             }
+         }
+ 
+-        #if OPENSSL_VERSION_NUMBER < 0x10100000L
+-            X509_OBJECT_free_contents(obj_p);
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
++        X509_OBJECT_free_contents(obj_p);
+ #else
+-            X509_OBJECT_free(obj_p);
++        X509_OBJECT_free(obj_p);
++        obj_p = NULL;
+ #endif
+     }
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++    if (obj_p) {
++        X509_OBJECT_free(obj_p);
++    }
++#endif
+ 
+     return ok;
+ }
+Index: src/modules/ssl/ssl_engine_pphrase.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_pphrase.c	2009-09-16 22:06:05.000000000 +0200
++++ src/modules/ssl/ssl_engine_pphrase.c	2026-12-11 14:38:30.778955675 +0100
+@@ -127,7 +127,14 @@
+ static void pphrase_array_clear(apr_array_header_t *arr)
+ {
+     if (arr->nelts > 0) {
+-        memset(arr->elts, 0, arr->elt_size * arr->nelts);
++        char **elts = (char **)arr->elts;
++        int i;
++        for (i = 0; i < arr->nelts; i++) {
++            if (elts[i]) {
++                OPENSSL_cleanse(elts[i], strlen(elts[i]));
++            }
++        }
++        OPENSSL_cleanse(arr->elts, (size_t)arr->elt_size * (size_t)arr->nelts);
+     }
+     arr->nelts = 0;
+ }
+Index: src/modules/filters/mod_deflate.c
+===================================================================
+--- src.orig/modules/filters/mod_deflate.c	2026-12-11 07:50:35.441355198 +0100
++++ src/modules/filters/mod_deflate.c	2026-12-11 14:43:56.047223248 +0100
+@@ -1340,8 +1340,12 @@
+                 len -= 10 ;
+            }
+            if (zlib_flags & EXTRA_FIELD) {
+-               unsigned int bytes = (unsigned int)(data[0]);
+-               bytes += ((unsigned int)(data[1])) << 8;
++               unsigned int bytes;
++               if (len < 2) {
++                   return APR_EGENERAL;
++               }
++               bytes = (unsigned int)(unsigned char)data[0];
++               bytes += ((unsigned int)(unsigned char)data[1]) << 8;
+                bytes += 2;
+                if (len < bytes) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+@@ -1353,14 +1357,33 @@
+                len -= bytes;
+            }
+            if (zlib_flags & ORIG_NAME) {
+-               while (len-- && *data++);
++               while (len > 0 && *data) {
++                   len--;
++                   data++;
++               }
++               if (len == 0) {
++                   return APR_EGENERAL;
++               }
++               len--;
++               data++;
+            }
+            if (zlib_flags & COMMENT) {
+-               while (len-- && *data++);
++               while (len > 0 && *data) {
++                   len--;
++                   data++;
++               }
++               if (len == 0) {
++                   return APR_EGENERAL;
++               }
++               len--;
++               data++;
+            }
+            if (zlib_flags & HEAD_CRC) {
+-                len -= 2;
+-                data += 2;
++               if (len < 2) {
++                   return APR_EGENERAL;
++               }
++               len -= 2;
++               data += 2;
+            }
+         }
+ 
+Index: src/modules/proxy/mod_proxy_connect.c
+===================================================================
+--- src.orig/modules/proxy/mod_proxy_connect.c	2010-12-08 20:31:34.000000000 +0100
++++ src/modules/proxy/mod_proxy_connect.c	2026-12-11 14:43:56.047375994 +0100
+@@ -117,6 +117,9 @@
+                              apr_pstrcat(p, "URI cannot be parsed: ", url,
+                                          NULL));
+     }
++    if (!uri.hostname) {
++        return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI has no hostname");
++    }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+          "proxy: CONNECT: connecting %s to %s:%d", url, uri.hostname, uri.port);
+Index: src/modules/ssl/ssl_scache_shmcb.c
+===================================================================
+--- src.orig/modules/ssl/ssl_scache_shmcb.c	2026-12-11 07:50:35.758702029 +0100
++++ src/modules/ssl/ssl_scache_shmcb.c	2026-12-11 14:43:56.047563360 +0100
+@@ -266,7 +266,7 @@
+      * least twice the number of subcaches. */
+     num_idx = (shm_segsize) / 120;
+     num_subcache = 256;
+-    while ((num_idx / num_subcache) < (2 * num_subcache))
++    while (num_subcache > 1 && (num_idx / num_subcache) < (2 * num_subcache))
+         num_subcache /= 2;
+     num_idx /= num_subcache;
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+Index: src/modules/cache/cache_cache.c
+===================================================================
+--- src.orig/modules/cache/cache_cache.c	2008-06-06 23:53:37.000000000 +0200
++++ src/modules/cache/cache_cache.c	2026-12-11 15:23:47.683803853 +0100
+@@ -57,6 +57,9 @@
+ {
+     cache_cache_t *tmp;
+     tmp = malloc(sizeof(cache_cache_t));
++    if (!tmp) {
++        return NULL;
++    }
+     tmp->max_entries = max_entries;
+     tmp->max_size = max_size;
+     tmp->current_size = 0;
+@@ -70,7 +73,16 @@
+     tmp->free_entry = free_entry;
+ 
+     tmp->ht = cache_hash_make(max_entries);
++    if (!tmp->ht) {
++        free(tmp);
++        return NULL;
++    }
+     tmp->pq = cache_pq_init(max_entries, get_pri, get_pos, set_pos);
++    if (!tmp->pq) {
++        cache_hash_free(tmp->ht);
++        free(tmp);
++        return NULL;
++    }
+ 
+     return tmp;
+ }
+Index: src/modules/cache/mod_mem_cache.c
+===================================================================
+--- src.orig/modules/cache/mod_mem_cache.c	2026-12-11 07:50:35.232239283 +0100
++++ src/modules/cache/mod_mem_cache.c	2026-12-11 15:23:47.683507104 +0100
+@@ -914,6 +914,9 @@
+     if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
+         return "MCacheSize argument must be an integer representing the max cache size in KBytes.";
+     }
++    if (val > APR_SIZE_MAX / 1024) {
++        return "MCacheSize value is too large.";
++    }
+     sconf->max_cache_size = val*1024;
+     return NULL;
+ }
+@@ -950,6 +953,9 @@
+     if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
+         return "MCacheMaxObjectCount value must be an integer";
+     }
++    if (val == 0 || val > INT_MAX) {
++        return "MCacheMaxObjectCount value is out of range";
++    }
+     sconf->max_object_cnt = val;
+     return NULL;
+ }
+Index: src/modules/proxy/mod_proxy.c
+===================================================================
+--- src.orig/modules/proxy/mod_proxy.c	2012-01-24 20:39:31.000000000 +0100
++++ src/modules/proxy/mod_proxy.c	2026-12-11 15:23:47.684346930 +0100
+@@ -828,7 +828,18 @@
+ 
+     /* handle max-forwards / OPTIONS / TRACE */
+     if ((str = apr_table_get(r->headers_in, "Max-Forwards"))) {
+-        maxfwd = strtol(str, NULL, 10);
++        char *end = NULL;
++        errno = 0;
++        maxfwd = strtol(str, &end, 10);
++        if (errno == ERANGE || end == str || maxfwd < 0) {
++            return HTTP_BAD_REQUEST;
++        }
++        while (apr_isspace(*end)) {
++            ++end;
++        }
++        if (*end != '\0') {
++            return HTTP_BAD_REQUEST;
++        }
+         if (maxfwd < 1) {
+             switch (r->method_number) {
+             case M_TRACE: {
+Index: src/modules/proxy/mod_proxy_balancer.c
+===================================================================
+--- src.orig/modules/proxy/mod_proxy_balancer.c	2026-12-11 07:50:36.137450682 +0100
++++ src/modules/proxy/mod_proxy_balancer.c	2026-12-11 15:23:47.684042529 +0100
+@@ -173,10 +173,10 @@
+             if (start_cookie == cookies ||
+                 start_cookie[-1] == ';' ||
+                 start_cookie[-1] == ',' ||
+-                isspace(start_cookie[-1])) {
++                apr_isspace(start_cookie[-1])) {
+ 
+                 start_cookie += strlen(name);
+-                while(*start_cookie && isspace(*start_cookie))
++                while(*start_cookie && apr_isspace(*start_cookie))
+                     ++start_cookie;
+                 if (*start_cookie == '=' && start_cookie[1]) {
+                     /*
+Index: src/modules/aaa/mod_auth_basic.c
+===================================================================
+--- src.orig/modules/aaa/mod_auth_basic.c	2006-07-12 05:38:44.000000000 +0200
++++ src/modules/aaa/mod_auth_basic.c	2026-12-11 15:27:39.768364328 +0100
+@@ -126,6 +126,14 @@
+                                "\"", NULL));
+ }
+ 
++static void auth_basic_secure_bzero(void *p, apr_size_t len)
++{
++    volatile unsigned char *vp = (volatile unsigned char *)p;
++    while (len--) {
++        *vp++ = 0;
++    }
++}
++
+ static int get_basic_auth(request_rec *r, const char **user,
+                           const char **pw)
+ {
+@@ -244,6 +252,10 @@
+         current_provider = current_provider->next;
+     } while (current_provider);
+ 
++    if (sent_pw) {
++        auth_basic_secure_bzero((void *)sent_pw, strlen(sent_pw));
++    }
++
+     if (auth_result != AUTH_GRANTED) {
+         int return_code;
+ 
+Index: src/modules/ssl/ssl_util.c
+===================================================================
+--- src.orig/modules/ssl/ssl_util.c	2026-12-11 07:50:35.759067404 +0100
++++ src/modules/ssl/ssl_util.c	2026-12-11 15:25:30.702033241 +0100
+@@ -209,14 +209,24 @@
+      * reuse as much of the already malloc-ed data
+      * as possible.
+      */
++    if (length <= 0) {
++        return NULL;
++    }
++
+     if (asn1) {
+         if (asn1->nData != length) {
+-            free(asn1->cpData); /* XXX: realloc? */
+-            asn1->cpData = NULL;
++            if (asn1->cpData) {
++                OPENSSL_cleanse(asn1->cpData, asn1->nData);
++                free(asn1->cpData); /* XXX: realloc? */
++                asn1->cpData = NULL;
++            }
+         }
+     }
+     else {
+         asn1 = malloc(sizeof(*asn1));
++        if (!asn1) {
++            return NULL;
++        }
+         asn1->source_mtime = 0; /* used as a note for encrypted private keys */
+         asn1->cpData = NULL;
+     }
+@@ -224,6 +234,12 @@
+     asn1->nData = length;
+     if (!asn1->cpData) {
+         asn1->cpData = malloc(length);
++        if (!asn1->cpData) {
++            if (!apr_hash_get(table, key, klen)) {
++                free(asn1);
++            }
++            return NULL;
++        }
+     }
+ 
+     apr_hash_set(table, key, klen, asn1);
+@@ -248,6 +264,7 @@
+     }
+ 
+     if (asn1->cpData) {
++        OPENSSL_cleanse(asn1->cpData, asn1->nData);
+         free(asn1->cpData);
+     }
+     free(asn1);

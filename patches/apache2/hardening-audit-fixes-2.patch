@@ -1,0 +1,828 @@
+Description: Second-pass security and hardening fixes (AJP bounds/NULL checks, proxy_util %00/forward_auth cleanup, ssl_expr_scan stack bounds, mod_authnz_ldap NULL/race fixes, SSL_X509_getCN NUL & X509_check_host SAN support, mod_substitute loop/NULL, cache_cache NULL, mod_proxy_ftp underflow, ap_find_token exact match, http_filters TE/CL strictness, mod_auth_digest otn_counter/nc/check_nonce, unixd/util_pcre/mod_dumpio/mod_cern_meta/util_script/ssl_engine_rand/htpasswd/mod_usertrack/ssl_engine_init hardening).
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+Index: src/modules/aaa/mod_auth_digest.c
+===================================================================
+--- src.orig/modules/aaa/mod_auth_digest.c	2026-12-11 17:00:36.902605449 +0100
++++ src/modules/aaa/mod_auth_digest.c	2026-12-11 17:09:04.922212686 +0100
+@@ -1191,10 +1191,13 @@
+         t.time = now;
+     }
+     else if (otn_counter) {
+-        /* this counter is not synch'd, because it doesn't really matter
+-         * if it counts exactly.
+-         */
++        if (opaque_lock) {
++            apr_global_mutex_lock(opaque_lock);
++        }
+         t.time = ++(*otn_counter);
++        if (opaque_lock) {
++            apr_global_mutex_unlock(opaque_lock);
++        }
+     }
+     else {
+         /* XXX: WHAT IS THIS CONSTANT? */
+@@ -1434,7 +1437,7 @@
+         errno = 0;
+         nc_val = strtol(snc, &endptr, 16);
+         if (!apr_isxdigit(*snc) || errno == ERANGE || nc_val < 0 ||
+-            (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
++            *endptr != '\0') {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                           "Digest: invalid nc %s received - not a number", snc);
+             return note_digest_auth_failure(r, conf, resp, 0);
+@@ -1480,12 +1483,11 @@
+         return note_digest_auth_failure(r, conf, resp, 1);
+     }
+ 
++    memset(&nonce_time, 0, sizeof(nonce_time));
+     tmp = resp->nonce[NONCE_TIME_LEN];
+     resp->nonce[NONCE_TIME_LEN] = '\0';
+-    len = apr_base64_decode_binary(nonce_time.arr, resp->nonce);
+     gen_nonce_hash(hash, resp->nonce, resp->opaque, r->server, conf);
+     resp->nonce[NONCE_TIME_LEN] = tmp;
+-    resp->nonce_time = nonce_time.time;
+ 
+     if (!digest_consttime_equals(hash, resp->nonce+NONCE_TIME_LEN, NONCE_HASH_LEN)) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+@@ -1494,6 +1496,12 @@
+         return note_digest_auth_failure(r, conf, resp, 1);
+     }
+ 
++    tmp = resp->nonce[NONCE_TIME_LEN];
++    resp->nonce[NONCE_TIME_LEN] = '\0';
++    len = apr_base64_decode_binary(nonce_time.arr, resp->nonce);
++    resp->nonce[NONCE_TIME_LEN] = tmp;
++    resp->nonce_time = nonce_time.time;
++
+     dt = r->request_time - nonce_time.time;
+     if (conf->nonce_lifetime > 0 && dt < 0) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+Index: src/modules/aaa/mod_authn_file.c
+===================================================================
+--- src.orig/modules/aaa/mod_authn_file.c	2011-02-14 21:31:23.000000000 +0100
++++ src/modules/aaa/mod_authn_file.c	2026-12-11 17:04:13.855174633 +0100
+@@ -101,6 +101,13 @@
+         }
+     }
+     ap_cfg_closefile(f);
++    {
++        volatile unsigned char *vp = (volatile unsigned char *)l;
++        apr_size_t n = sizeof(l);
++        while (n--) {
++            *vp++ = 0;
++        }
++    }
+ 
+     if (!file_password) {
+         return AUTH_USER_NOT_FOUND;
+Index: src/modules/aaa/mod_authnz_ldap.c
+===================================================================
+--- src.orig/modules/aaa/mod_authnz_ldap.c	2026-12-11 17:00:36.897573952 +0100
++++ src/modules/aaa/mod_authnz_ldap.c	2026-12-11 17:09:04.918606853 +0100
+@@ -214,7 +214,12 @@
+     char *outbuf;
+ 
+     if (sent_user != NULL) {
+-        user = apr_pstrdup (r->pool, sent_user);
++        if (sent_user == NULL) {
++        filtbuf[0] = '\0';
++        return;
++    }
++
++    user = apr_pstrdup (r->pool, sent_user);
+     }
+     else
+         return;
+@@ -556,6 +561,10 @@
+     require_line *reqs = reqs_arr ? (require_line *)reqs_arr->elts : NULL;
+ 
+     register int x;
++
++    if (!reqs_arr || reqs_arr->nelts == 0) {
++        return DECLINED;
++    }
+     const char *t;
+     char *w, *value;
+     int method_restricted = 0;
+@@ -616,19 +625,19 @@
+      * If there are no elements in the group attribute array, the default should be
+      * member and uniquemember; populate the array now.
+      */
+-    if (sec->groupattr->nelts == 0) {
+-        struct mod_auth_ldap_groupattr_entry_t *grp;
+ #if APR_HAS_THREADS
+-        apr_thread_mutex_lock(sec->lock);
++    apr_thread_mutex_lock(sec->lock);
+ #endif
++    if (sec->groupattr->nelts == 0) {
++        struct mod_auth_ldap_groupattr_entry_t *grp;
+         grp = apr_array_push(sec->groupattr);
+         grp->name = "member";
+         grp = apr_array_push(sec->groupattr);
+         grp->name = "uniquemember";
++    }
+ #if APR_HAS_THREADS
+-        apr_thread_mutex_unlock(sec->lock);
++    apr_thread_mutex_unlock(sec->lock);
+ #endif
+-    }
+ 
+     /*
+      * If we have been authenticated by some other module than mod_auth_ldap,
+@@ -640,7 +649,8 @@
+     if ((!r->user) || (strlen(r->user) == 0)) {
+         ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+             "ldap authorize: Userid is blank, AuthType=%s",
+-            r->ap_auth_type);
++            r->ap_auth_type ? r->ap_auth_type : "(none)");
++        return sec->auth_authoritative ? HTTP_UNAUTHORIZED : DECLINED;
+     }
+ 
+     if(!req) {
+Index: src/modules/cache/cache_cache.c
+===================================================================
+--- src.orig/modules/cache/cache_cache.c	2026-12-11 15:23:47.683803853 +0100
++++ src/modules/cache/cache_cache.c	2026-12-11 17:04:13.853922462 +0100
+@@ -117,12 +117,18 @@
+     long priority;
+ 
+     c->set_pri(c->queue_clock, entry);
++    if (c->max_entries == 0 || c->size_entry(entry) > c->max_size) {
++        return;
++    }
++
+     /* FIX: check if priority of bottom item is greater than inserted one */
+     while ((cache_pq_size(c->pq) >= c->max_entries) ||
+             ((c->current_size + c->size_entry(entry)) > c->max_size)) {
+ 
+         ejected = cache_pq_pop(c->pq);
+-        /* FIX: If ejected is NULL, we'll segfault here */
++        if (!ejected) {
++            break;
++        }
+         priority = c->get_pri(ejected);
+ 
+         if (c->queue_clock > priority)
+Index: src/modules/debug/mod_dumpio.c
+===================================================================
+--- src.orig/modules/debug/mod_dumpio.c	2026-12-11 07:50:35.243923285 +0100
++++ src/modules/debug/mod_dumpio.c	2026-12-11 17:04:13.856220289 +0100
+@@ -64,8 +64,11 @@
+         apr_size_t nbytes;
+         char *obuf;
+         if (apr_bucket_read(b, &buf, &nbytes, APR_BLOCK_READ) == APR_SUCCESS) {
+-            if (nbytes) {
+-                obuf = malloc(nbytes+1);    /* use pool? */
++            if (nbytes && nbytes < APR_SIZE_MAX) {
++                obuf = malloc(nbytes + 1);    /* use pool? */
++                if (!obuf) {
++                    return;
++                }
+                 memcpy(obuf, buf, nbytes);
+ #if APR_CHARSET_EBCDIC
+                 ap_xlate_proto_from_ascii(obuf, nbytes);
+@@ -76,7 +79,7 @@
+                      f->frec->name,
+                      (APR_BUCKET_IS_METADATA(b)) ? "metadata" : "data",
+                      b->type->name,
+-                     obuf);
++                     ap_escape_logitem(c->pool, obuf));
+                 free(obuf);
+             }
+         } else {
+Index: src/modules/filters/mod_substitute.c
+===================================================================
+--- src.orig/modules/filters/mod_substitute.c	2011-10-01 19:51:37.000000000 +0200
++++ src/modules/filters/mod_substitute.c	2026-12-11 17:06:43.918411027 +0100
+@@ -226,6 +226,9 @@
+                         /* first, grab the replacement string */
+                         repl = ap_pregsub(tmp_pool, script->replacement, p,
+                                           AP_MAX_REG_MATCH, regm);
++                        if (!repl) {
++                            break;
++                        }
+                         if (script->flatten && !force_quick) {
+                             SEDSCAT(s1, s2, tmp_pool, p, regm[0].rm_so, repl);
+                         }
+@@ -237,10 +240,9 @@
+                                              f->r->connection->bucket_alloc);
+                             APR_BUCKET_INSERT_BEFORE(b, tmp_b);
+                         }
+-                        /*
+-                         * reset to past what we just did. buff now maps to b
+-                         * again
+-                         */
++                        if (regm[0].rm_eo == 0) {
++                            break;
++                        }
+                         p += regm[0].rm_eo;
+                     }
+                     if (script->flatten && s1 && !force_quick) {
+Index: src/modules/http/http_filters.c
+===================================================================
+--- src.orig/modules/http/http_filters.c	2026-12-11 07:50:36.085011042 +0100
++++ src/modules/http/http_filters.c	2026-12-11 17:04:13.854535244 +0100
+@@ -365,19 +365,11 @@
+                 ctx->state = BODY_CHUNK;
+             }
+             /* test lenp, because it gives another case we can handle */
+-            else if (!lenp) {
+-                /* Something that isn't in HTTP, unless some future
+-                 * edition defines new transfer ecodings, is unsupported.
+-                 */
++            else {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
+                               "Unknown Transfer-Encoding: %s", tenc);
+                 return bail_out_on_error(ctx, f, HTTP_BAD_REQUEST);
+             }
+-            else {
+-                ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, f->r,
+-                  "Unknown Transfer-Encoding: %s; using Content-Length", tenc);
+-                tenc = NULL;
+-            }
+         }
+         if (lenp && !tenc) {
+             char *endstr;
+@@ -388,8 +380,9 @@
+             /* Protects against over/underflow, non-digit chars in the
+              * string (excluding leading space) (the endstr checks)
+              * and a negative number. */
+-            if (apr_strtoff(&ctx->remaining, lenp, &endstr, 10)
+-                || endstr == lenp || *endstr || ctx->remaining < 0) {
++            if (!apr_isdigit(*lenp) ||
++                apr_strtoff(&ctx->remaining, lenp, &endstr, 10) ||
++                endstr == lenp || *endstr || ctx->remaining < 0) {
+ 
+                 ctx->remaining = 0;
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
+Index: src/modules/ldap/util_ldap.c
+===================================================================
+--- src.orig/modules/ldap/util_ldap.c	2026-12-11 07:50:36.286587912 +0100
++++ src/modules/ldap/util_ldap.c	2026-12-11 17:04:13.855026267 +0100
+@@ -192,6 +192,10 @@
+ 
+         /* free the username and password */
+         if (ldc->bindpw) {
++            volatile unsigned char *vp = (volatile unsigned char *)ldc->bindpw;
++            while (*vp) {
++                *vp++ = 0;
++            }
+             free((void*)ldc->bindpw);
+         }
+         if (ldc->binddn) {
+Index: src/modules/metadata/mod_cern_meta.c
+===================================================================
+--- src.orig/modules/metadata/mod_cern_meta.c	2010-10-07 18:56:54.000000000 +0200
++++ src/modules/metadata/mod_cern_meta.c	2026-12-11 17:04:13.855823712 +0100
+@@ -244,9 +244,9 @@
+             char *tmp;
+             /* Nuke trailing whitespace */
+ 
+-            char *endp = l + strlen(l) - 1;
+-            while (endp > l && apr_isspace(*endp))
+-            *endp-- = '\0';
++            apr_size_t len = strlen(l);
++            while (len > 0 && apr_isspace(l[len - 1]))
++                l[--len] = '\0';
+ 
+             tmp = apr_pstrdup(r->pool, l);
+             ap_content_type_tolower(tmp);
+Index: src/modules/metadata/mod_usertrack.c
+===================================================================
+--- src.orig/modules/metadata/mod_usertrack.c	2006-07-12 05:38:44.000000000 +0200
++++ src/modules/metadata/mod_usertrack.c	2026-12-11 17:04:13.856510038 +0100
+@@ -105,9 +105,20 @@
+ 
+     dcfg = ap_get_module_config(r->per_dir_config, &usertrack_module);
+ 
+-    /* XXX: hmm, this should really tie in with mod_unique_id */
+-    apr_snprintf(cookiebuf, sizeof(cookiebuf), "%s.%" APR_TIME_T_FMT, rname,
+-                 apr_time_now());
++    {
++        unsigned char rnd[8];
++        if (apr_generate_random_bytes(rnd, sizeof(rnd)) == APR_SUCCESS) {
++            apr_snprintf(cookiebuf, sizeof(cookiebuf),
++                         "%s.%" APR_TIME_T_FMT ".%02x%02x%02x%02x%02x%02x%02x%02x",
++                         rname, apr_time_now(),
++                         rnd[0], rnd[1], rnd[2], rnd[3],
++                         rnd[4], rnd[5], rnd[6], rnd[7]);
++        }
++        else {
++            apr_snprintf(cookiebuf, sizeof(cookiebuf), "%s.%" APR_TIME_T_FMT, rname,
++                         apr_time_now());
++        }
++    }
+ 
+     if (cls->expires) {
+ 
+Index: src/modules/proxy/ajp_header.c
+===================================================================
+--- src.orig/modules/proxy/ajp_header.c	2026-12-11 07:50:36.085404526 +0100
++++ src/modules/proxy/ajp_header.c	2026-12-11 17:04:13.851737056 +0100
+@@ -518,21 +518,18 @@
+            "ajp_unmarshal_response: status = %d", status);
+ 
+     rc = ajp_msg_get_uint16(msg, &num_headers);
+-    if (rc == APR_SUCCESS) {
++    if (rc != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++                     "ajp_unmarshal_response: Null number of headers");
++        return rc;
++    }
++    {
+         apr_table_t *save_table;
+ 
+-        /* First, tuck away all already existing cookies */
+-        /*
+-         * Could optimize here, but just in case we want to
+-         * also save other headers, keep this logic.
+-         */
+         save_table = apr_table_make(r->pool, num_headers + 2);
+         apr_table_do(addit_dammit, save_table, r->headers_out,
+                      "Set-Cookie", NULL);
+         r->headers_out = save_table;
+-    } else {
+-        r->headers_out = NULL;
+-        num_headers = 0;
+     }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+Index: src/modules/proxy/ajp_msg.c
+===================================================================
+--- src.orig/modules/proxy/ajp_msg.c	2026-12-11 14:38:30.779436651 +0100
++++ src/modules/proxy/ajp_msg.c	2026-12-11 17:00:37.764014800 +0100
+@@ -345,7 +345,7 @@
+ {
+     apr_uint32_t value;
+ 
+-    if ((msg->pos + 3) > msg->len) {
++    if (msg->pos > msg->len || (msg->len - msg->pos) < 4) {
+         return ajp_log_overflow(msg, "ajp_msg_get_uint32");
+     }
+ 
+@@ -370,7 +370,7 @@
+ {
+     apr_uint16_t value;
+ 
+-    if ((msg->pos + 1) > msg->len) {
++    if (msg->pos > msg->len || (msg->len - msg->pos) < 2) {
+         return ajp_log_overflow(msg, "ajp_msg_get_uint16");
+     }
+ 
+@@ -432,7 +432,7 @@
+ apr_status_t ajp_msg_get_uint8(ajp_msg_t *msg, apr_byte_t *rvalue)
+ {
+ 
+-    if (msg->pos > msg->len) {
++    if (msg->pos >= msg->len) {
+         return ajp_log_overflow(msg, "ajp_msg_get_uint8");
+     }
+ 
+@@ -457,8 +457,9 @@
+     status = ajp_msg_get_uint16(msg, &size);
+     start = msg->pos;
+ 
+-    if ((status != APR_SUCCESS) || (start >= msg->max_size) ||
+-        ((apr_size_t)size + 1 > msg->max_size - start)) {
++    if ((status != APR_SUCCESS) || (start >= msg->len) ||
++        ((apr_size_t)size + 1 > msg->len - start) ||
++        (msg->buf[start + (apr_size_t)size] != '\0')) {
+         return ajp_log_overflow(msg, "ajp_msg_get_string");
+     }
+ 
+@@ -489,7 +490,8 @@
+     /* save the current position */
+     start = msg->pos;
+ 
+-    if ((status != APR_SUCCESS) || (size + start > msg->max_size)) {
++    if ((status != APR_SUCCESS) || (start > msg->len) ||
++        ((apr_size_t)size > msg->len - start)) {
+         return ajp_log_overflow(msg, "ajp_msg_get_bytes");
+     }
+     msg->pos += (apr_size_t)size;   /* only bytes, no trailer */
+Index: src/modules/proxy/mod_proxy_ftp.c
+===================================================================
+--- src.orig/modules/proxy/mod_proxy_ftp.c	2026-12-11 07:50:36.380564440 +0100
++++ src/modules/proxy/mod_proxy_ftp.c	2026-12-11 17:04:13.854182355 +0100
+@@ -502,9 +502,9 @@
+ 
+         {
+             apr_size_t n = strlen(ctx->buffer);
+-            if (ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
++            if (n > 0 && ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
+                 ctx->buffer[--n] = '\0';
+-            if (ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
++            if (n > 0 && ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
+                 ctx->buffer[--n] = '\0';
+         }
+ 
+Index: src/modules/proxy/proxy_util.c
+===================================================================
+--- src.orig/modules/proxy/proxy_util.c	2026-12-11 14:38:30.779246912 +0100
++++ src/modules/proxy/proxy_util.c	2026-12-11 17:04:13.852351195 +0100
+@@ -203,9 +203,9 @@
+ 
+     for (i = 0, j = 0; i < len; i++, j++) {
+ /* always handle '/' first */
+-        ch = x[i];
+-        if (strchr(reserved, ch)) {
+-            y[j] = ch;
++        ch = (unsigned char)x[i];
++        if (ch != 0 && strchr(reserved, ch)) {
++            y[j] = (char)ch;
+             continue;
+         }
+ /*
+@@ -213,10 +213,10 @@
+  * unless specifically forced
+  */
+         if ((forcedec || (proxyreq && proxyreq != PROXYREQ_REVERSE)) && ch == '%') {
+-            if (!apr_isxdigit(x[i + 1]) || !apr_isxdigit(x[i + 2])) {
++            if (i + 2 >= len || !apr_isxdigit(x[i + 1]) || !apr_isxdigit(x[i + 2])) {
+                 return NULL;
+             }
+-            ch = ap_proxy_hex2c(&x[i + 1]);
++            ch = (unsigned char)ap_proxy_hex2c(&x[i + 1]);
+             i += 2;
+             if (ch != 0 && strchr(reserved, ch)) {  /* keep it encoded */
+                 ap_proxy_c2hex(ch, &y[j]);
+@@ -225,12 +225,12 @@
+             }
+         }
+ /* recode it, if necessary */
+-        if (!apr_isalnum(ch) && !strchr(allowed, ch)) {
++        if (ch == 0 || (!apr_isalnum(ch) && !strchr(allowed, ch))) {
+             ap_proxy_c2hex(ch, &y[j]);
+             j += 2;
+         }
+         else {
+-            y[j] = ch;
++            y[j] = (char)ch;
+         }
+     }
+     y[j] = '\0';
+@@ -2049,6 +2049,18 @@
+     return OK;
+ }
+ 
++static apr_status_t proxy_forward_auth_cleanup(void *data)
++{
++    char *auth = (char *)data;
++    if (auth) {
++        volatile unsigned char *vp = (volatile unsigned char *)auth;
++        while (*vp) {
++            *vp++ = 0;
++        }
++    }
++    return APR_SUCCESS;
++}
++
+ PROXY_DECLARE(int)
+ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
+                               proxy_server_conf *conf,
+@@ -2112,6 +2124,7 @@
+          (r->connection->keepalives &&
+          (r->proxyreq == PROXYREQ_PROXY || r->proxyreq == PROXYREQ_REVERSE) &&
+          (strcasecmp(conn->hostname, uri->hostname) != 0) ) ) {
++        conn->forward = NULL;
+         if (proxyname) {
+             conn->hostname = apr_pstrdup(conn->pool, proxyname);
+             conn->port = proxyport;
+@@ -2124,23 +2137,20 @@
+             if (conn->is_ssl) {
+                 const char *proxy_auth;
+ 
+-                forward_info *forward = apr_pcalloc(conn->pool, sizeof(forward_info));
++                forward_info *forward = apr_pcalloc(r->pool, sizeof(forward_info));
+                 conn->forward = forward;
+                 forward->use_http_connect = 1;
+-                forward->target_host = apr_pstrdup(conn->pool, uri->hostname);
++                forward->target_host = apr_pstrdup(r->pool, uri->hostname);
+                 forward->target_port = uri->port;
+-                /* Do we want to pass Proxy-Authorization along?
+-                 * If we haven't used it, then YES
+-                 * If we have used it then MAYBE: RFC2616 says we MAY propagate it.
+-                 * So let's make it configurable by env.
+-                 * The logic here is the same used in mod_proxy_http.
+-                 */
+                 proxy_auth = apr_table_get(r->headers_in, "Proxy-Authorization");
+                 if (proxy_auth != NULL &&
+                     proxy_auth[0] != '\0' &&
+                     r->user == NULL && /* we haven't yet authenticated */
+                     apr_table_get(r->subprocess_env, "Proxy-Chain-Auth")) {
+-                    forward->proxy_auth = apr_pstrdup(conn->pool, proxy_auth);
++                    forward->proxy_auth = apr_pstrdup(r->pool, proxy_auth);
++                    apr_pool_cleanup_register(r->pool, (void *)forward->proxy_auth,
++                                              proxy_forward_auth_cleanup,
++                                              apr_pool_cleanup_null);
+                 }
+             }
+         }
+Index: src/modules/ssl/ssl_engine_init.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_init.c	2026-12-11 17:00:36.966802869 +0100
++++ src/modules/ssl/ssl_engine_init.c	2026-12-11 17:09:05.014510054 +0100
+@@ -682,7 +682,7 @@
+     if (n < 0) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                 "Failed to configure CA certificate chain!");
+-        ERR_print_errors_fp(stderr);
++        ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+         ssl_die();
+     }
+ 
+Index: src/modules/ssl/ssl_engine_io.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_io.c	2026-12-11 14:38:30.778820485 +0100
++++ src/modules/ssl/ssl_engine_io.c	2026-12-11 17:04:13.853527052 +0100
+@@ -1132,6 +1132,25 @@
+         if ((sc->proxy_ssl_check_peer_cn == SSL_ENABLED_TRUE)
+             && ((hostname_note =
+                  apr_table_get(c->notes, "proxy-request-hostname")) != NULL)) {
++#if OPENSSL_VERSION_NUMBER >= 0x10002000L
++            X509 *peer_cert = SSL_get_peer_certificate(filter_ctx->pssl);
++            int host_ok = 0;
++
++            apr_table_unset(c->notes, "proxy-request-hostname");
++            if (peer_cert) {
++                host_ok = (X509_check_host(peer_cert, hostname_note,
++                                           strlen(hostname_note), 0, NULL) == 1);
++                X509_free(peer_cert);
++            }
++            if (!host_ok) {
++                ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, c,
++                              "SSL Proxy: Peer certificate hostname mismatch:"
++                              " Requested hostname: %s", hostname_note);
++                ssl_filter_io_shutdown(filter_ctx, c, 1);
++                apr_table_set(c->notes, "SSL_connect_rv", "err");
++                return HTTP_BAD_GATEWAY;
++            }
++#else
+             const char *hostname;
+ 
+             hostname = ssl_var_lookup(NULL, server, c, NULL,
+@@ -1142,11 +1161,11 @@
+                               "SSL Proxy: Peer certificate CN mismatch:"
+                               " Certificate CN: %s Requested hostname: %s",
+                               hostname, hostname_note);
+-                /* ensure that the SSL structures etc are freed, etc: */
+                 ssl_filter_io_shutdown(filter_ctx, c, 1);
+                 apr_table_set(c->notes, "SSL_connect_rv", "err");
+                 return HTTP_BAD_GATEWAY;
+             }
++#endif
+         }
+ 
+         apr_table_set(c->notes, "SSL_connect_rv", "ok");
+@@ -1371,6 +1390,10 @@
+     apr_size_t len = sizeof(inctx->buffer);
+     int is_init = (mode == AP_MODE_INIT);
+ 
++    if (readbytes < 0) {
++        return APR_EINVAL;
++    }
++
+     if (f->c->aborted) {
+         /* XXX: Ok, if we aborted, we ARE at the EOS.  We also have
+          * aborted.  This 'double protection' is probably redundant,
+@@ -1414,7 +1437,7 @@
+         inctx->mode == AP_MODE_SPECULATIVE) {
+         /* Protected from truncation, readbytes < MAX_SIZE_T
+          * FIXME: No, it's *not* protected.  -- jre */
+-        if (readbytes < len) {
++        if ((apr_uint64_t)readbytes < (apr_uint64_t)len) {
+             len = (apr_size_t)readbytes;
+         }
+         status = ssl_io_input_read(inctx, inctx->buffer, &len);
+Index: src/modules/ssl/ssl_engine_rand.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_rand.c	2006-07-12 05:38:44.000000000 +0200
++++ src/modules/ssl/ssl_engine_rand.c	2026-12-11 17:09:05.059888148 +0100
+@@ -35,7 +35,6 @@
+ **  _________________________________________________________________
+ */
+ 
+-static int ssl_rand_choosenum(int, int);
+ static int ssl_rand_feedfp(apr_pool_t *, apr_file_t *, int);
+ 
+ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
+@@ -44,10 +43,9 @@
+     apr_array_header_t *apRandSeed;
+     ssl_randseed_t *pRandSeeds;
+     ssl_randseed_t *pRandSeed;
+-    unsigned char stackdata[256];
+     int nReq, nDone;
+     apr_file_t *fp;
+-    int i, n, l;
++    int i, l;
+ 
+     mc = myModConfig(s);
+     nReq  = 0;
+@@ -115,11 +113,11 @@
+                 nDone += l;
+ 
+                 /*
+-                 * seed in some current state of the run-time stack (128 bytes)
++                 * seed from OS CSPRNG via RAND_poll() instead of uninitialized stack
+                  */
+-                n = ssl_rand_choosenum(0, sizeof(stackdata)-128-1);
+-                RAND_seed(stackdata+n, 128);
+-                nDone += 128;
++                if (RAND_poll() == 1) {
++                    nDone += 128;
++                }
+ 
+             }
+         }
+@@ -164,16 +162,4 @@
+     return nDone;
+ }
+ 
+-static int ssl_rand_choosenum(int l, int h)
+-{
+-    int i;
+-    char buf[50];
+-
+-    apr_snprintf(buf, sizeof(buf), "%.0f",
+-                 (((double)(rand()%RAND_MAX)/RAND_MAX)*(h-l)));
+-    i = atoi(buf)+1;
+-    if (i < l) i = l;
+-    if (i > h) i = h;
+-    return i;
+-}
+ 
+Index: src/modules/ssl/ssl_expr_scan.c
+===================================================================
+--- src.orig/modules/ssl/ssl_expr_scan.c	2026-12-11 17:00:36.966802869 +0100
++++ src/modules/ssl/ssl_expr_scan.c	2026-12-11 17:09:05.014510054 +0100
+@@ -834,8 +834,14 @@
+ #line 109 "ssl_expr_scan.l"
+ {
+     char *cp = yytext;
+-    while (*cp != NUL)
++    while (*cp != NUL) {
++        if (cpStr >= caStr + sizeof(caStr) - 1) {
++            *cpStr = NUL;
++            ssl_expr_error = "String literal exceeds maximum length";
++            return 0;
++        }
+         *cpStr++ = *cp++;
++    }
+ }
+         YY_BREAK
+ case 14:
+Index: src/modules/ssl/ssl_expr_scan.l
+===================================================================
+--- src.orig/modules/ssl/ssl_expr_scan.l	2026-12-11 17:00:36.966802869 +0100
++++ src/modules/ssl/ssl_expr_scan.l	2026-12-11 17:09:05.014510054 +0100
+@@ -108,8 +108,14 @@
+ }
+ <str>[^\\\n\"]+ {
+     char *cp = yytext;
+-    while (*cp != NUL)
++    while (*cp != NUL) {
++        if (cpStr >= caStr + sizeof(caStr) - 1) {
++            *cpStr = NUL;
++            ssl_expr_error = "String literal exceeds maximum length";
++            return 0;
++        }
+         *cpStr++ = *cp++;
++    }
+ }
+ <str>. {
+     *cpStr++ = yytext[1];
+Index: src/modules/ssl/ssl_util_ssl.c
+===================================================================
+--- src.orig/modules/ssl/ssl_util_ssl.c	2026-12-11 17:00:36.966802869 +0100
++++ src/modules/ssl/ssl_util_ssl.c	2026-12-11 17:09:05.014510054 +0100
+@@ -387,10 +387,13 @@
+         if (nid == NID_commonName) {
+             data_ptr = X509_NAME_ENTRY_get_data_ptr(xsne);
+             data_len = X509_NAME_ENTRY_get_data_len(xsne);
+-            *cppCN = apr_palloc(p, data_len+1);
+-            apr_cpystrn(*cppCN, (char *)data_ptr, data_len+1);
++            if (data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
++                return FALSE;
++            }
++            *cppCN = apr_palloc(p, (apr_size_t)data_len + 1);
++            memcpy(*cppCN, data_ptr, (size_t)data_len);
+             (*cppCN)[data_len] = NUL;
+-            ap_xlate_proto_from_ascii(*cppCN, data_len);
++            ap_xlate_proto_from_ascii(*cppCN, (apr_size_t)data_len);
+             return TRUE;
+         }
+     }
+Index: src/os/unix/unixd.c
+===================================================================
+--- src.orig/os/unix/unixd.c	2026-12-11 07:50:35.025956056 +0100
++++ src/os/unix/unixd.c	2026-12-11 17:04:13.855646271 +0100
+@@ -69,7 +69,18 @@
+ 
+         if (unixd_config.user_name[0] == '#') {
+             struct passwd *ent;
+-            uid_t uid = atoi(&unixd_config.user_name[1]);
++            char *endp = NULL;
++            apr_int64_t uid_val;
++            uid_t uid;
++
++            errno = 0;
++            uid_val = apr_strtoi64(&unixd_config.user_name[1], &endp, 10);
++            if (errno != 0 || endp == &unixd_config.user_name[1] || *endp != '\0' || uid_val < 0) {
++                ap_log_error(APLOG_MARK, APLOG_ALERT, 0, NULL,
++                             "Invalid numeric User id: %s", unixd_config.user_name);
++                return -1;
++            }
++            uid = (uid_t)uid_val;
+ 
+             if ((ent = getpwuid(uid)) == NULL) {
+                 ap_log_error(APLOG_MARK, APLOG_ALERT, errno, NULL,
+Index: src/server/util.c
+===================================================================
+--- src.orig/server/util.c	2026-12-11 07:50:36.172241686 +0100
++++ src/server/util.c	2026-12-11 17:04:13.854380368 +0100
+@@ -1480,10 +1480,12 @@
+ {
+     const unsigned char *start_token;
+     const unsigned char *s;
++    apr_size_t toklen;
+ 
+-    if (!line)
++    if (!line || !tok)
+         return 0;
+ 
++    toklen = strlen(tok);
+     s = (const unsigned char *)line;
+     for (;;) {
+         /* find start of token, skip all stop characters */
+@@ -1498,8 +1500,8 @@
+         while (*s && !TEST_CHAR(*s, T_HTTP_TOKEN_STOP)) {
+             ++s;
+         }
+-        if (!strncasecmp((const char *)start_token, (const char *)tok,
+-                         s - start_token)) {
++        if ((apr_size_t)(s - start_token) == toklen &&
++            !strncasecmp((const char *)start_token, tok, toklen)) {
+             return 1;
+         }
+         if (!*s) {
+Index: src/server/util_pcre.c
+===================================================================
+--- src.orig/server/util_pcre.c	2026-12-11 07:50:35.743640014 +0100
++++ src/server/util_pcre.c	2026-12-11 17:04:13.856087474 +0100
+@@ -173,6 +173,13 @@
+ 
+ ((ap_regex_t *)preg)->re_erroffset = (apr_size_t)(-1);  /* Only has meaning after compile */
+ 
++if (nmatch > (apr_size_t)INT_MAX / (3 * sizeof(int))) {
++    return AP_REG_ESPACE;
++}
++if (strlen(string) > (apr_size_t)INT_MAX) {
++    return AP_REG_INVARG;
++}
++
+ if (nmatch > 0)
+   {
+   if (nmatch <= POSIX_MALLOC_THRESHOLD)
+Index: src/server/util_script.c
+===================================================================
+--- src.orig/server/util_script.c	2026-12-11 07:50:36.124545245 +0100
++++ src/server/util_script.c	2026-12-11 17:04:13.855982601 +0100
+@@ -586,9 +586,9 @@
+ 
+             /* Nuke trailing whitespace */
+ 
+-            char *endp = l + strlen(l) - 1;
+-            while (endp > l && apr_isspace(*endp)) {
+-                *endp-- = '\0';
++            apr_size_t len = strlen(l);
++            while (len > 0 && apr_isspace(l[len - 1])) {
++                l[--len] = '\0';
+             }
+ 
+             tmp = apr_pstrdup(r->pool, l);
+Index: src/support/htpasswd.c
+===================================================================
+--- src.orig/support/htpasswd.c	2011-04-17 21:07:23.000000000 +0200
++++ src/support/htpasswd.c	2026-12-11 17:04:13.855412286 +0100
+@@ -117,9 +117,16 @@
+ 
+ static void generate_salt(char *s, size_t size)
+ {
+-    static unsigned char tbl[] = 
++    static unsigned char tbl[] =
+         "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
++    unsigned char rnd[32];
+     size_t i;
++    if (size <= sizeof(rnd) && apr_generate_random_bytes(rnd, size) == APR_SUCCESS) {
++        for (i = 0; i < size; ++i) {
++            s[i] = tbl[rnd[i] & 63];
++        }
++        return;
++    }
+     for (i = 0; i < size; ++i) {
+         int idx = (int) (64.0 * rand() / (RAND_MAX + 1.0));
+         s[i] = tbl[idx];

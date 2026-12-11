@@ -1,0 +1,1299 @@
+Description: Pass 7 adversarial security & hardening audit fixes
+ Fix signedness OOB read in mod_proxy_scgi, move strict HTTP/1.0 TE and
+ Content-Length framing validation to ap_read_request and mod_proxy_ajp,
+ fix POLLHUP/POLLERR busy-loop, timeout, and AllowCONNECT order in
+ mod_proxy_connect, add error checks and line/expansion caps in
+ mod_substitute, exclude TLSv1.3 from default SSL_PROTOCOL_ALL (opt-in
+ +TLSv1.3), add SSL_CTX_new NULL check and native OpenSSL 1.1.0+ auto-ECDH,
+ clean nested OpenSSL #if blocks, fix htpasswd/htdbm mkrecord off-by-one
+ and CSPRNG salt + secure_zero, check apr_file_read_full/close in
+ mod_disk_cache, lock SHM updates in mod_proxy_balancer, fix ab -f TLS1*
+ version pinning, replace atoi with strtoul in suexec, guard
+ memcpy(NULL, 0) in mod_dav dav_check_bufsize, and use apr_atomic_cas32/
+ xchg32 for start_thread_may_exit in worker and event MPMs.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-12
+
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 13d6c8b..bf523ca 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -358,7 +358,7 @@ static int create_entity(cache_handle_t *h, request_rec *r, const char *key, apr
+ 
+ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+ {
+-    apr_uint32_t format;
++    apr_uint32_t format = 0;
+     apr_size_t len;
+     const char *nkey;
+     apr_status_t rc;
+@@ -409,14 +409,22 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+ 
+     /* read the format from the cache file */
+     len = sizeof(format);
+-    apr_file_read_full(dobj->hfd, &format, len, &len);
++    rc = apr_file_read_full(dobj->hfd, &format, len, &len);
++    if (rc != APR_SUCCESS || len != sizeof(format)) {
++        apr_file_close(dobj->hfd);
++        return DECLINED;
++    }
+ 
+     if (format == VARY_FORMAT_VERSION) {
+         apr_array_header_t* varray;
+-        apr_time_t expire;
++        apr_time_t expire = 0;
+ 
+         len = sizeof(expire);
+-        apr_file_read_full(dobj->hfd, &expire, len, &len);
++        rc = apr_file_read_full(dobj->hfd, &expire, len, &len);
++        if (rc != APR_SUCCESS || len != sizeof(expire)) {
++            apr_file_close(dobj->hfd);
++            return DECLINED;
++        }
+ 
+         varray = apr_array_make(r->pool, 5, sizeof(char*));
+         rc = read_array(r, varray, dobj->hfd);
+@@ -960,7 +968,11 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+         }
+     }
+ 
+-    apr_file_close(dobj->hfd); /* flush and close */
++    rv = apr_file_close(dobj->hfd); /* flush and close */
++    if (rv != APR_SUCCESS) {
++        apr_file_remove(dobj->tempfile, r->pool);
++        return rv;
++    }
+ 
+     /* Remove old file with the same name. If remove fails, then
+      * perhaps we need to create the directory tree where we are
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index df524ab..f16d590 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -87,7 +87,9 @@ DAV_DECLARE(void) dav_check_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+ 
+         pbuf->alloc_len += extra_needed + DAV_BUFFER_PAD;
+         newbuf = apr_palloc(p, pbuf->alloc_len);
+-        memcpy(newbuf, pbuf->buf, pbuf->cur_len);
++        if (pbuf->buf != NULL && pbuf->cur_len > 0) {
++            memcpy(newbuf, pbuf->buf, pbuf->cur_len);
++        }
+         pbuf->buf = newbuf;
+     }
+ }
+diff --git a/modules/filters/mod_substitute.c b/modules/filters/mod_substitute.c
+index d8aa5cf..1dd579d 100644
+--- a/modules/filters/mod_substitute.c
++++ b/modules/filters/mod_substitute.c
+@@ -48,12 +48,15 @@ typedef struct {
+     apr_array_header_t *patterns;
+ } subst_dir_conf;
+ 
++#define AP_SUBST_MAX_LINE_LEN (1024 * 1024)
++
+ typedef struct {
+     apr_bucket_brigade *linebb;
+     apr_bucket_brigade *linesbb;
+     apr_bucket_brigade *passbb;
+     apr_bucket_brigade *pattbb;
+     apr_pool_t *tpool;
++    apr_size_t line_len;
+ } substitute_module_ctx;
+ 
+ static void *create_substitute_dcfg(apr_pool_t *p, char *d)
+@@ -80,6 +83,12 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
+ #define AP_MAX_BUCKETS 1000
+ 
+ #define SEDSCAT(s1, s2, pool, buff, blen, repl) do { \
++    apr_size_t cur_len = s1 ? strlen(s1) : 0;         \
++    apr_size_t add_len = (blen) + strlen(repl);      \
++    if (cur_len + add_len > AP_SUBST_MAX_LINE_LEN) { \
++        apr_pool_destroy(tpool);                     \
++        return APR_ENOSPC;                           \
++    }                                                \
+     if (!s1) {                                       \
+         s1 = apr_pstrmemdup(pool, buff, blen);       \
+     }                                                \
+@@ -98,9 +107,9 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
+     apr_bucket_delete(tmp_b);                        \
+ } while (0)
+ 
+-static void do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+-                         apr_bucket_brigade *mybb,
+-                         apr_pool_t *tmp_pool)
++static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
++                                 apr_bucket_brigade *mybb,
++                                 apr_pool_t *tmp_pool)
+ {
+     int i;
+     int force_quick = 0;
+@@ -266,17 +275,17 @@ static void do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+ 
+     apr_pool_destroy(tpool);
+ 
+-    return;
++    return APR_SUCCESS;
+ }
+ 
+ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+ {
+     apr_size_t bytes;
+     apr_size_t len;
+-    apr_size_t fbytes;
++    apr_size_t fbytes = 0;
+     const char *buff;
+     const char *nl = NULL;
+-    char *bflat;
++    char *bflat = NULL;
+     apr_bucket *b;
+     apr_bucket *tmp_b;
+     apr_bucket_brigade *tmp_bb = NULL;
+@@ -351,12 +360,21 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+             if (!APR_BRIGADE_EMPTY(ctx->linebb)) {
+                 rv = apr_brigade_pflatten(ctx->linebb, &bflat,
+                                           &fbytes, ctx->tpool);
++                if (rv != APR_SUCCESS) {
++                    apr_pool_clear(ctx->tpool);
++                    return rv;
++                }
+                 tmp_b = apr_bucket_transient_create(bflat, fbytes,
+                                                 f->r->connection->bucket_alloc);
+-                do_pattmatch(f, tmp_b, ctx->pattbb, ctx->tpool);
++                rv = do_pattmatch(f, tmp_b, ctx->pattbb, ctx->tpool);
++                if (rv != APR_SUCCESS) {
++                    apr_pool_clear(ctx->tpool);
++                    return rv;
++                }
+                 APR_BRIGADE_CONCAT(ctx->passbb, ctx->pattbb);
+             }
+             apr_brigade_cleanup(ctx->linebb);
++            ctx->line_len = 0;
+             APR_BUCKET_REMOVE(b);
+             APR_BRIGADE_INSERT_TAIL(ctx->passbb, b);
+         }
+@@ -374,7 +392,12 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+              * scanning and splitting from our read buffer
+              */
+             rv = apr_bucket_read(b, &buff, &bytes, APR_BLOCK_READ);
+-            if (rv != APR_SUCCESS || bytes == 0) {
++            if (rv != APR_SUCCESS) {
++                apr_bucket_delete(b);
++                apr_pool_clear(ctx->tpool);
++                return rv;
++            }
++            if (bytes == 0) {
+                 apr_bucket_delete(b);
+             }
+             else {
+@@ -406,14 +429,27 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                          * then added to the tail of the newline bb.
+                          */
+                         if (!APR_BRIGADE_EMPTY(ctx->linebb)) {
++                            if (ctx->line_len + len > AP_SUBST_MAX_LINE_LEN) {
++                                apr_pool_clear(ctx->tpool);
++                                return APR_ENOSPC;
++                            }
+                             APR_BRIGADE_INSERT_TAIL(ctx->linebb, b);
+                             rv = apr_brigade_pflatten(ctx->linebb, &bflat,
+                                                       &fbytes, ctx->tpool);
++                            if (rv != APR_SUCCESS) {
++                                apr_pool_clear(ctx->tpool);
++                                return rv;
++                            }
+                             b = apr_bucket_transient_create(bflat, fbytes,
+                                             f->r->connection->bucket_alloc);
+                             apr_brigade_cleanup(ctx->linebb);
++                            ctx->line_len = 0;
++                        }
++                        rv = do_pattmatch(f, b, ctx->pattbb, ctx->tpool);
++                        if (rv != APR_SUCCESS) {
++                            apr_pool_clear(ctx->tpool);
++                            return rv;
+                         }
+-                        do_pattmatch(f, b, ctx->pattbb, ctx->tpool);
+                         /*
+                          * Count how many buckets we have in ctx->passbb
+                          * so far. Yes, this is correct we count ctx->passbb
+@@ -453,6 +489,11 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                          * no newline in whatever is left of this buffer so
+                          * tuck data away and get next bucket
+                          */
++                        if (ctx->line_len + bytes > AP_SUBST_MAX_LINE_LEN) {
++                            apr_pool_clear(ctx->tpool);
++                            return APR_ENOSPC;
++                        }
++                        ctx->line_len += bytes;
+                         APR_BUCKET_REMOVE(b);
+                         APR_BRIGADE_INSERT_TAIL(ctx->linebb, b);
+                         bytes = 0;
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index 4a6e8fe..17bcac7 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -214,6 +214,21 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+      * Send the AJP request to the remote server
+      */
+ 
++    /*
++     * Validate framing headers before sending CMD_AJP13_FORWARD_REQUEST
++     */
++    tenc = apr_table_get(r->headers_in, "Transfer-Encoding");
++    if (tenc) {
++        if (r->proto_num < HTTP_VERSION(1, 1) || strcasecmp(tenc, "chunked") != 0) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "proxy: AJP: invalid Transfer-Encoding '%s' for HTTP/%d.%d",
++                          tenc, HTTP_VERSION_MAJOR(r->proto_num),
++                          HTTP_VERSION_MINOR(r->proto_num));
++            conn->close = 1;
++            return HTTP_BAD_REQUEST;
++        }
++    }
++
+     /* send request headers */
+     status = ajp_send_header(conn->sock, r, maxsize, uri);
+     if (status != APR_SUCCESS) {
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index cca8b8b..e5b6818 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -774,23 +774,30 @@ static int balancer_handler(request_rec *r)
+      */
+     if (wsel) {
+         const char *val;
++        int locked = 0;
++        if (bsel && bsel->mutex && PROXY_THREAD_LOCK(bsel) == APR_SUCCESS) {
++            locked = 1;
++        }
+         if ((val = apr_table_get(params, "lf"))) {
+-            int ival = atoi(val);
+-            if (ival >= 1 && ival <= 100) {
+-                wsel->s->lbfactor = ival;
++            char *endp = NULL;
++            apr_int64_t ival;
++            errno = 0;
++            ival = apr_strtoi64(val, &endp, 10);
++            if (errno == 0 && endp != val && *endp == '\0' && ival >= 1 && ival <= 100) {
++                wsel->s->lbfactor = (int)ival;
+                 if (bsel)
+                     recalc_factors(bsel);
+             }
+         }
+         if ((val = apr_table_get(params, "wr"))) {
+             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
+-                strcpy(wsel->s->route, val);
++                apr_cpystrn(wsel->s->route, val, PROXY_WORKER_MAX_ROUTE_SIZ);
+             else
+                 *wsel->s->route = '\0';
+         }
+         if ((val = apr_table_get(params, "rr"))) {
+             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
+-                strcpy(wsel->s->redirect, val);
++                apr_cpystrn(wsel->s->redirect, val, PROXY_WORKER_MAX_ROUTE_SIZ);
+             else
+                 *wsel->s->redirect = '\0';
+         }
+@@ -801,12 +808,17 @@ static int balancer_handler(request_rec *r)
+                 wsel->s->status &= ~PROXY_WORKER_DISABLED;
+         }
+         if ((val = apr_table_get(params, "ls"))) {
+-            int ival = atoi(val);
+-            if (ival >= 0 && ival <= 99) {
+-                wsel->s->lbset = ival;
+-             }
++            char *endp = NULL;
++            apr_int64_t ival;
++            errno = 0;
++            ival = apr_strtoi64(val, &endp, 10);
++            if (errno == 0 && endp != val && *endp == '\0' && ival >= 0 && ival <= 99) {
++                wsel->s->lbset = (int)ival;
++            }
++        }
++        if (locked) {
++            PROXY_THREAD_UNLOCK(bsel);
+         }
+-
+     }
+     if (apr_table_get(params, "xml")) {
+         ap_set_content_type(r, "text/xml");
+diff --git a/modules/proxy/mod_proxy_connect.c b/modules/proxy/mod_proxy_connect.c
+index 1a7cab6..366f40a 100644
+--- a/modules/proxy/mod_proxy_connect.c
++++ b/modules/proxy/mod_proxy_connect.c
+@@ -121,6 +121,22 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+         return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI has no hostname");
+     }
+ 
++    /* Check if it is an allowed port before any DNS lookup */
++    if (conf->allowed_connect_ports->nelts == 0) {
++    /* Default setting if not overridden by AllowCONNECT */
++        switch (uri.port) {
++            case APR_URI_HTTPS_DEFAULT_PORT:
++            case APR_URI_SNEWS_DEFAULT_PORT:
++                break;
++            default:
++                /* XXX can we call ap_proxyerror() here to get a nice log message? */
++                return HTTP_FORBIDDEN;
++        }
++    } else if (!allowed_port(conf, uri.port)) {
++        /* XXX can we call ap_proxyerror() here to get a nice log message? */
++        return HTTP_FORBIDDEN;
++    }
++
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+          "proxy: CONNECT: connecting %s to %s:%d", url, uri.hostname, uri.port);
+ 
+@@ -153,22 +169,6 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+                              "Connect to remote machine blocked");
+     }
+ 
+-    /* Check if it is an allowed port */
+-    if (conf->allowed_connect_ports->nelts == 0) {
+-    /* Default setting if not overridden by AllowCONNECT */
+-        switch (uri.port) {
+-            case APR_URI_HTTPS_DEFAULT_PORT:
+-            case APR_URI_SNEWS_DEFAULT_PORT:
+-                break;
+-            default:
+-                /* XXX can we call ap_proxyerror() here to get a nice log message? */
+-                return HTTP_FORBIDDEN;
+-        }
+-    } else if(!allowed_port(conf, uri.port)) {
+-        /* XXX can we call ap_proxyerror() here to get a nice log message? */
+-        return HTTP_FORBIDDEN;
+-    }
+-
+     /*
+      * Step Two: Make the Connection
+      *
+@@ -226,28 +226,60 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+      * the CONNECT request on to it.
+      */
+     if (proxyport) {
+-    /* FIXME: Error checking ignored.
+-     */
++        int len;
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+              "proxy: CONNECT: sending the CONNECT request to the remote proxy");
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "CONNECT %s HTTP/1.0" CRLF, r->uri);
+-        apr_socket_send(sock, buffer, &nbytes);
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+-        apr_socket_send(sock, buffer, &nbytes);
++        len = apr_snprintf(buffer, sizeof(buffer),
++                           "CONNECT %s HTTP/1.0" CRLF, r->uri);
++        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
++            apr_socket_close(sock);
++            return HTTP_BAD_REQUEST;
++        }
++        nbytes = (apr_size_t)len;
++        rv = apr_socket_send(sock, buffer, &nbytes);
++        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
++            apr_socket_close(sock);
++            return HTTP_BAD_GATEWAY;
++        }
++        len = apr_snprintf(buffer, sizeof(buffer),
++                           "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
++        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
++            apr_socket_close(sock);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++        nbytes = (apr_size_t)len;
++        rv = apr_socket_send(sock, buffer, &nbytes);
++        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
++            apr_socket_close(sock);
++            return HTTP_BAD_GATEWAY;
++        }
+     }
+     else {
++        int len;
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+              "proxy: CONNECT: Returning 200 OK Status");
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "HTTP/1.0 200 Connection Established" CRLF);
++        len = apr_snprintf(buffer, sizeof(buffer),
++                           "HTTP/1.0 200 Connection Established" CRLF);
++        nbytes = (apr_size_t)len;
+         ap_xlate_proto_to_ascii(buffer, nbytes);
+-        apr_socket_send(client_socket, buffer, &nbytes);
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
++        rv = apr_socket_send(client_socket, buffer, &nbytes);
++        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
++            apr_socket_close(sock);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++        len = apr_snprintf(buffer, sizeof(buffer),
++                           "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
++        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
++            apr_socket_close(sock);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++        nbytes = (apr_size_t)len;
+         ap_xlate_proto_to_ascii(buffer, nbytes);
+-        apr_socket_send(client_socket, buffer, &nbytes);
++        rv = apr_socket_send(client_socket, buffer, &nbytes);
++        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
++            apr_socket_close(sock);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+ #if 0
+         /* This is safer code, but it doesn't work yet.  I'm leaving it
+          * here so that I can fix it later.
+@@ -289,96 +321,100 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+     pollfd.desc.s = sock;
+     apr_pollset_add(pollset, &pollfd);
+ 
+-    while (1) { /* Infinite loop until error (one side closes the connection) */
+-        if ((rv = apr_pollset_poll(pollset, -1, &pollcnt, &signalled)) != APR_SUCCESS) {
+-            if (APR_STATUS_IS_EINTR(rv)) { 
+-                continue;
+-            }
+-            apr_socket_close(sock);
+-            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r, "proxy: CONNECT: error apr_poll()");
+-            return HTTP_INTERNAL_SERVER_ERROR;
++    {
++        apr_interval_time_t timeout = conf->timeout_set ? conf->timeout : r->server->timeout;
++        if (timeout <= 0) {
++            timeout = apr_time_from_sec(300);
+         }
++        while (1) { /* Infinite loop until error (one side closes the connection) */
++            if ((rv = apr_pollset_poll(pollset, timeout, &pollcnt, &signalled)) != APR_SUCCESS) {
++                if (APR_STATUS_IS_EINTR(rv)) {
++                    continue;
++                }
++                apr_socket_close(sock);
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r, "proxy: CONNECT: error apr_poll()");
++                return APR_STATUS_IS_TIMEUP(rv) ? HTTP_GATEWAY_TIME_OUT : HTTP_INTERNAL_SERVER_ERROR;
++            }
+ #ifdef DEBUGGING
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                     "proxy: CONNECT: woke from select(), i=%d", pollcnt);
++            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                         "proxy: CONNECT: woke from select(), i=%d", pollcnt);
+ #endif
+ 
+-        for (pi = 0; pi < pollcnt; pi++) {
+-            const apr_pollfd_t *cur = &signalled[pi];
++            for (pi = 0; pi < pollcnt; pi++) {
++                const apr_pollfd_t *cur = &signalled[pi];
+ 
+-            if (cur->desc.s == sock) {
+-                pollevent = cur->rtnevents;
+-                if (pollevent & APR_POLLIN) {
++                if (cur->desc.s == sock) {
++                    pollevent = cur->rtnevents;
++                    if (pollevent & APR_POLLIN) {
+ #ifdef DEBUGGING
+-                    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                                 "proxy: CONNECT: sock was set");
++                        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                                     "proxy: CONNECT: sock was set");
+ #endif
+-                    nbytes = sizeof(buffer);
+-                    rv = apr_socket_recv(sock, buffer, &nbytes);
+-                    if (rv == APR_SUCCESS) {
+-                        o = 0;
+-                        i = nbytes;
+-                        while(i > 0)
+-                        {
+-                            nbytes = i;
+-    /* This is just plain wrong.  No module should ever write directly
+-     * to the client.  For now, this works, but this is high on my list of
+-     * things to fix.  The correct line is:
+-     * if ((nbytes = ap_rwrite(buffer + o, nbytes, r)) < 0)
+-     * rbb
+-     */
+-                            rv = apr_socket_send(client_socket, buffer + o, &nbytes);
+-                            if (rv != APR_SUCCESS)
+-                                break;
+-                            o += nbytes;
+-                            i -= nbytes;
++                        nbytes = sizeof(buffer);
++                        rv = apr_socket_recv(sock, buffer, &nbytes);
++                        if (rv == APR_SUCCESS) {
++                            o = 0;
++                            i = nbytes;
++                            while(i > 0)
++                            {
++                                nbytes = i;
++                                rv = apr_socket_send(client_socket, buffer + o, &nbytes);
++                                if (rv != APR_SUCCESS)
++                                    break;
++                                o += nbytes;
++                                i -= nbytes;
++                            }
+                         }
++                        else
++                            break;
+                     }
+-                    else
++                    else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
++                        rv = APR_EOF;
+                         break;
++                    }
+                 }
+-                else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP))
+-                    break;
+-            }
+-            else if (cur->desc.s == client_socket) {
+-                pollevent = cur->rtnevents;
+-                if (pollevent & APR_POLLIN) {
++                else if (cur->desc.s == client_socket) {
++                    pollevent = cur->rtnevents;
++                    if (pollevent & APR_POLLIN) {
+ #ifdef DEBUGGING
+-                    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                                 "proxy: CONNECT: client was set");
++                        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                                     "proxy: CONNECT: client was set");
+ #endif
+-                    nbytes = sizeof(buffer);
+-                    rv = apr_socket_recv(client_socket, buffer, &nbytes);
+-                    if (rv == APR_SUCCESS) {
+-                        o = 0;
+-                        i = nbytes;
++                        nbytes = sizeof(buffer);
++                        rv = apr_socket_recv(client_socket, buffer, &nbytes);
++                        if (rv == APR_SUCCESS) {
++                            o = 0;
++                            i = nbytes;
+ #ifdef DEBUGGING
+-                        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                                     "proxy: CONNECT: read %d from client", i);
++                            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                                         "proxy: CONNECT: read %d from client", i);
+ #endif
+-                        while(i > 0)
+-                        {
+-                            nbytes = i;
+-                            rv = apr_socket_send(sock, buffer + o, &nbytes);
+-                            if (rv != APR_SUCCESS)
+-                                break;
+-                            o += nbytes;
+-                            i -= nbytes;
++                            while(i > 0)
++                            {
++                                nbytes = i;
++                                rv = apr_socket_send(sock, buffer + o, &nbytes);
++                                if (rv != APR_SUCCESS)
++                                    break;
++                                o += nbytes;
++                                i -= nbytes;
++                            }
+                         }
++                        else
++                            break;
+                     }
+-                    else
++                    else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
++                        rv = APR_EOF;
+                         break;
++                    }
+                 }
+-                else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
++                else {
+                     rv = APR_EOF;
+                     break;
+                 }
+             }
+-            else
++            if (rv != APR_SUCCESS) {
+                 break;
+-        }
+-        if (rv != APR_SUCCESS) {
+-            break;
++            }
+         }
+     }
+ 
+diff --git a/modules/proxy/mod_proxy_scgi.c b/modules/proxy/mod_proxy_scgi.c
+index d884f99..d75ed91 100644
+--- a/modules/proxy/mod_proxy_scgi.c
++++ b/modules/proxy/mod_proxy_scgi.c
+@@ -321,17 +321,17 @@ static int send_request_body(request_rec *r, proxy_conn_rec *conn)
+     if (ap_should_client_block(r)) {
+         char *buf = apr_palloc(r->pool, AP_IOBUFSIZE);
+         int status;
+-        apr_size_t readlen;
++        long readlen;
+ 
+         readlen = ap_get_client_block(r, buf, AP_IOBUFSIZE);
+         while (readlen > 0) {
+-            status = sendall(conn, buf, readlen, r);
++            status = sendall(conn, buf, (apr_size_t)readlen, r);
+             if (status != OK) {
+                 return HTTP_SERVICE_UNAVAILABLE;
+             }
+             readlen = ap_get_client_block(r, buf, AP_IOBUFSIZE);
+         }
+-        if (readlen == -1) {
++        if (readlen < 0) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                           "proxy: " PROXY_FUNCTION ": receiving request body "
+                           "failed");
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index fb8600b..6435043 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -435,6 +435,13 @@ static void ssl_init_ctx_protocol(server_rec *s,
+ 
+     mctx->ssl_ctx = ctx;
+ 
++    if (!ctx) {
++        ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s,
++                     "Unable to initialize SSL_CTX");
++        ssl_log_ssl_error(APLOG_MARK, APLOG_EMERG, s);
++        ssl_die();
++    }
++
+     SSL_CTX_set_options(ctx, SSL_OP_ALL);
+ 
+     if (!(protocol & SSL_PROTOCOL_SSLV2)) {
+@@ -1019,10 +1026,13 @@ static void ssl_init_server_certs(server_rec *s,
+     }
+     /*
+      * ...otherwise, enable auto curve selection (OpenSSL 1.0.2 and later)
+-     * or configure NIST P-256 (required to enable ECDHE for earlier versions)
++     * or configure NIST P-256 (required to enable ECDHE for earlier versions).
++     * OpenSSL 1.1.0+ enables automatic ECDH curve selection by default.
+      */
+     else {
+-#if defined(SSL_CTX_set_ecdh_auto) && (OPENSSL_VERSION_NUMBER < 0x10100000L)
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++        /* Auto ECDH is enabled by default in OpenSSL 1.1.0+ */
++#elif defined(SSL_CTX_set_ecdh_auto)
+         SSL_CTX_set_ecdh_auto(mctx->ssl_ctx, 1);
+ #else
+         eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 360a9dd..5bdb753 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -1760,10 +1760,10 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
+                 }
+ 
+                 X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REVOKED);
+-                #if OPENSSL_VERSION_NUMBER < 0x10100000L
+-            X509_OBJECT_free_contents(obj_p);
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
++                X509_OBJECT_free_contents(obj_p);
+ #else
+-            X509_OBJECT_free(obj_p);
++                X509_OBJECT_free(obj_p);
+ #endif
+ 
+                 return FALSE;
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index 76599ea..3ea359c 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -236,10 +236,10 @@ typedef int ssl_opt_t;
+ #endif
+ #ifndef OPENSSL_NO_SSL2
+ #define SSL_PROTOCOL_ALL (SSL_PROTOCOL_SSLV2|SSL_PROTOCOL_SSLV3|SSL_PROTOCOL_TLSV1|\
+-                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2|SSL_PROTOCOL_TLSV1_3)
++                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2)
+ #else
+ #define SSL_PROTOCOL_ALL (SSL_PROTOCOL_SSLV3|SSL_PROTOCOL_TLSV1|\
+-                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2|SSL_PROTOCOL_TLSV1_3)
++                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2)
+ #endif
+ typedef int ssl_proto_t;
+ 
+diff --git a/modules/ssl/ssl_scache_shmcb.c b/modules/ssl/ssl_scache_shmcb.c
+index 35fa96b..0aa72e4 100644
+--- a/modules/ssl/ssl_scache_shmcb.c
++++ b/modules/ssl/ssl_scache_shmcb.c
+@@ -690,9 +690,6 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
+                              "shmcb_subcache_retrieve internal error");
+                 return NULL;
+             }
+-#if OPENSSL_VERSION_NUMBER < 0x10100000L
+-#if OPENSSL_VERSION_NUMBER < 0x10100000L
+-#if OPENSSL_VERSION_NUMBER < 0x10100000L
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+             s_id = SSL_SESSION_get_session_id(pSession);
+             s_idlen = SSL_SESSION_get_session_id_length(pSession);
+@@ -702,21 +699,6 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
+                 s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+                 s_idlen = (int)tmp_idlen;
+             }
+-#endif
+-#else
+-            unsigned int tmp_idlen = 0;
+-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+-            s_idlen = (int)tmp_idlen;
+-#endif
+-#else
+-            unsigned int tmp_idlen = 0;
+-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+-            s_idlen = (int)tmp_idlen;
+-#endif
+-#else
+-            unsigned int tmp_idlen = 0;
+-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
+-            s_idlen = (int)tmp_idlen;
+ #endif
+             if (s_idlen == idlen && memcmp(s_id, id, idlen) == 0) {
+                 /* Found the matching session */
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index bbee899..bda76c9 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -55,6 +55,7 @@
+ #include "apr_poll.h"
+ #include "apr_ring.h"
+ #include "apr_queue.h"
++#include "apr_atomic.h"
+ #define APR_WANT_STRFUNC
+ #include "apr_want.h"
+ 
+@@ -152,7 +153,7 @@ static int first_thread_limit = 0;
+ static int changed_limit_at_restart;
+ static int dying = 0;
+ static int workers_may_exit = 0;
+-static int start_thread_may_exit = 0;
++static apr_uint32_t start_thread_may_exit = 0;
+ static int listener_may_exit = 0;
+ static int requests_this_child;
+ static int num_listensocks = 0;
+@@ -1284,7 +1285,7 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
+         }
+ 
+ 
+-        if (start_thread_may_exit || threads_created == ap_threads_per_child) {
++        if (apr_atomic_cas32(&start_thread_may_exit, 0, 0) || threads_created == ap_threads_per_child) {
+             break;
+         }
+         /* wait for previous generation to clean up an entry */
+@@ -1374,7 +1375,7 @@ static void join_start_thread(apr_thread_t * start_thread_id)
+ {
+     apr_status_t rv, thread_rv;
+ 
+-    start_thread_may_exit = 1;  /* tell it to give up in case it is still
++    apr_atomic_xchg32(&start_thread_may_exit, 1);  /* tell it to give up in case it is still
+                                  * trying to take over slots from a
+                                  * previous generation
+                                  */
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index 11c7d89..bcc4a88 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -53,6 +53,7 @@
+ #define CORE_PRIVATE
+ 
+ #include "ap_config.h"
++#include "apr_atomic.h"
+ #include "httpd.h"
+ #include "http_main.h"
+ #include "http_log.h"
+@@ -126,7 +127,7 @@ static int first_thread_limit = 0;
+ static int changed_limit_at_restart;
+ static int dying = 0;
+ static int workers_may_exit = 0;
+-static int start_thread_may_exit = 0;
++static apr_uint32_t start_thread_may_exit = 0;
+ static int listener_may_exit = 0;
+ static int requests_this_child;
+ static int num_listensocks = 0;
+@@ -1019,7 +1020,7 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
+             create_listener_thread(ts);
+             listener_started = 1;
+         }
+-        if (start_thread_may_exit || threads_created == ap_threads_per_child) {
++        if (apr_atomic_cas32(&start_thread_may_exit, 0, 0) || threads_created == ap_threads_per_child) {
+             break;
+         }
+         /* wait for previous generation to clean up an entry */
+@@ -1116,7 +1117,7 @@ static void join_start_thread(apr_thread_t *start_thread_id)
+ {
+     apr_status_t rv, thread_rv;
+ 
+-    start_thread_may_exit = 1; /* tell it to give up in case it is still
++    apr_atomic_xchg32(&start_thread_may_exit, 1); /* tell it to give up in case it is still
+                                 * trying to take over slots from a
+                                 * previous generation
+                                 */
+diff --git a/server/protocol.c b/server/protocol.c
+index 6d3e994..7578eac 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -1312,19 +1312,77 @@ request_rec *ap_read_request(conn_rec *conn)
+             return r;
+         }
+ 
+-        if (apr_table_get(r->headers_in, "Transfer-Encoding")
+-            && apr_table_get(r->headers_in, "Content-Length")) {
+-            /* Reject ambiguous Transfer-Encoding + Content-Length and close
+-             * keep-alive to prevent CL.TE request smuggling. */
+-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+-                          "request failed: Transfer-Encoding and Content-Length both present");
+-            r->status = HTTP_BAD_REQUEST;
+-            conn->keepalive = AP_CONN_CLOSE;
+-            ap_send_error_response(r, 0);
+-            ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+-            ap_run_log_transaction(r);
+-            apr_brigade_destroy(tmp_bb);
+-            return r;
++        {
++            const char *tenc = apr_table_get(r->headers_in, "Transfer-Encoding");
++            const char *lenp = apr_table_get(r->headers_in, "Content-Length");
++
++            if (tenc && lenp) {
++                /* Reject ambiguous Transfer-Encoding + Content-Length and close
++                 * keep-alive to prevent CL.TE request smuggling. */
++                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                              "request failed: Transfer-Encoding and Content-Length both present");
++                r->status = HTTP_BAD_REQUEST;
++                conn->keepalive = AP_CONN_CLOSE;
++                ap_send_error_response(r, 0);
++                ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
++                ap_run_log_transaction(r);
++                apr_brigade_destroy(tmp_bb);
++                return r;
++            }
++            if (tenc) {
++                if (r->proto_num < HTTP_VERSION(1, 1)) {
++                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                                  "request failed: Transfer-Encoding not allowed in HTTP/1.0");
++                    r->status = HTTP_BAD_REQUEST;
++                    conn->keepalive = AP_CONN_CLOSE;
++                    ap_send_error_response(r, 0);
++                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
++                    ap_run_log_transaction(r);
++                    apr_brigade_destroy(tmp_bb);
++                    return r;
++                }
++                if (strcasecmp(tenc, "chunked") != 0) {
++                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                                  "request failed: Unknown Transfer-Encoding: %s", tenc);
++                    r->status = HTTP_BAD_REQUEST;
++                    conn->keepalive = AP_CONN_CLOSE;
++                    ap_send_error_response(r, 0);
++                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
++                    ap_run_log_transaction(r);
++                    apr_brigade_destroy(tmp_bb);
++                    return r;
++                }
++            }
++            if (lenp) {
++                const char *p = lenp;
++                char *endp = NULL;
++                int valid_cl = (*p != '\0');
++                while (*p) {
++                    if (!apr_isdigit(*p)) {
++                        valid_cl = 0;
++                        break;
++                    }
++                    p++;
++                }
++                if (valid_cl) {
++                    errno = 0;
++                    (void)apr_strtoi64(lenp, &endp, 10);
++                    if (errno != 0 || endp == NULL || *endp != '\0') {
++                        valid_cl = 0;
++                    }
++                }
++                if (!valid_cl) {
++                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                                  "request failed: Invalid Content-Length: %s", lenp);
++                    r->status = HTTP_BAD_REQUEST;
++                    conn->keepalive = AP_CONN_CLOSE;
++                    ap_send_error_response(r, 0);
++                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
++                    ap_run_log_transaction(r);
++                    apr_brigade_destroy(tmp_bb);
++                    return r;
++                }
++            }
+         }
+     }
+ 
+diff --git a/support/ab.c b/support/ab.c
+index 60c758f..0423fdc 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -2012,6 +2012,10 @@ int main(int argc, const char * const argv[])
+     char c;
+ #ifdef USE_SSL
+     AB_SSL_METHOD_CONST SSL_METHOD *meth = SSLv23_client_method();
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++    int ssl_min_proto = 0;
++    int ssl_max_proto = 0;
++#endif
+ #endif
+ 
+     /* table defaults  */
+@@ -2236,6 +2240,27 @@ int main(int argc, const char * const argv[])
+                     meth = TLSv1_client_method();
+ #else
+                     meth = TLS_client_method();
++                    if (strcasecmp(optarg, "TLS1.3") == 0) {
++#ifdef TLS1_3_VERSION
++                        ssl_min_proto = TLS1_3_VERSION;
++                        ssl_max_proto = TLS1_3_VERSION;
++#else
++                        fprintf(stderr, "TLSv1.3 is not supported by this OpenSSL build\n");
++                        exit(1);
++#endif
++                    } else if (strcasecmp(optarg, "TLS1.2") == 0) {
++                        ssl_min_proto = TLS1_2_VERSION;
++                        ssl_max_proto = TLS1_2_VERSION;
++                    } else if (strcasecmp(optarg, "TLS1.1") == 0) {
++                        ssl_min_proto = TLS1_1_VERSION;
++                        ssl_max_proto = TLS1_1_VERSION;
++                    } else if (strcasecmp(optarg, "TLS1") == 0) {
++                        ssl_min_proto = TLS1_VERSION;
++                        ssl_max_proto = TLS1_VERSION;
++                    } else {
++                        fprintf(stderr, "Invalid TLS protocol [%s]\n", optarg);
++                        exit(1);
++                    }
+ #endif
+                 }
+                 break;
+@@ -2294,6 +2319,22 @@ int main(int argc, const char * const argv[])
+         ERR_print_errors(bio_err);
+         exit(1);
+     }
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++    if (ssl_min_proto != 0) {
++        if (!SSL_CTX_set_min_proto_version(ssl_ctx, ssl_min_proto)) {
++            BIO_printf(bio_err, "Could not set min SSL protocol version.\n");
++            ERR_print_errors(bio_err);
++            exit(1);
++        }
++    }
++    if (ssl_max_proto != 0) {
++        if (!SSL_CTX_set_max_proto_version(ssl_ctx, ssl_max_proto)) {
++            BIO_printf(bio_err, "Could not set max SSL protocol version.\n");
++            ERR_print_errors(bio_err);
++            exit(1);
++        }
++    }
++#endif
+     SSL_CTX_set_options(ssl_ctx, SSL_OP_ALL);
+     if (ssl_cipher != NULL) {
+         if (!SSL_CTX_set_cipher_list(ssl_ctx, ssl_cipher)) {
+diff --git a/support/htdbm.c b/support/htdbm.c
+index 5e4b8fb..9c7eb33 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -273,15 +273,34 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
+     return APR_SUCCESS;
+ }
+ 
+-static void to64(char *s, unsigned long v, int n)
++static void secure_zero(void *p, size_t len)
+ {
+-    static unsigned char itoa64[] =         /* 0 ... 63 => ASCII - 64 */
+-    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
++    volatile unsigned char *vp = (volatile unsigned char *)p;
++    while (len--) {
++        *vp++ = 0;
++    }
++}
++
++static apr_status_t generate_salt(char *s, size_t size)
++{
++    static const unsigned char tbl[] =
++        "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
++    unsigned char rnd[32];
++    size_t i;
++    apr_status_t rv;
+ 
+-    while (--n >= 0) {
+-        *s++ = itoa64[v&0x3f];
+-        v >>= 6;
++    if (size > sizeof(rnd)) {
++        return APR_EINVAL;
++    }
++    rv = apr_generate_random_bytes(rnd, size);
++    if (rv != APR_SUCCESS) {
++        return rv;
+     }
++    for (i = 0; i < size; ++i) {
++        s[i] = tbl[rnd[i] & 63];
++    }
++    secure_zero(rnd, sizeof(rnd));
++    return APR_SUCCESS;
+ }
+ 
+ static apr_status_t htdbm_make(htdbm_t *htdbm)
+@@ -289,6 +308,7 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
+     char cpw[MAX_STRING_LEN];
+     char salt[9];
+ 
++    memset(cpw, '\0', sizeof(cpw));
+     switch (htdbm->alg) {
+         case ALG_APSHA:
+             /* XXX cpw >= 28 + strlen(sha1) chars - fixed len SHA */
+@@ -296,8 +316,10 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
+         break;
+ 
+         case ALG_APMD5:
+-            (void) srand((int) time((time_t *) NULL));
+-            to64(&salt[0], rand(), 8);
++            if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
++                fprintf(stderr, "Unable to generate random salt\n");
++                return APR_EGENERAL;
++            }
+             salt[8] = '\0';
+             apr_md5_encode((const char *)htdbm->userpass, (const char *)salt,
+                             cpw, sizeof(cpw));
+@@ -311,17 +333,29 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
+ #endif
+         break;
+ #if (!(defined(WIN32) || defined(TPF) || defined(NETWARE)))
+-        case ALG_CRYPT:
+-            (void) srand((int) time((time_t *) NULL));
+-            to64(&salt[0], rand(), 8);
++        case ALG_CRYPT: {
++            const char *crypted;
++            if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
++                fprintf(stderr, "Unable to generate random salt\n");
++                return APR_EGENERAL;
++            }
+             salt[8] = '\0';
+-            apr_cpystrn(cpw, (char *)crypt(htdbm->userpass, salt), sizeof(cpw) - 1);
++            crypted = crypt(htdbm->userpass, salt);
++            if (!crypted) {
++                fprintf(stderr, "crypt() failed\n");
++                return APR_EGENERAL;
++            }
++            apr_cpystrn(cpw, crypted, sizeof(cpw));
+             fprintf(stderr, "CRYPT is now deprecated, use MD5 instead!\n");
++            break;
++        }
+ #endif
+         default:
+         break;
+     }
++    secure_zero(htdbm->userpass, strlen(htdbm->userpass));
+     htdbm->userpass = apr_pstrdup(htdbm->pool, cpw);
++    secure_zero(cpw, sizeof(cpw));
+     return APR_SUCCESS;
+ }
+ 
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index 7d5ef44..98b1e08 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -104,46 +104,34 @@ apr_file_t *ftemp = NULL;
+ 
+ #define NL APR_EOL_STR
+ 
+-static void to64(char *s, unsigned long v, int n)
++static void secure_zero(void *p, size_t len)
+ {
+-    static unsigned char itoa64[] =         /* 0 ... 63 => ASCII - 64 */
+-        "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+-
+-    while (--n >= 0) {
+-        *s++ = itoa64[v&0x3f];
+-        v >>= 6;
++    volatile unsigned char *vp = (volatile unsigned char *)p;
++    while (len--) {
++        *vp++ = 0;
+     }
+ }
+ 
+-static void generate_salt(char *s, size_t size)
++static apr_status_t generate_salt(char *s, size_t size)
+ {
+-    static unsigned char tbl[] =
++    static const unsigned char tbl[] =
+         "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+     unsigned char rnd[32];
+     size_t i;
+-    if (size <= sizeof(rnd) && apr_generate_random_bytes(rnd, size) == APR_SUCCESS) {
+-        for (i = 0; i < size; ++i) {
+-            s[i] = tbl[rnd[i] & 63];
+-        }
+-        return;
+-    }
+-    for (i = 0; i < size; ++i) {
+-        int idx = (int) (64.0 * rand() / (RAND_MAX + 1.0));
+-        s[i] = tbl[idx];
+-    }
+-}
+-
+-static apr_status_t seed_rand(void)
+-{
+-    int seed = 0;
+     apr_status_t rv;
+-    rv = apr_generate_random_bytes((unsigned char*) &seed, sizeof(seed));
+-    if (rv) {
+-        apr_file_printf(errfile, "Unable to generate random bytes: %pm" NL, &rv);
++
++    if (size > sizeof(rnd)) {
++        return APR_EINVAL;
++    }
++    rv = apr_generate_random_bytes(rnd, size);
++    if (rv != APR_SUCCESS) {
+         return rv;
+     }
+-    srand(seed);
+-    return rv;
++    for (i = 0; i < size; ++i) {
++        s[i] = tbl[rnd[i] & 63];
++    }
++    secure_zero(rnd, sizeof(rnd));
++    return APR_SUCCESS;
+ }
+ 
+ static void putline(apr_file_t *f, const char *l)
+@@ -180,6 +168,7 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
+     else {
+         bufsize = sizeof(pwin);
+         if (apr_password_get("New password: ", pwin, &bufsize) != 0) {
++            secure_zero(pwin, sizeof(pwin));
+             apr_snprintf(record, (rlen - 1), "password too long (>%"
+                          APR_SIZE_T_FMT ")", sizeof(pwin) - 1);
+             return ERR_OVERFLOW;
+@@ -187,12 +176,15 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
+         bufsize = sizeof(pwv);
+         apr_password_get("Re-type new password: ", pwv, &bufsize);
+         if (strcmp(pwin, pwv) != 0) {
++            secure_zero(pwin, sizeof(pwin));
++            secure_zero(pwv, sizeof(pwv));
+             apr_cpystrn(record, "password verification error", (rlen - 1));
+             return ERR_PWMISMATCH;
+         }
+         pw = pwin;
+-        memset(pwv, '\0', sizeof(pwin));
++        secure_zero(pwv, sizeof(pwv));
+     }
++    memset(cpw, '\0', sizeof(cpw));
+     switch (alg) {
+ 
+     case ALG_APSHA:
+@@ -201,10 +193,11 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
+         break;
+ 
+     case ALG_APMD5:
+-        if (seed_rand()) {
+-            break;
++        if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
++            secure_zero(pw, strlen(pw));
++            apr_cpystrn(record, "unable to generate random salt", (rlen - 1));
++            return ERR_INVALID;
+         }
+-        generate_salt(&salt[0], 8);
+         salt[8] = '\0';
+ 
+         apr_md5_encode((const char *)pw, (const char *)salt,
+@@ -218,40 +211,55 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
+ 
+ #if (!(defined(WIN32) || defined(NETWARE)))
+     case ALG_CRYPT:
+-    default:
+-        if (seed_rand()) {
+-            break;
++    default: {
++        const char *crypted;
++        if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
++            secure_zero(pw, strlen(pw));
++            apr_cpystrn(record, "unable to generate random salt", (rlen - 1));
++            return ERR_INVALID;
+         }
+-        to64(&salt[0], rand(), 8);
+         salt[8] = '\0';
+ 
+-        apr_cpystrn(cpw, crypt(pw, salt), sizeof(cpw) - 1);
++        crypted = crypt(pw, salt);
++        if (!crypted) {
++            secure_zero(pw, strlen(pw));
++            apr_cpystrn(record, "crypt() failed", (rlen - 1));
++            return ERR_INVALID;
++        }
++        apr_cpystrn(cpw, crypted, sizeof(cpw));
+         if (strlen(pw) > 8) {
+             char *truncpw = strdup(pw);
++            if (!truncpw) {
++                secure_zero(pw, strlen(pw));
++                apr_cpystrn(record, "out of memory", (rlen - 1));
++                return ERR_OVERFLOW;
++            }
+             truncpw[8] = '\0';
+-            if (!strcmp(cpw, crypt(truncpw, salt))) {
++            crypted = crypt(truncpw, salt);
++            if (crypted && !strcmp(cpw, crypted)) {
+                 apr_file_printf(errfile, "Warning: Password truncated to 8 characters "
+                                 "by CRYPT algorithm." NL);
+             }
++            secure_zero(truncpw, strlen(truncpw));
+             free(truncpw);
+         }
+         break;
++    }
+ #endif
+     }
+-    memset(pw, '\0', strlen(pw));
++    secure_zero(pw, strlen(pw));
+ 
+     /*
+      * Check to see if the buffer is large enough to hold the username,
+-     * hash, and delimiters.
++     * hash, and delimiters ("user:cpw\n\0" = strlen(user) + strlen(cpw) + 3).
+      */
+-    if ((strlen(user) + 1 + strlen(cpw)) > (rlen - 1)) {
++    if (rlen < 3 || (strlen(user) + strlen(cpw) + 3) > rlen) {
++        secure_zero(cpw, sizeof(cpw));
+         apr_cpystrn(record, "resultant record too long", (rlen - 1));
+         return ERR_OVERFLOW;
+     }
+-    strcpy(record, user);
+-    strcat(record, ":");
+-    strcat(record, cpw);
+-    strcat(record, "\n");
++    apr_snprintf(record, rlen, "%s:%s\n", user, cpw);
++    secure_zero(cpw, sizeof(cpw));
+     return 0;
+ }
+ 
+diff --git a/support/suexec.c b/support/suexec.c
+index a311f2a..5364d24 100644
+--- a/support/suexec.c
++++ b/support/suexec.c
+@@ -47,6 +47,7 @@
+ #include <stdio.h>
+ #include <stdarg.h>
+ #include <stdlib.h>
++#include <errno.h>
+ #include <fcntl.h>
+ 
+ #ifdef HAVE_PWD_H
+@@ -382,7 +383,13 @@ int main(int argc, char *argv[])
+         }
+     }
+     else {
+-        if ((pw = getpwuid(atoi(target_uname))) == NULL) {
++        char *endp = NULL;
++        unsigned long parsed_uid;
++        errno = 0;
++        parsed_uid = strtoul(target_uname, &endp, 10);
++        if (errno != 0 || endp == target_uname || *endp != '\0' ||
++            parsed_uid > (unsigned long)((uid_t)-1) ||
++            (pw = getpwuid((uid_t)parsed_uid)) == NULL) {
+             log_err("invalid target user id: (%s)\n", target_uname);
+             exit(121);
+         }
+@@ -398,7 +405,13 @@ int main(int argc, char *argv[])
+         }
+     }
+     else {
+-        if ((gr = getgrgid(atoi(target_gname))) == NULL) {
++        char *endp = NULL;
++        unsigned long parsed_gid;
++        errno = 0;
++        parsed_gid = strtoul(target_gname, &endp, 10);
++        if (errno != 0 || endp == target_gname || *endp != '\0' ||
++            parsed_gid > (unsigned long)((gid_t)-1) ||
++            (gr = getgrgid((gid_t)parsed_gid)) == NULL) {
+             log_err("invalid target group id: (%s)\n", target_gname);
+             exit(106);
+         }

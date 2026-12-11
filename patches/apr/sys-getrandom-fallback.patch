@@ -1,0 +1,68 @@
+Description: Use Linux SYS_getrandom with ENOSYS fallback to DEV_RANDOM
+ On kernels >= 3.17 (including repacked-lts-kernels 5.15/6.8/7.0), read
+ entropy directly from SYS_getrandom without opening /dev/urandom; on 3.2
+ kernels returning ENOSYS, cache the fallback and use DEV_RANDOM.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-12
+
+--- a/misc/unix/rand.c
++++ b/misc/unix/rand.c
+@@ -20,6 +20,17 @@
+ 
+ #include "apr_arch_misc.h"
+ #include <sys/stat.h>
++#include <sys/syscall.h>
++#if !defined(SYS_getrandom) && defined(__linux__)
++#  if defined(__x86_64__)
++#    define SYS_getrandom 318
++#  elif defined(__i386__)
++#    define SYS_getrandom 355
++#  endif
++#endif
++#if defined(SYS_getrandom) && !defined(GRND_NONBLOCK)
++#  define GRND_NONBLOCK 0x0001
++#endif
+ #if APR_HAVE_SYS_TYPES_H
+ #include <sys/types.h>
+ #endif
+@@ -88,6 +96,38 @@
+                                                     apr_size_t length)
+ {
+ #ifdef DEV_RANDOM
++
++#ifdef SYS_getrandom
++    {
++        static int getrandom_enosys = 0;
++        if (!__sync_fetch_and_add(&getrandom_enosys, 0)) {
++            while (length > 0) {
++                apr_ssize_t gr;
++                errno = 0;
++                gr = (apr_ssize_t)syscall(SYS_getrandom, buf, length, GRND_NONBLOCK);
++                if (gr > 0) {
++                    buf += gr;
++                    length -= (apr_size_t)gr;
++                }
++                else if (gr == -1 && errno == EINTR) {
++                    continue;
++                }
++                else if (gr == 0 || (gr == -1 && (errno == ENOSYS || errno == EPERM || errno == EACCES || errno == EAGAIN))) {
++                    if (gr == -1 && errno == ENOSYS) {
++                        __sync_lock_test_and_set(&getrandom_enosys, 1);
++                    }
++                    break;
++                }
++                else {
++                    return errno ? errno : APR_EGENERAL;
++                }
++            }
++            if (length == 0) {
++                return APR_SUCCESS;
++            }
++        }
++    }
++#endif
+ 
+     int fd = -1;
+ 

@@ -1,0 +1,297 @@
+Description: Fix OpenSSL 1.1.1 deprecation, constness, callback signature, and flex/chown warnings in mod_ssl and ab.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+Index: src/modules/ssl/mod_ssl.c
+===================================================================
+--- src.orig/modules/ssl/mod_ssl.c	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/mod_ssl.c	2026-12-11 14:38:30.996150701 +0100
+@@ -245,7 +245,9 @@
+ #if HAVE_ENGINE_LOAD_BUILTIN_ENGINES
+     ENGINE_cleanup();
+ #endif
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+     ERR_remove_state(0);
++#endif
+ 
+     /* Don't call ERR_free_strings here; ERR_load_*_strings only
+      * actually load the error strings once per process due to static
+Index: src/modules/ssl/ssl_engine_init.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_init.c	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/ssl_engine_init.c	2026-12-11 14:38:30.996430757 +0100
+@@ -376,16 +376,38 @@
+ #endif
+ #ifdef HAVE_TLSV1_X
+     if (protocol == SSL_PROTOCOL_TLSV1_1) {
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+         method = mctx->pkp ?
+             TLSv1_1_client_method() : /* proxy */
+             TLSv1_1_server_method();  /* server */
+         ctx = SSL_CTX_new(method);
++#else
++        method = mctx->pkp ?
++            TLS_client_method() : /* proxy */
++            TLS_server_method();  /* server */
++        ctx = SSL_CTX_new(method);
++        if (ctx) {
++            SSL_CTX_set_min_proto_version(ctx, TLS1_1_VERSION);
++            SSL_CTX_set_max_proto_version(ctx, TLS1_1_VERSION);
++        }
++#endif
+     }
+     else if (protocol == SSL_PROTOCOL_TLSV1_2) {
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+         method = mctx->pkp ?
+             TLSv1_2_client_method() : /* proxy */
+             TLSv1_2_server_method();  /* server */
+         ctx = SSL_CTX_new(method);
++#else
++        method = mctx->pkp ?
++            TLS_client_method() : /* proxy */
++            TLS_server_method();  /* server */
++        ctx = SSL_CTX_new(method);
++        if (ctx) {
++            SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
++            SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION);
++        }
++#endif
+     }
+     else
+ #endif
+@@ -980,7 +1002,7 @@
+      * or configure NIST P-256 (required to enable ECDHE for earlier versions)
+      */
+     else {
+-#if defined(SSL_CTX_set_ecdh_auto)
++#if defined(SSL_CTX_set_ecdh_auto) && (OPENSSL_VERSION_NUMBER < 0x10100000L)
+         SSL_CTX_set_ecdh_auto(mctx->ssl_ctx, 1);
+ #else
+         eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+Index: src/modules/ssl/ssl_engine_kernel.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_kernel.c	2026-12-11 14:38:30.778299102 +0100
++++ src/modules/ssl/ssl_engine_kernel.c	2026-12-11 14:38:30.996846618 +0100
+@@ -391,7 +391,7 @@
+                      !renegotiate && (n < sk_SSL_CIPHER_num(cipher_list));
+                      n++)
+                 {
+-                    SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list, n);
++                    const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list, n);
+ 
+                     if (sk_SSL_CIPHER_find(cipher_list_old, value) < 0) {
+                         renegotiate = TRUE;
+@@ -402,7 +402,7 @@
+                      !renegotiate && (n < sk_SSL_CIPHER_num(cipher_list_old));
+                      n++)
+                 {
+-                    SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list_old, n);
++                    const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list_old, n);
+ 
+                     if (sk_SSL_CIPHER_find(cipher_list, value) < 0) {
+                         renegotiate = TRUE;
+@@ -1491,10 +1491,15 @@
+             X509_NAME_print(bio, issuer, 0);
+ 
+             BIO_printf(bio, ", lastUpdate: ");
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+             ASN1_UTCTIME_print(bio, X509_CRL_get_lastUpdate(crl));
+-
+             BIO_printf(bio, ", nextUpdate: ");
+             ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
++#else
++            ASN1_UTCTIME_print(bio, X509_CRL_get0_lastUpdate(crl));
++            BIO_printf(bio, ", nextUpdate: ");
++            ASN1_UTCTIME_print(bio, X509_CRL_get0_nextUpdate(crl));
++#endif
+ 
+             n = BIO_read(bio, buff, sizeof(buff) - 1);
+             buff[n > 0 ? n : 0] = '\0';
+@@ -1531,7 +1536,11 @@
+         /*
+          * Check date of CRL to make sure it's not expired
+          */
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+         i = X509_cmp_current_time(X509_CRL_get_nextUpdate(crl));
++#else
++        i = X509_cmp_current_time(X509_CRL_get0_nextUpdate(crl));
++#endif
+ 
+         if (i == 0) {
+             ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s,
+@@ -1848,7 +1857,11 @@
+  *  of our other Apache pre-forked server processes.
+  */
+ SSL_SESSION *ssl_callback_GetSessionCacheEntry(SSL *ssl,
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+                                                unsigned char *id,
++#else
++                                               const unsigned char *id,
++#endif
+                                                int idlen, int *do_copy)
+ {
+     /* Get Apache context back through OpenSSL context */
+@@ -1859,9 +1872,9 @@
+     /*
+      * Try to retrieve the SSL_SESSION from the inter-process cache
+      */
+-    session = ssl_scache_retrieve(s, id, idlen);
++    session = ssl_scache_retrieve(s, (unsigned char *)id, idlen);
+ 
+-    ssl_session_log(s, "GET", id, idlen,
++    ssl_session_log(s, "GET", (unsigned char *)id, idlen,
+                     session ? "FOUND" : "MISSED",
+                     session ? "reuse" : "renewal", 0);
+ 
+@@ -1886,7 +1899,6 @@
+                                        SSL_SESSION *session)
+ {
+     server_rec *s;
+-    SSLSrvConfigRec *sc;
+     unsigned char *id;
+     unsigned int idlen;
+ 
+@@ -1897,7 +1909,6 @@
+         return; /* on server shutdown Apache is already gone */
+     }
+ 
+-    sc = mySrvConfig(s);
+ 
+     /*
+      * Remove the SSL_SESSION from the inter-process cache
+Index: src/modules/ssl/ssl_expr_scan.c
+===================================================================
+--- src.orig/modules/ssl/ssl_expr_scan.c	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/ssl_expr_scan.c	2026-12-11 14:38:30.997266996 +0100
+@@ -486,6 +486,7 @@
+ #include "ssl_expr_parse.h"
+ 
+ #define YY_NO_UNPUT 1
++#define YY_NO_INPUT 1
+ int yyinput(char *buf, int max_size);
+ 
+ #undef  YY_INPUT
+@@ -1453,6 +1454,7 @@
+ #endif  /* ifndef YY_NO_UNPUT */
+ 
+ 
++#ifndef YY_NO_INPUT
+ #ifdef __cplusplus
+ static int yyinput()
+ #else
+@@ -1524,6 +1526,7 @@
+ 
+         return c;
+         }
++#endif
+ 
+ 
+ #ifdef YY_USE_PROTOS
+Index: src/modules/ssl/ssl_expr_scan.l
+===================================================================
+--- src.orig/modules/ssl/ssl_expr_scan.l	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/ssl_expr_scan.l	2026-12-11 14:38:30.997503093 +0100
+@@ -39,6 +39,7 @@
+ #include "ssl_expr_parse.h"
+ 
+ #define YY_NO_UNPUT 1
++#define YY_NO_INPUT 1
+ int yyinput(char *buf, int max_size);
+ 
+ #undef  YY_INPUT
+Index: src/modules/ssl/ssl_private.h
+===================================================================
+--- src.orig/modules/ssl/ssl_private.h	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/ssl_private.h	2026-12-11 14:38:30.997657066 +0100
+@@ -612,7 +612,11 @@
+ int          ssl_callback_SSLVerify_CRL(int, X509_STORE_CTX *, conn_rec *);
+ int          ssl_callback_proxy_cert(SSL *ssl, MODSSL_CLIENT_CERT_CB_ARG_TYPE **x509, EVP_PKEY **pkey);
+ int          ssl_callback_NewSessionCacheEntry(SSL *, SSL_SESSION *);
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+ SSL_SESSION *ssl_callback_GetSessionCacheEntry(SSL *, unsigned char *, int, int *);
++#else
++SSL_SESSION *ssl_callback_GetSessionCacheEntry(SSL *, const unsigned char *, int, int *);
++#endif
+ void         ssl_callback_DelSessionCacheEntry(SSL_CTX *, SSL_SESSION *);
+ void         ssl_callback_Info(MODSSL_INFO_CB_ARG_TYPE, int, int);
+ #ifndef OPENSSL_NO_TLSEXT
+Index: src/modules/ssl/ssl_scache_dbm.c
+===================================================================
+--- src.orig/modules/ssl/ssl_scache_dbm.c	2026-12-11 14:38:30.596026695 +0100
++++ src/modules/ssl/ssl_scache_dbm.c	2026-12-11 14:38:30.997929222 +0100
+@@ -60,20 +60,28 @@
+      * cannot exactly determine the suffixes we try all possibilities.
+      */
+     if (geteuid() == 0 /* is superuser */) {
+-        chown(mc->szSessionCacheDataFile, unixd_config.user_id, -1 /* no gid change */);
++        if (chown(mc->szSessionCacheDataFile, unixd_config.user_id, -1) < 0) {
++            /* best effort */
++        }
+         if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_DIR, NULL),
+                   unixd_config.user_id, -1) == -1) {
+             if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".db", NULL),
+-                      unixd_config.user_id, -1) == -1)
+-                chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".dir", NULL),
+-                      unixd_config.user_id, -1);
++                      unixd_config.user_id, -1) == -1) {
++                if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".dir", NULL),
++                          unixd_config.user_id, -1) < 0) {
++                    /* best effort */
++                }
++            }
+         }
+         if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_PAG, NULL),
+                   unixd_config.user_id, -1) == -1) {
+             if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".db", NULL),
+-                      unixd_config.user_id, -1) == -1)
+-                chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".pag", NULL),
+-                      unixd_config.user_id, -1);
++                      unixd_config.user_id, -1) == -1) {
++                if (chown(apr_pstrcat(p, mc->szSessionCacheDataFile, ".pag", NULL),
++                          unixd_config.user_id, -1) < 0) {
++                    /* best effort */
++                }
++            }
+         }
+     }
+ #endif
+Index: src/modules/ssl/ssl_util_ssl.c
+===================================================================
+--- src.orig/modules/ssl/ssl_util_ssl.c	2026-12-11 14:38:30.593137020 +0100
++++ src/modules/ssl/ssl_util_ssl.c	2026-12-11 14:38:30.998126046 +0100
+@@ -260,7 +260,7 @@
+ char *SSL_make_ciphersuite(apr_pool_t *p, SSL *ssl)
+ {
+     STACK_OF(SSL_CIPHER) *sk;
+-    SSL_CIPHER *c;
++    const SSL_CIPHER *c;
+     int i;
+     int l;
+     char *cpCipherSuite;
+@@ -482,8 +482,6 @@
+     X509 *x509;
+     unsigned long err;
+     int n;
+-    STACK_OF(X509) *extra_certs;
+-
+     if ((bio = BIO_new(BIO_s_file())) == NULL)
+         return -1;
+     if (BIO_read_filename(bio, file) <= 0) {
+Index: src/support/ab.c
+===================================================================
+--- src.orig/support/ab.c	2026-12-11 14:38:30.593137020 +0100
++++ src/support/ab.c	2026-12-11 14:38:30.998390005 +0100
+@@ -2230,7 +2230,11 @@
+             meth = SSLv23_client_method();
+ #endif
+                 } else if (strncasecmp(optarg, "TLS1", 4) == 0) {
++#if OPENSSL_VERSION_NUMBER < 0x10100000L
+                     meth = TLSv1_client_method();
++#else
++                    meth = TLS_client_method();
++#endif
+                 }
+                 break;
+ #endif

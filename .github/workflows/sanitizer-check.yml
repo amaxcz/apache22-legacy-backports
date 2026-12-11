@@ -1,0 +1,237 @@
+name: Ubuntu 26.04 Compiler & Sanitizer Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  vex-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run VEX & documentation consistency linter
+        run: python3 scripts/lint_vex.py
+
+  static-deps:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@v5
+        with:
+          ref: upstream-tarballs
+          path: tarballs
+
+      - name: Restore /opt static deps cache
+        id: cache-static
+        uses: actions/cache@v5
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v2-${{ hashFiles('tarballs/SHA256SUMS', 'patches/openssl/*') }}
+
+      - name: Build static pcre, zlib 1.4, openssl 1.1.1zh, and TSan APR/APR-util for Ubuntu 26.04
+        if: steps.cache-static.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang libclang-rt-dev libexpat1-dev perl patch
+          mkdir -p /tmp/sbuild /opt/san-static
+          cd tarballs && sha256sum -c SHA256SUMS && cd ..
+
+          tar -xzf tarballs/pcre-8.45.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/pcre-8.45 && \
+            ./configure --prefix=/opt/san-static/pcre --enable-static --disable-shared \
+              --enable-utf --enable-unicode-properties --disable-jit --disable-stack-for-recursion \
+              CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" && \
+            make -j"$(nproc)" && make install)
+
+          tar -xzf tarballs/zlib-1.4.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/zlib-1.4 && \
+            CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" ./configure --prefix=/opt/san-static/zlib --static && \
+            make -j"$(nproc)" && make install)
+
+          tar -xzf tarballs/openssl-1.1.1zh.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/openssl-1.1.1-1.1.1zh && \
+            for p in $(cat "$GITHUB_WORKSPACE/patches/openssl/series"); do
+              patch -p1 < "$GITHUB_WORKSPACE/patches/openssl/$p"
+            done && \
+            ./Configure linux-x86_64 --prefix=/opt/san-static/openssl --openssldir=/etc/ssl \
+              no-shared no-dso no-dtls no-dtls1 no-dtls1_2 no-cms no-sm2 no-sm3 no-sm4 no-srp no-psk no-comp \
+              -O1 -g -fPIC -fno-omit-frame-pointer && \
+            make -j"$(nproc)" && make install_sw)
+
+          tar -xzf tarballs/apr_1.4.6.orig.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/apr-1.4.6 && \
+            CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -Wno-implicit-function-declaration -Wno-int-conversion -Wno-implicit-int -Wno-return-type" \
+              setarch x86_64 -R ./configure --prefix=/opt/san-static/apr-tsan --enable-threads --disable-shared --enable-static && \
+            make -j"$(nproc)" EXTRA_CFLAGS="-fsanitize=thread" && make install)
+
+          tar -xzf tarballs/apr-util_1.4.1.orig.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/apr-util-1.4.1 && \
+            CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -Wno-implicit-function-declaration -Wno-int-conversion -Wno-implicit-int -Wno-return-type" \
+              setarch x86_64 -R ./configure --prefix=/opt/san-static/apr-util-tsan --with-apr=/opt/san-static/apr-tsan \
+              --with-openssl=/opt/san-static/openssl --disable-shared --enable-static && \
+            make -j"$(nproc)" EXTRA_CFLAGS="-fsanitize=thread" && make install)
+
+  sanitizers:
+    needs: static-deps
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: gcc-asan-ubsan
+            cc: gcc
+            mpm: prefork
+            san_flags: "-fsanitize=address,undefined"
+          - id: clang-asan-ubsan
+            cc: clang
+            mpm: prefork
+            san_flags: "-fsanitize=address,undefined"
+          - id: clang-tsan-worker
+            cc: clang
+            mpm: worker
+            san_flags: "-fsanitize=thread"
+          - id: clang-tsan-event
+            cc: clang
+            mpm: event
+            san_flags: "-fsanitize=thread"
+
+    steps:
+      - name: Checkout main (test runner)
+        uses: actions/checkout@v5
+        with:
+          path: repo
+
+      - name: Checkout patched-source
+        uses: actions/checkout@v5
+        with:
+          ref: patched-source
+          path: src
+
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@v5
+        with:
+          ref: upstream-tarballs
+          path: tarballs
+
+      - name: Restore /opt/san-static cache
+        uses: actions/cache@v5
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v2-${{ hashFiles('tarballs/SHA256SUMS', 'patches/openssl/*') }}
+
+      - name: Install Ubuntu 26.04 toolchain & APR dev packages
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf build-essential ca-certificates clang curl libapr1-dev \
+            libaprutil1-dev libclang-rt-dev libldap2-dev libtool llvm openssl python3 util-linux
+
+      - name: Configure, build, and inspect warnings (${{ matrix.id }})
+        run: |
+          set -e
+          BUILD_DIR="/tmp/build-${{ matrix.id }}"
+          PREFIX="/tmp/prefix-${{ matrix.id }}"
+          rm -rf "$BUILD_DIR" "$PREFIX"
+          cp -a src "$BUILD_DIR"
+          cd "$BUILD_DIR"
+
+          export CC="${{ matrix.cc }}"
+          export CFLAGS="-O1 -g -fno-omit-frame-pointer -Wall -Wextra -Wformat=2 -Wno-unused-parameter -Wno-sign-compare ${{ matrix.san_flags }}"
+          export LDFLAGS="${{ matrix.san_flags }}"
+
+          APR_ARG="--with-apr=/usr"
+          APU_ARG="--with-apr-util=/usr"
+          if [ "${{ matrix.san_flags }}" = "-fsanitize=thread" ]; then
+            APR_ARG="--with-apr=/opt/san-static/apr-tsan"
+            APU_ARG="--with-apr-util=/opt/san-static/apr-util-tsan"
+          fi
+
+          setarch x86_64 -R ./configure \
+            --prefix="$PREFIX" \
+            --with-mpm="${{ matrix.mpm }}" \
+            "$APR_ARG" \
+            "$APU_ARG" \
+            --with-pcre=/opt/san-static/pcre \
+            --with-z=/opt/san-static/zlib \
+            --with-ssl=/opt/san-static/openssl \
+            --enable-modules=all \
+            --enable-mods-shared=none \
+            --enable-ssl \
+            --enable-proxy \
+            --enable-proxy-http \
+            --enable-proxy-ajp \
+            --enable-proxy-balancer \
+            --enable-cache \
+            --enable-mem-cache \
+            --enable-deflate \
+            --enable-dav \
+            --enable-dav-fs \
+            --enable-cgi \
+            --enable-cgid \
+            --enable-usertrack \
+            --enable-unique-id \
+            --enable-substitute \
+            --enable-rewrite || { tail -n 80 config.log; exit 1; }
+
+          make -j"$(nproc)" 2>&1 | tee "/tmp/make-${{ matrix.id }}.log"
+          make install >/dev/null
+          echo "=== Compiler warnings (${{ matrix.id }}) ==="
+          grep -E "\.[chyl]:[0-9]+:.*warning:" "/tmp/make-${{ matrix.id }}.log" | sort -u | head -n 50 || true
+
+      - name: Run live sanitizer test suite (${{ matrix.id }})
+        run: |
+          set -e
+          PREFIX="/tmp/prefix-${{ matrix.id }}"
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py --prefix "$PREFIX"
+
+  # One-time -O0 (Valgrind memcheck) + -O2 warning sweep; verified green on 2026-12-11 (run 48836444427).
+  # o0-valgrind-and-o2:
+  #   needs: static-deps
+  #   runs-on: ubuntu-latest
+  #   container:
+  #     image: ubuntu:26.04
+  #   steps:
+  #     - name: Checkout main (test runner)
+  #       uses: actions/checkout@v5
+  #       with:
+  #         path: repo
+  #     - name: Checkout patched-source
+  #       uses: actions/checkout@v5
+  #       with:
+  #         ref: patched-source
+  #         path: src
+  #     - name: Checkout upstream tarballs
+  #       uses: actions/checkout@v5
+  #       with:
+  #         ref: upstream-tarballs
+  #         path: tarballs
+  #     - name: Restore /opt/san-static cache
+  #       uses: actions/cache@v5
+  #       with:
+  #         path: /opt/san-static
+  #         key: ubuntu2604-san-static-${{ hashFiles('tarballs/SHA256SUMS') }}
+  #     - name: Install gcc, valgrind & APR dev packages
+  #       run: |
+  #         set -e
+  #         apt-get update
+  #         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  #           gcc make binutils perl pkg-config valgrind openssl \
+  #           libapr1-dev libaprutil1-dev python3 apache2-utils
+  #     - name: Build -O0 -g (unstripped) and run Valgrind memcheck
+  #       run: |
+  #         ...
+  #         python3 repo/scripts/test_sanitizers.py --prefix /tmp/prefix-o0 --valgrind
+  #     - name: Build -O2 -g (unstripped) and inspect warnings
+  #       run: |
+  #         ...
+  #         python3 repo/scripts/test_sanitizers.py --prefix /tmp/prefix-o2

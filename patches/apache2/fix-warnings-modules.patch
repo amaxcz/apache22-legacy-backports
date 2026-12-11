@@ -1,0 +1,249 @@
+Description: Fix uninitialized, pointer-to-int-cast, and unused variable warnings in modules and suexec.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+Index: src/modules/aaa/mod_auth_digest.c
+===================================================================
+--- src.orig/modules/aaa/mod_auth_digest.c	2026-12-11 17:09:04.922212686 +0100
++++ src/modules/aaa/mod_auth_digest.c	2026-12-11 17:09:05.555604295 +0100
+@@ -467,7 +467,6 @@
+ static const char *set_realm(cmd_parms *cmd, void *config, const char *realm)
+ {
+     digest_config_rec *conf = (digest_config_rec *) config;
+-    int i;
+ 
+     /* pass NULL because cmd->server may not have a valid log config yet */
+     if (secret == NULL
+@@ -1184,7 +1183,6 @@
+                              const digest_config_rec *conf)
+ {
+     char *nonce = apr_palloc(p, NONCE_LEN+1);
+-    int len;
+     time_rec t;
+ 
+     if (conf->nonce_lifetime != 0) {
+@@ -1203,7 +1201,7 @@
+         /* XXX: WHAT IS THIS CONSTANT? */
+         t.time = 42;
+     }
+-    len = apr_base64_encode_binary(nonce, t.arr, sizeof(t.arr));
++    apr_base64_encode_binary(nonce, t.arr, sizeof(t.arr));
+     gen_nonce_hash(nonce+NONCE_TIME_LEN, nonce, opaque, server, conf);
+ 
+     return nonce;
+@@ -1467,7 +1465,6 @@
+                        const digest_config_rec *conf)
+ {
+     apr_time_t dt;
+-    int len;
+     time_rec nonce_time;
+     char tmp, hash[NONCE_HASH_LEN+1];
+ 
+@@ -1498,7 +1495,7 @@
+ 
+     tmp = resp->nonce[NONCE_TIME_LEN];
+     resp->nonce[NONCE_TIME_LEN] = '\0';
+-    len = apr_base64_decode_binary(nonce_time.arr, resp->nonce);
++    apr_base64_decode_binary(nonce_time.arr, resp->nonce);
+     resp->nonce[NONCE_TIME_LEN] = tmp;
+     resp->nonce_time = nonce_time.time;
+ 
+Index: src/modules/aaa/mod_authnz_ldap.c
+===================================================================
+--- src.orig/modules/aaa/mod_authnz_ldap.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/aaa/mod_authnz_ldap.c	2026-12-11 17:09:05.556298612 +0100
+@@ -107,13 +107,11 @@
+ /* Derive a code page ID give a language name or ID */
+ static char* derive_codepage_from_lang (apr_pool_t *p, char *language)
+ {
+-    int lang_len;
+     char *charset;
+ 
+     if (!language)          /* our default codepage */
+         return apr_pstrdup(p, "ISO-8859-1");
+     else
+-        lang_len = strlen(language);
+ 
+     charset = (char*) apr_hash_get(charset_conversions, language, APR_HASH_KEY_STRING);
+ 
+Index: src/modules/cache/mod_cache.c
+===================================================================
+--- src.orig/modules/cache/mod_cache.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/cache/mod_cache.c	2026-12-11 17:09:05.556599153 +0100
+@@ -672,7 +672,6 @@
+          * buckets and use their length to calculate the size
+          */
+         int all_buckets_here=0;
+-        int unresolved_length = 0;
+         size=0;
+         for (e = APR_BRIGADE_FIRST(in);
+              e != APR_BRIGADE_SENTINEL(in);
+@@ -683,7 +682,6 @@
+                 break;
+             }
+             if (APR_BUCKET_IS_FLUSH(e)) {
+-                unresolved_length = 1;
+                 continue;
+             }
+             if (e->length == (apr_size_t)-1) {
+Index: src/modules/dav/fs/dbm.c
+===================================================================
+--- src.orig/modules/dav/fs/dbm.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/dav/fs/dbm.c	2026-12-11 17:09:05.556865933 +0100
+@@ -499,7 +499,6 @@
+         dav_propdb_metadata m;
+         apr_datum_t key;
+         apr_datum_t value;
+-        dav_error *err;
+ 
+         key.dptr = DAV_GDBM_NS_KEY;
+         key.dsize = DAV_GDBM_NS_KEY_LEN;
+@@ -514,7 +513,7 @@
+ 
+         memcpy(db->ns_table.buf, &m, sizeof(m));
+ 
+-        err = dav_dbm_store(db, key, value);
++        (void)dav_dbm_store(db, key, value);
+         /* ### what to do with the error? */
+     }
+ 
+Index: src/modules/dav/fs/repos.c
+===================================================================
+--- src.orig/modules/dav/fs/repos.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/dav/fs/repos.c	2026-12-11 17:09:05.557281359 +0100
+@@ -882,7 +882,7 @@
+ static apr_status_t dav_fs_mktemp(apr_file_t **fp, char *templ, apr_pool_t *p)
+ {
+     apr_status_t rv;
+-    int num = ((getpid() << 7) + (int)templ % (1 << 16) ) % ( 1 << 23 ) ;
++    int num = ((getpid() << 7) + (int)((apr_uintptr_t)templ % (1 << 16)) ) % ( 1 << 23 ) ;
+     char *numstr = templ + strlen(templ) - 6;
+ 
+     ap_assert(numstr >= templ);
+Index: src/modules/dav/main/mod_dav.c
+===================================================================
+--- src.orig/modules/dav/main/mod_dav.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/dav/main/mod_dav.c	2026-12-11 17:09:05.557799202 +0100
+@@ -146,9 +146,9 @@
+ static void *dav_create_dir_config(apr_pool_t *p, char *dir)
+ {
+     /* NOTE: dir==NULL creates the default per-dir config */
+-
+     dav_dir_conf *conf;
+ 
++
+     conf = (dav_dir_conf *)apr_pcalloc(p, sizeof(*conf));
+ 
+     /* clean up the directory to remove any trailing slash */
+@@ -2463,7 +2463,6 @@
+     dav_error *err;
+     dav_error *err2;
+     int result;
+-    dav_dir_conf *conf;
+     dav_response *multi_status;
+ 
+     /* handle the request body */
+@@ -2472,8 +2471,6 @@
+         return result;
+     }
+ 
+-    conf = (dav_dir_conf *)ap_get_module_config(r->per_dir_config,
+-                                                &dav_module);
+ 
+     /* Ask repository module to resolve the resource */
+     err = dav_get_resource(r, 0 /* label_allowed */, 0 /* use_checked_in */,
+Index: src/modules/filters/mod_include.c
+===================================================================
+--- src.orig/modules/filters/mod_include.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/filters/mod_include.c	2026-12-11 17:09:05.558622485 +0100
+@@ -1151,6 +1151,7 @@
+         }
+ 
+         DEBUG_DUMP_UNMATCHED(ctx, was_unmatched);
++        (void)was_unmatched;
+         DEBUG_DUMP_TOKEN(ctx, &new->token);
+ 
+         if (!current) {
+Index: src/modules/generators/mod_cgi.c
+===================================================================
+--- src.orig/modules/generators/mod_cgi.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/generators/mod_cgi.c	2026-12-11 17:09:05.559230694 +0100
+@@ -588,6 +588,7 @@
+     /* Create the pollset */
+     rv = apr_pollset_create(&data->pollset, 2, r->pool, 0);
+     AP_DEBUG_ASSERT(rv == APR_SUCCESS);
++    (void)rv;
+ 
+     fd.desc_type = APR_POLL_FILE;
+     fd.reqevents = APR_POLLIN;
+Index: src/modules/generators/mod_cgid.c
+===================================================================
+--- src.orig/modules/generators/mod_cgid.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/generators/mod_cgid.c	2026-12-11 17:09:05.559713467 +0100
+@@ -667,8 +667,8 @@
+ 
+     while (!daemon_should_exit) {
+         int errfileno = STDERR_FILENO;
+-        char *argv0;
+-        char **env;
++        char *argv0 = NULL;
++        char **env = NULL;
+         const char * const *argv;
+         apr_int32_t in_pipe;
+         apr_int32_t out_pipe;
+Index: src/modules/loggers/mod_log_config.c
+===================================================================
+--- src.orig/modules/loggers/mod_log_config.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/loggers/mod_log_config.c	2026-12-11 17:09:05.560350242 +0100
+@@ -997,8 +997,6 @@
+     apr_size_t len = 0;
+     apr_array_header_t *format;
+     char *envar;
+-    apr_status_t rv;
+-
+     if (cls->fname == NULL) {
+         return DECLINED;
+     }
+@@ -1047,7 +1045,7 @@
+                 "log writer isn't correctly setup");
+          return HTTP_INTERNAL_SERVER_ERROR;
+     }
+-    rv = log_writer(r, cls->log_writer, strs, strl, format->nelts, len);
++    (void)log_writer(r, cls->log_writer, strs, strl, format->nelts, len);
+     /* xxx: do we return an error on log_writer? */
+     return OK;
+ }
+Index: src/modules/proxy/mod_proxy_http.c
+===================================================================
+--- src.orig/modules/proxy/mod_proxy_http.c	2026-12-11 17:09:04.918606853 +0100
++++ src/modules/proxy/mod_proxy_http.c	2026-12-11 17:09:05.560797318 +0100
+@@ -846,7 +846,6 @@
+      */
+ 
+     if (PROXYREQ_REVERSE == r->proxyreq) {
+-        const char *buf;
+ 
+         /* Add X-Forwarded-For: so that the upstream has a chance to
+          * determine, where the original request came from.
+Index: src/support/suexec.c
+===================================================================
+--- src.orig/support/suexec.c	2026-12-11 17:09:04.918606853 +0100
++++ src/support/suexec.c	2026-12-11 17:09:05.561935745 +0100
+@@ -257,7 +257,6 @@
+     char *target_homedir;   /* target home directory     */
+     char *actual_uname;     /* actual user name          */
+     char *actual_gname;     /* actual group name         */
+-    char *prog;             /* name of this program      */
+     char *cmd;              /* command to be executed    */
+     char cwd[AP_MAXPATH];   /* current working directory */
+     char dwd[AP_MAXPATH];   /* docroot working directory */
+@@ -272,7 +271,6 @@
+      */
+     clean_env();
+ 
+-    prog = argv[0];
+     /*
+      * Check existence/validity of the UID of the user
+      * running this program.  Error out if invalid.

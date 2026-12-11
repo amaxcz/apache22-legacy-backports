@@ -1,0 +1,92 @@
+Description: Validate ScriptLogBuffer and ScriptLogLength integers in mod_cgi/mod_cgid
+ Replace unchecked atoi()/atol() in set_scriptlog_buffer() and
+ set_scriptlog_length() with apr_strtoi64(), rejecting negative values,
+ overflow, and trailing garbage so ScriptLogBuffer cannot wrap apr_size_t
+ to zero in apr_palloc(r->pool, conf->bufbytes + 1).
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-12
+
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index 02ee0d1..ab40ab3 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -130,8 +130,16 @@ static const char *set_scriptlog_length(cmd_parms *cmd, void *dummy,
+     server_rec *s = cmd->server;
+     cgi_server_conf *conf = ap_get_module_config(s->module_config,
+                                                  &cgi_module);
++    char *endp = NULL;
++    apr_int64_t val;
+ 
+-    conf->logbytes = atol(arg);
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (*arg == '\0' || endp == NULL || *endp != '\0' || errno == ERANGE || val < 0) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogLength value: ", arg, NULL);
++    }
++
++    conf->logbytes = (long)val;
+     return NULL;
+ }
+ 
+@@ -141,8 +149,17 @@ static const char *set_scriptlog_buffer(cmd_parms *cmd, void *dummy,
+     server_rec *s = cmd->server;
+     cgi_server_conf *conf = ap_get_module_config(s->module_config,
+                                                  &cgi_module);
++    char *endp = NULL;
++    apr_int64_t val;
++
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (*arg == '\0' || endp == NULL || *endp != '\0' || errno == ERANGE ||
++        val < 0 || val > INT_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogBuffer value: ", arg, NULL);
++    }
+ 
+-    conf->bufbytes = atoi(arg);
++    conf->bufbytes = (apr_size_t)val;
+     return NULL;
+ }
+ 
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index c14ee23..7e006c1 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -972,8 +972,16 @@ static const char *set_scriptlog_length(cmd_parms *cmd, void *dummy, const char
+     server_rec *s = cmd->server;
+     cgid_server_conf *conf = ap_get_module_config(s->module_config,
+                                                   &cgid_module);
++    char *endp = NULL;
++    apr_int64_t val;
+ 
+-    conf->logbytes = atol(arg);
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (*arg == '\0' || endp == NULL || *endp != '\0' || errno == ERANGE || val < 0) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogLength value: ", arg, NULL);
++    }
++
++    conf->logbytes = (long)val;
+     return NULL;
+ }
+ 
+@@ -982,8 +990,17 @@ static const char *set_scriptlog_buffer(cmd_parms *cmd, void *dummy, const char
+     server_rec *s = cmd->server;
+     cgid_server_conf *conf = ap_get_module_config(s->module_config,
+                                                   &cgid_module);
++    char *endp = NULL;
++    apr_int64_t val;
++
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (*arg == '\0' || endp == NULL || *endp != '\0' || errno == ERANGE ||
++        val < 0 || val > INT_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogBuffer value: ", arg, NULL);
++    }
+ 
+-    conf->bufbytes = atoi(arg);
++    conf->bufbytes = (apr_size_t)val;
+     return NULL;
+ }
+ 

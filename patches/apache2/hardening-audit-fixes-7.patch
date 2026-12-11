@@ -1,0 +1,574 @@
+Description: Pass 6 security and hardening fixes (CVE-2025-23048, CVE-2024-47252, HTTP/1.0 TE & CL+TE smuggling, chunk-size UB, mod_ssl TLSv1.3 control, mod_mime_magic/ap_set_content_type, mod_auth_digest SHM/secret wipe, mod_dumpio subpool, mod_dav DBM bounds, rotatelogs/htcacheclean/ab hardening)
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-12
+
+diff --git a/modules/aaa/mod_auth_digest.c b/modules/aaa/mod_auth_digest.c
+index eae5adf..f77d72e 100644
+--- a/modules/aaa/mod_auth_digest.c
++++ b/modules/aaa/mod_auth_digest.c
+@@ -188,7 +188,7 @@ static apr_time_t     *otn_counter;     /* one-time-nonce counter */
+ static apr_global_mutex_t *client_lock = NULL;
+ static apr_global_mutex_t *opaque_lock = NULL;
+ 
+-#define DEF_SHMEM_SIZE  1000L           /* ~ 12 entries */
++#define DEF_SHMEM_SIZE  65536L           /* ~ 12 entries */
+ #define DEF_NUM_BUCKETS 15L
+ #define HASH_DEPTH      5
+ 
+@@ -238,6 +238,18 @@ static apr_status_t cleanup_tables(void *not_used)
+  * @param pool pool for userdata
+  * @param s server rec for logging, may be NULL
+  */
++static apr_status_t cleanup_secret(void *data)
++{
++    volatile unsigned char *p = (volatile unsigned char *)data;
++    apr_size_t n = SECRET_LEN;
++    if (p) {
++        while (n--) {
++            *p++ = 0;
++        }
++    }
++    return APR_SUCCESS;
++}
++
+ static apr_status_t initialize_secret(apr_pool_t *pool, server_rec *s)
+ {
+     apr_status_t status;
+@@ -269,7 +281,7 @@ static apr_status_t initialize_secret(apr_pool_t *pool, server_rec *s)
+         return status;
+     }
+ 
+-    apr_pool_userdata_set(secret, POOL_USERDATA_ID, apr_pool_cleanup_null,
++    apr_pool_userdata_set(secret, POOL_USERDATA_ID, cleanup_secret,
+                           pool);
+ 
+     return status;
+@@ -1295,7 +1307,8 @@ static int note_digest_auth_failure(request_rec *r,
+             opaque = "";                /* opaque not needed */
+         }
+     }
+-    else if (!client_exists(resp->opaque_num, r)) {
++    else if ((conf->check_nc || conf->nonce_lifetime == 0) &&
++             client_shm && !client_exists(resp->opaque_num, r)) {
+         /* client info was gc'd */
+         unsigned long op = gen_client(r);
+         if (op == 0) {
+@@ -1305,6 +1318,9 @@ static int note_digest_auth_failure(request_rec *r,
+         stale = 1;
+         client_note_renewed();
+     }
++    else if (!(conf->check_nc || conf->nonce_lifetime == 0) || !client_shm) {
++        opaque = "";
++    }
+     else {
+         opaque = resp->opaque;
+     }
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index 936bffd..14f1ac4 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -465,7 +465,9 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+         }
+         db->version = m.minor;
+         db->ns_count = ntohs(m.ns_count);
+-        if (db->ns_count < 0) {
++        if (db->ns_count < 0 || db->ns_count > DAV_PROPDB_NS_MAX ||
++            (db->ns_table.cur_len > sizeof(dav_propdb_metadata) &&
++             db->ns_table.buf[db->ns_table.cur_len - 1] != '\0')) {
+             dav_dbm_close(db);
+ 
+             return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
+@@ -664,16 +666,21 @@ static int dav_propdb_exists(dav_db *db, const dav_prop_name *name)
+ static const char *dav_get_ns_table_uri(dav_db *db, int ns_id)
+ {
+     const char *p = db->ns_table.buf + sizeof(dav_propdb_metadata);
++    const char *end = db->ns_table.buf + db->ns_table.cur_len;
+ 
+     /* An id outside the table denotes no namespace, as for the ":name"
+      * key form handled by the caller. */
+-    if (ns_id < 0 || ns_id >= db->ns_count)
++    if (ns_id < 0 || ns_id >= db->ns_count || p >= end)
+         return "";
+ 
+-    while (ns_id--)
+-        p += strlen(p) + 1;
++    while (ns_id--) {
++        const char *nul = memchr(p, '\0', (apr_size_t)(end - p));
++        if (!nul || nul + 1 >= end)
++            return "";
++        p = nul + 1;
++    }
+ 
+-    return p;
++    return memchr(p, '\0', (apr_size_t)(end - p)) ? p : "";
+ }
+ 
+ static void dav_set_name(dav_db *db, dav_prop_name *pname)
+diff --git a/modules/debug/mod_dumpio.c b/modules/debug/mod_dumpio.c
+index 3259bc4..8f15da4 100644
+--- a/modules/debug/mod_dumpio.c
++++ b/modules/debug/mod_dumpio.c
+@@ -74,12 +74,18 @@ static void dumpit(ap_filter_t *f, apr_bucket *b)
+                 ap_xlate_proto_from_ascii(obuf, nbytes);
+ #endif
+                 obuf[nbytes] = '\0';
+-                ap_log_error(APLOG_MARK, ptr->loglevel, 0, c->base_server,
+-                     "mod_dumpio:  %s (%s-%s): %s",
+-                     f->frec->name,
+-                     (APR_BUCKET_IS_METADATA(b)) ? "metadata" : "data",
+-                     b->type->name,
+-                     ap_escape_logitem(c->pool, obuf));
++                {
++                    apr_pool_t *tmp_pool = NULL;
++                    if (apr_pool_create(&tmp_pool, c->pool) == APR_SUCCESS) {
++                        ap_log_error(APLOG_MARK, ptr->loglevel, 0, c->base_server,
++                             "mod_dumpio:  %s (%s-%s): %s",
++                             f->frec->name,
++                             (APR_BUCKET_IS_METADATA(b)) ? "metadata" : "data",
++                             b->type->name,
++                             ap_escape_logitem(tmp_pool, obuf));
++                        apr_pool_destroy(tmp_pool);
++                    }
++                }
+                 free(obuf);
+             }
+         } else {
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index c803380..33f3fa8 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -248,10 +248,13 @@ static apr_status_t parse_chunk_size(http_ctx_t *ctx, const char *buffer,
+                 return APR_EINVAL;
+             }
+ 
+-            ctx->remaining = (ctx->remaining << 4) | xvalue;
+-            if (ctx->remaining < 0) {
+-                /* overflow */
+-                return APR_ENOSPC;
++            {
++                apr_uint64_t next = ((apr_uint64_t)ctx->remaining << 4) | (apr_uint64_t)xvalue;
++                if (next > (apr_uint64_t)(((apr_uint64_t)1 << (sizeof(apr_off_t) * 8 - 1)) - 1)) {
++                    /* overflow */
++                    return APR_ENOSPC;
++                }
++                ctx->remaining = (apr_off_t)next;
+             }
+         }
+         else {
+@@ -361,6 +364,11 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
+         lenp = apr_table_get(f->r->headers_in, "Content-Length");
+ 
+         if (tenc) {
++            if (f->r->proto_num < HTTP_VERSION(1, 1)) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
++                              "Transfer-Encoding not allowed in HTTP/1.0");
++                return bail_out_on_error(ctx, f, HTTP_BAD_REQUEST);
++            }
+             if (!strcasecmp(tenc, "chunked")) {
+                 ctx->state = BODY_CHUNK;
+             }
+diff --git a/modules/http/http_protocol.c b/modules/http/http_protocol.c
+index 340aa54..b5bfd32 100644
+--- a/modules/http/http_protocol.c
++++ b/modules/http/http_protocol.c
+@@ -833,12 +833,12 @@ AP_DECLARE(int) ap_send_http_options(request_rec *r)
+ 
+ AP_DECLARE(void) ap_set_content_type(request_rec *r, const char *ct)
+ {
++    apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
+     if (!ct) {
+         r->content_type = NULL;
+     }
+     else if (!r->content_type || strcmp(r->content_type, ct)) {
+         r->content_type = ct;
+-        apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
+ 
+         /* Insert filters requested by the AddOutputFiltersByType
+          * configuration directive. Content-type filters must be
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 8024641..635b1b6 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -791,7 +791,7 @@ static int magic_rsl_to_request(request_rec *r)
+         /* XXX: this could be done at config time I'm sure... but I'm
+          * confused by all this magic_rsl stuff. -djg */
+         ap_content_type_tolower(tmp);
+-        ap_set_content_type_ex(r, tmp, 1);
++        ap_set_content_type_ex(r, tmp, 0);
+     }
+     if (state == rsl_encoding) {
+         char *tmp;
+@@ -2330,7 +2330,8 @@ static int revision_suffix(request_rec *r)
+ 
+     /* extract content type/encoding/language from sub-request */
+     if (sub->content_type) {
+-        ap_set_content_type_ex(r, apr_pstrdup(r->pool, sub->content_type), 1);
++        ap_set_content_type_ex(r, apr_pstrdup(r->pool, sub->content_type),
++                               AP_REQUEST_IS_TRUSTED_CT(sub));
+ #if MIME_MAGIC_DEBUG
+         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                     MODNAME ": subrequest %s got %s",
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index 3b72313..e8dc774 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -1319,6 +1319,11 @@ static const char *ssl_cmd_protocol_parse(cmd_parms *parms,
+         else if (strcEQ(w, "TLSv1.2")) {
+             thisopt = SSL_PROTOCOL_TLSV1_2;
+         }
++#ifdef SSL_OP_NO_TLSv1_3
++        else if (strcEQ(w, "TLSv1.3")) {
++            thisopt = SSL_PROTOCOL_TLSV1_3;
++        }
++#endif
+ #endif
+         else if (strcEQ(w, "all")) {
+             thisopt = SSL_PROTOCOL_ALL;
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index eb7e299..fb8600b 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -358,6 +358,9 @@ static void ssl_init_ctx_protocol(server_rec *s,
+ #ifdef HAVE_TLSV1_X
+                      (protocol & SSL_PROTOCOL_TLSV1_1 ? "TLSv1.1, " : ""),
+                      (protocol & SSL_PROTOCOL_TLSV1_2 ? "TLSv1.2, " : ""),
++#ifdef SSL_OP_NO_TLSv1_3
++                     (protocol & SSL_PROTOCOL_TLSV1_3 ? "TLSv1.3, " : ""),
++#endif
+ #endif
+                      NULL);
+     cp[strlen(cp)-2] = NUL;
+@@ -409,6 +412,18 @@ static void ssl_init_ctx_protocol(server_rec *s,
+         }
+ #endif
+     }
++#ifdef SSL_OP_NO_TLSv1_3
++    else if (protocol == SSL_PROTOCOL_TLSV1_3) {
++        method = mctx->pkp ?
++            TLS_client_method() : /* proxy */
++            TLS_server_method();  /* server */
++        ctx = SSL_CTX_new(method);
++        if (ctx) {
++            SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
++            SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
++        }
++    }
++#endif
+     else
+ #endif
+     {
+@@ -442,6 +457,11 @@ static void ssl_init_ctx_protocol(server_rec *s,
+     if (!(protocol & SSL_PROTOCOL_TLSV1_2)) {
+         SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_2);
+     }
++#ifdef SSL_OP_NO_TLSv1_3
++    if (!(protocol & SSL_PROTOCOL_TLSV1_3)) {
++        SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_3);
++    }
++#endif
+ #endif
+ 
+ #ifdef SSL_OP_CIPHER_SERVER_PREFERENCE
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 5ce31b3..360a9dd 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -583,7 +583,7 @@ static int ssl_hook_Access_inner(request_rec *r)
+          * an option to change the list for an existing session).
+          */
+         if ((r->server != handshakeserver)
+-            && renegotiate
++            && (renegotiate || SSL_session_reused(ssl))
+             && ((verify & SSL_VERIFY_PEER) ||
+                 (verify & SSL_VERIFY_FAIL_IF_NO_PEER_CERT))) {
+             SSLSrvConfigRec *hssc = mySrvConfig(handshakeserver);
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index 5cfcaba..1dd350a 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -945,7 +945,7 @@ static const char *ssl_var_log_handler_c(request_rec *r, char *a)
+         result = (char *)sslconn->verify_error;
+     if (result != NULL && result[0] == NUL)
+         result = NULL;
+-    return result;
++    return result ? ap_escape_logitem(r->pool, result) : NULL;
+ }
+ 
+ /*
+@@ -959,6 +959,6 @@ static const char *ssl_var_log_handler_x(request_rec *r, char *a)
+     result = ssl_var_lookup(r->pool, r->server, r->connection, r, a);
+     if (result != NULL && result[0] == NUL)
+         result = NULL;
+-    return result;
++    return result ? ap_escape_logitem(r->pool, result) : NULL;
+ }
+ 
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index 170e0c1..76599ea 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -229,12 +229,17 @@ typedef int ssl_opt_t;
+ #define SSL_PROTOCOL_TLSV1 (1<<2)
+ #define SSL_PROTOCOL_TLSV1_1 (1<<3)
+ #define SSL_PROTOCOL_TLSV1_2 (1<<4)
++#ifdef SSL_OP_NO_TLSv1_3
++#define SSL_PROTOCOL_TLSV1_3 (1<<5)
++#else
++#define SSL_PROTOCOL_TLSV1_3 (0)
++#endif
+ #ifndef OPENSSL_NO_SSL2
+ #define SSL_PROTOCOL_ALL (SSL_PROTOCOL_SSLV2|SSL_PROTOCOL_SSLV3|SSL_PROTOCOL_TLSV1|\
+-                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2)
++                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2|SSL_PROTOCOL_TLSV1_3)
+ #else
+ #define SSL_PROTOCOL_ALL (SSL_PROTOCOL_SSLV3|SSL_PROTOCOL_TLSV1|\
+-                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2)
++                          SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2|SSL_PROTOCOL_TLSV1_3)
+ #endif
+ typedef int ssl_proto_t;
+ 
+diff --git a/server/protocol.c b/server/protocol.c
+index 2691d9f..6d3e994 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -1314,11 +1314,17 @@ request_rec *ap_read_request(conn_rec *conn)
+ 
+         if (apr_table_get(r->headers_in, "Transfer-Encoding")
+             && apr_table_get(r->headers_in, "Content-Length")) {
+-            /* 2616 section 4.4, point 3: "if both Transfer-Encoding
+-             * and Content-Length are received, the latter MUST be
+-             * ignored"; so unset it here to prevent any confusion
+-             * later. */
+-            apr_table_unset(r->headers_in, "Content-Length");
++            /* Reject ambiguous Transfer-Encoding + Content-Length and close
++             * keep-alive to prevent CL.TE request smuggling. */
++            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                          "request failed: Transfer-Encoding and Content-Length both present");
++            r->status = HTTP_BAD_REQUEST;
++            conn->keepalive = AP_CONN_CLOSE;
++            ap_send_error_response(r, 0);
++            ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
++            ap_run_log_transaction(r);
++            apr_brigade_destroy(tmp_bb);
++            return r;
+         }
+     }
+ 
+diff --git a/support/ab.c b/support/ab.c
+index 304b56c..60c758f 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -2217,17 +2217,19 @@ int main(int argc, const char * const argv[])
+                     meth = SSLv23_client_method();
+ #ifndef OPENSSL_NO_SSL2
+                 } else if (strncasecmp(optarg, "SSL2", 4) == 0) {
+-                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
+-            meth = SSLv2_client_method();
++#if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
++                    meth = SSLv2_client_method();
+ #else
+-            meth = SSLv23_client_method();
++                    fprintf(stderr, "SSLv2 is not supported by this OpenSSL build\n");
++                    exit(1);
+ #endif
+ #endif
+                 } else if (strncasecmp(optarg, "SSL3", 4) == 0) {
+-                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
+-            meth = SSLv3_client_method();
++#if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
++                    meth = SSLv3_client_method();
+ #else
+-            meth = SSLv23_client_method();
++                    fprintf(stderr, "SSLv3 is not supported by this OpenSSL build\n");
++                    exit(1);
+ #endif
+                 } else if (strncasecmp(optarg, "TLS1", 4) == 0) {
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 04200bc..8f3b46b 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -546,9 +546,14 @@ static int process_dir(char *path, apr_pool_t *pool)
+ 
+                         len = sizeof(expires);
+ 
+-                        apr_file_read_full(fd, &expires, len, &len);
+-
+-                        apr_file_close(fd);
++                        if (apr_file_read_full(fd, &expires, len, &len) == APR_SUCCESS &&
++                            len == sizeof(expires)) {
++                            apr_file_close(fd);
++                        }
++                        else {
++                            apr_file_close(fd);
++                            continue;
++                        }
+ 
+                         if (expires < current) {
+                             delete_entry(path, d->basename, p);
+@@ -1010,12 +1015,21 @@ int main(int argc, const char * const argv[])
+                     rv = apr_strtoff(&max, arg, &end, 10);
+                     if (rv == APR_SUCCESS) {
+                         if ((*end == 'K' || *end == 'k') && !end[1]) {
++                            if (max > (APR_INT64_C(0x7fffffffffffffff) / KBYTE)) {
++                                usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
++                            }
+                             max *= KBYTE;
+                         }
+                         else if ((*end == 'M' || *end == 'm') && !end[1]) {
++                            if (max > (APR_INT64_C(0x7fffffffffffffff) / MBYTE)) {
++                                usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
++                            }
+                             max *= MBYTE;
+                         }
+                         else if ((*end == 'G' || *end == 'g') && !end[1]) {
++                            if (max > (APR_INT64_C(0x7fffffffffffffff) / GBYTE)) {
++                                usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
++                            }
+                             max *= GBYTE;
+                         }
+                         else if (*end &&        /* neither empty nor [Bb] */
+@@ -1035,10 +1049,6 @@ int main(int argc, const char * const argv[])
+                     usage(apr_psprintf(pool, "The option '%c' cannot be specified more than once", (int)opt));
+                 }
+                 proxypath = apr_pstrdup(pool, arg);
+-                if ((status = apr_filepath_set(proxypath, pool)) != APR_SUCCESS) {
+-                    usage(apr_psprintf(pool, "Could not set filepath to '%s': %s",
+-                                       proxypath, apr_strerror(status, errmsg, sizeof errmsg)));
+-                }
+                 break;
+ 
+             case 'P':
+@@ -1125,6 +1135,12 @@ int main(int argc, const char * const argv[])
+     drop_privileges();
+ #endif
+ 
++    if (proxypath != NULL &&
++        (status = apr_filepath_set(proxypath, pool)) != APR_SUCCESS) {
++        usage(apr_psprintf(pool, "Could not set filepath to '%s': %s",
++                           proxypath, apr_strerror(status, errmsg, sizeof errmsg)));
++    }
++
+     do {
+         apr_pool_create(&instance, pool);
+ 
+diff --git a/support/rotatelogs.c b/support/rotatelogs.c
+index 1e7218f..c43dfe4 100644
+--- a/support/rotatelogs.c
++++ b/support/rotatelogs.c
+@@ -95,7 +95,7 @@ static void usage(const char *argv0, const char *reason)
+     exit(1);
+ }
+ 
+-static int get_now(int use_localtime, int utc_offset)
++static apr_int64_t get_now(int use_localtime, apr_int64_t utc_offset)
+ {
+     apr_time_t tNow = apr_time_now();
+     if (use_localtime) {
+@@ -107,20 +107,20 @@ static int get_now(int use_localtime, int utc_offset)
+         apr_time_exp_lt(&lt, tNow);
+         utc_offset = lt.tm_gmtoff;
+     }
+-    return (int)apr_time_sec(tNow) + utc_offset;
++    return apr_time_sec(tNow) + utc_offset;
+ }
+ 
+ int main (int argc, const char * const argv[])
+ {
+     char buf[BUFSIZE], buf2[MAX_PATH], errbuf[ERRMSGSZ];
+-    int tLogEnd = 0, tRotation = 0, utc_offset = 0;
+-    unsigned int sRotation = 0;
++    apr_int64_t tLogEnd = 0, tRotation = 0, utc_offset = 0;
++    apr_off_t sRotation = 0;
+     int nMessCount = 0;
+     apr_size_t nRead, nWrite;
+     int use_strftime = 0;
+     int use_localtime = 0;
+     int bypass_io = 0;
+-    int now = 0;
++    apr_int64_t now = 0;
+     const char *szLogRoot;
+     apr_file_t *f_stdin, *nLogFD = NULL, *nLogFDprev = NULL;
+     apr_pool_t *pool;
+@@ -161,7 +161,14 @@ int main (int argc, const char * const argv[])
+     ptr = strchr(argv[opt->ind], 'M');
+     if (ptr) { /* rotation based on file size */
+         if (*(ptr+1) == '\0') {
+-            sRotation = atoi(argv[opt->ind]) * 1048576;
++            char *endp = NULL;
++            apr_int64_t mval;
++            errno = 0;
++            mval = apr_strtoi64(argv[opt->ind], &endp, 10);
++            if (errno == 0 && endp == ptr && mval > 0 &&
++                mval <= APR_INT64_C(0x7fffffffffffffff) / 1048576) {
++                sRotation = (apr_off_t)(mval * 1048576);
++            }
+         }
+         if (sRotation == 0) {
+             usage(argv[0], "Invalid rotation size parameter");
+@@ -176,10 +183,18 @@ int main (int argc, const char * const argv[])
+     opt->ind++;
+ 
+     if (opt->ind < argc) { /* have UTC offset */
++        char *endp = NULL;
++        apr_int64_t uval;
+         if (use_localtime) {
+             usage(argv[0], "UTC offset parameter is not valid with -l");
+         }
+-        utc_offset = atoi(argv[opt->ind]) * 60;
++        errno = 0;
++        uval = apr_strtoi64(argv[opt->ind], &endp, 10);
++        if (errno != 0 || endp == argv[opt->ind] || *endp != '\0' ||
++            uval < -1440 || uval > 1440) {
++            usage(argv[0], "Invalid UTC offset parameter");
++        }
++        utc_offset = uval * 60;
+     }
+ 
+     use_strftime = (strchr(szLogRoot, '%') != NULL);
+@@ -229,7 +244,7 @@ int main (int argc, const char * const argv[])
+         }
+ 
+         if (nLogFD == NULL) {
+-            int tLogStart;
++            apr_int64_t tLogStart;
+             apr_status_t rv;
+ 
+             if (tRotation) {
+@@ -242,13 +257,19 @@ int main (int argc, const char * const argv[])
+             if (use_strftime) {
+                 apr_time_t tNow = apr_time_from_sec(tLogStart);
+                 apr_time_exp_t e;
+-                apr_size_t rs;
++                apr_size_t rs = 0;
+ 
++                buf2[0] = '\0';
+                 apr_time_exp_gmt(&e, tNow);
+-                apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e);
++                if (apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e) != APR_SUCCESS ||
++                    rs == 0) {
++                    fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
++                            (int)sizeof(buf2));
++                    exit(2);
++                }
+             }
+             else {
+-                apr_snprintf(buf2, sizeof(buf2), "%s.%010d", szLogRoot, tLogStart);
++                apr_snprintf(buf2, sizeof(buf2), "%s.%010" APR_INT64_T_FMT, szLogRoot, tLogStart);
+             }
+             tLogEnd = tLogStart + tRotation;
+             pfile_prev = pfile;
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 2edf81f..4a9f496 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -943,6 +940,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+ 
+         if (rv != APR_SUCCESS) {
+             /* What about APR_EAGAIN errors? */
++            apr_pool_cleanup_kill(r->pool, ctx, deflate_ctx_cleanup);
+             inflateEnd(&ctx->stream);
+             return rv;
+         }

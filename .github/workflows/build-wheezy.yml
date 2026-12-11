@@ -1,0 +1,144 @@
+name: Build Wheezy Packages (debootstrap)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      clean_cache:
+        description: "Delete stage-1 cache and rebuild Wheezy chroot + static libs + apr-util from scratch"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-wheezy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          path: repo
+
+      - name: Checkout upstream-tarballs
+        id: tarballs
+        uses: actions/checkout@v7
+        with:
+          ref: upstream-tarballs
+          path: tarballs
+
+      - name: Compute stage-1 cache key
+        id: stage1-key
+        run: |
+          {
+            cat tarballs/SHA256SUMS
+            sha256sum repo/patches/apr/* repo/patches/apr-util/* repo/patches/expat/* repo/patches/openssl/* repo/packaging/wheezy/apr-debian-rules.patch repo/packaging/wheezy/apr-util-debian-rules.patch repo/scripts/build_wheezy.sh
+          } | sha256sum | awk '{print "hash=" $1}' >> "$GITHUB_OUTPUT"
+
+      - name: Clear GitHub Actions cache on clean_cache dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.clean_cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete --all --succeed-on-no-caches -R "${{ github.repository }}"
+
+      - name: Restore Wheezy chroot + static libs + apr-util cache
+        id: cache-stage1
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            cache/wheezy-stage1.tar.gz
+            dist/apr
+            dist/apr-util
+          key: wheezy-stage1-${{ steps.stage1-key.outputs.hash }}
+
+      - name: Bootstrap Wheezy and build stage 1 (static libs + apr-util) on cache miss
+        if: steps.cache-stage1.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debootstrap debian-archive-keyring
+          sudo mkdir -p /srv/wheezy
+          sudo debootstrap --arch=amd64 --variant=buildd --no-check-gpg wheezy /srv/wheezy http://archive.debian.org/debian/
+          sudo tee /srv/wheezy/etc/apt/sources.list >/dev/null << 'EOF'
+          deb http://archive.debian.org/debian/ wheezy main
+          deb http://archive.debian.org/debian-security/ wheezy/updates main
+          EOF
+          sudo tee /srv/wheezy/etc/apt/apt.conf.d/99archive >/dev/null << 'EOF'
+          Acquire::Check-Valid-Until "false";
+          APT::Get::AllowUnauthenticated "true";
+          EOF
+          sudo tee /srv/wheezy/usr/sbin/policy-rc.d >/dev/null << 'EOF'
+          #!/bin/sh
+          exit 101
+          EOF
+          sudo chmod +x /srv/wheezy/usr/sbin/policy-rc.d
+          sudo mount --bind /proc /srv/wheezy/proc
+          sudo mount --bind /sys /srv/wheezy/sys
+          sudo mount --bind /dev /srv/wheezy/dev
+          sudo mount --bind /dev/pts /srv/wheezy/dev/pts
+          sudo chroot /srv/wheezy apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive chroot /srv/wheezy apt-get install -y --no-install-recommends \
+            autoconf autotools-dev binutils bzip2 debhelper devscripts doxygen dpkg-dev \
+            fakeroot freetds-dev libapr1-dev libcap-dev libdb-dev libexpat1-dev libldap2-dev \
+            libmysqlclient-dev libpcre3-dev libpq-dev libsqlite3-dev libssl-dev libtool lsb-release \
+            mawk mime-support net-tools netbase openssl patch perl procps python quilt sharutils unixodbc-dev \
+            xz-utils zlib1g-dev
+
+          sudo mkdir -p /srv/wheezy/build/repo /srv/wheezy/build/tarballs /srv/wheezy/build/dist
+          sudo mount --bind "${PWD}/repo" /srv/wheezy/build/repo
+          sudo mount --bind "${PWD}/tarballs" /srv/wheezy/build/tarballs
+          mkdir -p "${PWD}/dist"
+          sudo mount --bind "${PWD}/dist" /srv/wheezy/build/dist
+          chmod +x "${PWD}/repo/scripts/build_wheezy.sh"
+
+          sudo chroot /srv/wheezy /build/repo/scripts/build_wheezy.sh --stage static /build/repo /build/tarballs /build/dist
+          sudo chroot /srv/wheezy /build/repo/scripts/build_wheezy.sh --stage apr /build/repo /build/tarballs /build/dist
+          sudo chroot /srv/wheezy /build/repo/scripts/build_wheezy.sh --stage apr-util /build/repo /build/tarballs /build/dist
+
+          sudo umount /srv/wheezy/build/dist /srv/wheezy/build/tarballs /srv/wheezy/build/repo
+          sudo umount /srv/wheezy/dev/pts /srv/wheezy/dev /srv/wheezy/sys /srv/wheezy/proc
+          mkdir -p cache
+          sudo tar -czf cache/wheezy-stage1.tar.gz --exclude='./tmp/build' --exclude='./var/cache/apt/archives/*.deb' -C /srv/wheezy .
+          sudo chown "$(id -u):$(id -g)" cache/wheezy-stage1.tar.gz
+
+      - name: Save Wheezy stage-1 cache
+        if: steps.cache-stage1.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            cache/wheezy-stage1.tar.gz
+            dist/apr
+            dist/apr-util
+          key: wheezy-stage1-${{ steps.stage1-key.outputs.hash }}
+
+      - name: Restore Wheezy chroot from stage-1 cache
+        if: steps.cache-stage1.outputs.cache-hit == 'true'
+        run: |
+          sudo mkdir -p /srv/wheezy
+          sudo tar -xzf cache/wheezy-stage1.tar.gz -C /srv/wheezy
+
+      - name: Build and verify apache2 in Wheezy chroot
+        run: |
+          sudo mount --bind /proc /srv/wheezy/proc || true
+          sudo mount --bind /sys /srv/wheezy/sys || true
+          sudo mount --bind /dev /srv/wheezy/dev || true
+          sudo mount --bind /dev/pts /srv/wheezy/dev/pts || true
+          sudo mkdir -p /srv/wheezy/build/repo /srv/wheezy/build/tarballs /srv/wheezy/build/dist
+          sudo mount --bind "${PWD}/repo" /srv/wheezy/build/repo
+          sudo mount --bind "${PWD}/tarballs" /srv/wheezy/build/tarballs
+          mkdir -p "${PWD}/dist"
+          sudo mount --bind "${PWD}/dist" /srv/wheezy/build/dist
+          chmod +x "${PWD}/repo/scripts/build_wheezy.sh"
+          sudo chroot /srv/wheezy /build/repo/scripts/build_wheezy.sh --stage apache2 /build/repo /build/tarballs /build/dist
+          sudo chroot /srv/wheezy /build/repo/scripts/build_wheezy.sh --stage verify /build/repo /build/tarballs /build/dist
+
+      - name: Upload built .deb artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheezy-amd64-debs
+          path: dist/

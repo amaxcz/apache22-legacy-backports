@@ -1,0 +1,4 @@
+01-CVE-2026-35189-crldp-defer.patch
+02-CVE-2026-54872-ec-ladder-consttime.patch
+03-CVE-2026-75806-tls12-aead-len.patch
+04-CVE-2026-107496-ec-group-order.patch

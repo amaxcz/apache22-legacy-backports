@@ -1,0 +1,72 @@
+name: Publish APT Repository (gh-pages)
+
+on:
+  workflow_dispatch:
+    inputs:
+      wheezy_run_id:
+        description: "Optional build-wheezy.yml run ID (defaults to latest successful run on main)"
+        required: false
+        type: string
+        default: ""
+      precise_run_id:
+        description: "Optional build-precise.yml run ID (defaults to latest successful run on main)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-pages:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+
+      - name: Download latest Wheezy and Precise .deb artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p debs/wheezy debs/precise
+          WHEEZY_RUN="${{ inputs.wheezy_run_id }}"
+          if [ -z "$WHEEZY_RUN" ]; then
+            WHEEZY_RUN=$(gh run list -R "${{ github.repository }}" --workflow=build-wheezy.yml --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
+          fi
+          PRECISE_RUN="${{ inputs.precise_run_id }}"
+          if [ -z "$PRECISE_RUN" ]; then
+            PRECISE_RUN=$(gh run list -R "${{ github.repository }}" --workflow=build-precise.yml --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
+          fi
+          : "${WHEEZY_RUN:?No successful build-wheezy.yml run found}"
+          : "${PRECISE_RUN:?No successful build-precise.yml run found}"
+          gh run download "$WHEEZY_RUN" -R "${{ github.repository }}" -n wheezy-amd64-debs -D debs/wheezy
+          gh run download "$PRECISE_RUN" -R "${{ github.repository }}" -n precise-amd64-debs -D debs/precise
+
+      - name: Generate and GPG-sign multi-suite APT repository
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          : "${GPG_PRIVATE_KEY:?GPG_PRIVATE_KEY secret is required}"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          key_id=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')
+          python3 apt_repo.py \
+            --config config.toml \
+            --suite-dir wheezy=debs/wheezy \
+            --suite-dir precise=debs/precise \
+            --output-dir gh_pages_out \
+            --gpg-key-id "$key_id" \
+            --gpg-passphrase-env GPG_PASSPHRASE
+          cp CNAME gh_pages_out/CNAME
+
+      - name: Push gh-pages branch
+        run: |
+          cd gh_pages_out
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Publish multi-suite APT repository (wheezy + precise)"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin gh-pages

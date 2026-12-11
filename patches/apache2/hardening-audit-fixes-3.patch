@@ -1,0 +1,200 @@
+Description: Third-pass hardening fixes from Ubuntu 26.04 TSan and GCC 15/Clang 20 checks (atomic mod_unique_id counter, read-only ap_regexec without re_erroffset write, unsigned content_md5 bitfield, strict SSLRenegBufferSize parsing, core.c/mod_status.c/mod_headers.c/cache_util.c fixes).
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+Index: src/include/http_core.h
+===================================================================
+--- src.orig/include/http_core.h	2026-12-11 07:50:35.718012904 +0100
++++ src/include/http_core.h	2026-12-11 17:58:30.836904740 +0100
+@@ -498,7 +498,7 @@
+ #define HOSTNAME_LOOKUP_UNSET	3
+     unsigned int hostname_lookups : 4;
+ 
+-    signed int content_md5 : 2;  /* calculate Content-MD5? */
++    unsigned int content_md5 : 2;  /* calculate Content-MD5? */
+ 
+ #define USE_CANONICAL_NAME_OFF   (0)
+ #define USE_CANONICAL_NAME_ON    (1)
+Index: src/modules/cache/cache_util.c
+===================================================================
+--- src.orig/modules/cache/cache_util.c	2026-12-11 07:50:35.126991820 +0100
++++ src/modules/cache/cache_util.c	2026-12-11 17:58:30.838293353 +0100
+@@ -872,7 +872,7 @@
+     char tmp[22];
+     int i, k, d;
+     unsigned int x;
+-    static const char enc_table[64] =
++    static const char enc_table[65] =
+     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@";
+ 
+     apr_md5_init(&context);
+Index: src/modules/generators/mod_status.c
+===================================================================
+--- src.orig/modules/generators/mod_status.c	2026-12-11 07:50:35.420038072 +0100
++++ src/modules/generators/mod_status.c	2026-12-11 17:58:30.838474326 +0100
+@@ -376,7 +376,7 @@
+                             proc_tu = tmp_tu;
+                             proc_ts = tmp_ts;
+                             proc_tcu = tmp_tcu;
+-                            proc_tcs = proc_tcs;
++                            proc_tcs = tmp_tcs;
+                         }
+                     }
+ #endif /* HAVE_TIMES */
+Index: src/modules/metadata/mod_headers.c
+===================================================================
+--- src.orig/modules/metadata/mod_headers.c	2026-12-11 07:50:36.205112019 +0100
++++ src/modules/metadata/mod_headers.c	2026-12-11 17:58:30.838709350 +0100
+@@ -327,7 +327,7 @@
+         return NULL;
+     }
+ 
+-    tag->arg = '\0';
++    tag->arg = NULL;
+     /* grab the argument if there is one */
+     if (*s == '{') {
+         ++s;
+Index: src/modules/metadata/mod_unique_id.c
+===================================================================
+--- src.orig/modules/metadata/mod_unique_id.c	2008-06-02 23:27:12.000000000 +0200
++++ src/modules/metadata/mod_unique_id.c	2026-12-11 18:02:49.388340798 +0100
+@@ -23,7 +23,8 @@
+ 
+ #define APR_WANT_BYTEFUNC   /* for htons() et al */
+ #include "apr_want.h"
+-#include "apr_general.h"    /* for APR_OFFSETOF                */
++#include "apr_general.h"
++#include "apr_atomic.h"    /* for APR_OFFSETOF                */
+ #include "apr_network_io.h"
+ 
+ #include "httpd.h"
+@@ -119,6 +120,7 @@
+ static unsigned global_in_addr;
+ 
+ static unique_id_rec cur_unique_id;
++static apr_uint32_t unique_id_counter;
+ 
+ /*
+  * Number of elements in the structure unique_id_rec.
+@@ -251,6 +253,7 @@
+     /* Some systems have very low variance on the low end of their system
+      * counter, defend against that.
+      */
++    apr_atomic_set32(&unique_id_counter, (apr_uint32_t)(apr_time_usec(tv) / 10));
+     cur_unique_id.counter = (unsigned short)(apr_time_usec(tv) / 10);
+ 
+     /*
+@@ -288,7 +291,6 @@
+         unsigned char pad[2];
+     } paddedbuf;
+     unsigned char *x,*y;
+-    unsigned short counter;
+     const char *e;
+     int i,j,k;
+ 
+@@ -302,7 +304,7 @@
+ 
+     new_unique_id.in_addr = cur_unique_id.in_addr;
+     new_unique_id.pid = cur_unique_id.pid;
+-    new_unique_id.counter = cur_unique_id.counter;
++    new_unique_id.counter = htons((apr_uint16_t)apr_atomic_inc32(&unique_id_counter));
+ 
+     new_unique_id.stamp = htonl((unsigned int)apr_time_sec(r->request_time));
+     new_unique_id.thread_index = htonl((unsigned int)r->connection->id);
+@@ -341,10 +343,7 @@
+     /* set the environment variable */
+     apr_table_setn(r->subprocess_env, "UNIQUE_ID", str);
+ 
+-    /* and increment the identifier for the next call */
+-
+-    counter = ntohs(new_unique_id.counter) + 1;
+-    cur_unique_id.counter = htons(counter);
++    /* counter was incremented atomically above */
+ 
+     return DECLINED;
+ }
+Index: src/modules/ssl/ssl_engine_config.c
+===================================================================
+--- src.orig/modules/ssl/ssl_engine_config.c	2026-12-11 07:50:35.489709108 +0100
++++ src/modules/ssl/ssl_engine_config.c	2026-12-11 17:58:30.837885037 +0100
+@@ -1267,12 +1267,17 @@
+ const char *ssl_cmd_SSLRenegBufferSize(cmd_parms *cmd, void *dcfg, const char *arg)
+ {
+     SSLDirConfigRec *dc = dcfg;
+-    
+-    dc->nRenegBufferSize = atoi(arg);
+-    if (dc->nRenegBufferSize < 0) {
++    char *endp = NULL;
++    apr_int64_t val;
++
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (errno != 0 || endp == arg || *endp != '\0' ||
++        val < 0 || (apr_uint64_t)val > (apr_uint64_t)APR_SIZE_MAX) {
+         return apr_pstrcat(cmd->pool, "Invalid size for SSLRenegBufferSize: ",
+                            arg, NULL);
+     }
++    dc->nRenegBufferSize = (apr_size_t)val;
+ 
+     return NULL;
+ }
+Index: src/server/core.c
+===================================================================
+--- src.orig/server/core.c	2026-12-11 07:50:36.102530653 +0100
++++ src/server/core.c	2026-12-11 17:58:30.837332320 +0100
+@@ -1896,7 +1896,7 @@
+             return "Regex could not be compiled";
+         }
+     }
+-    else if (!strcmp(cmd->path, "/") == 0)
++    else if (strcmp(cmd->path, "/") != 0)
+     {
+         char *newpath;
+ 
+Index: src/server/util_pcre.c
+===================================================================
+--- src.orig/server/util_pcre.c	2026-12-11 17:04:13.856087474 +0100
++++ src/server/util_pcre.c	2026-12-11 18:08:08.079457044 +0100
+@@ -171,8 +171,6 @@
+ if ((eflags & AP_REG_NOTBOL) != 0) options |= PCRE_NOTBOL;
+ if ((eflags & AP_REG_NOTEOL) != 0) options |= PCRE_NOTEOL;
+ 
+-((ap_regex_t *)preg)->re_erroffset = (apr_size_t)(-1);  /* Only has meaning after compile */
+-
+ if (nmatch > (apr_size_t)INT_MAX / (3 * sizeof(int))) {
+     return AP_REG_ESPACE;
+ }
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index 5130944..8bf70d2 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -723,7 +723,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
++            if (sconf->lock) {
++                apr_thread_mutex_lock(sconf->lock);
++            }
+             obj->complete = 1;
++            if (sconf->lock) {
++                apr_thread_mutex_unlock(sconf->lock);
++            }
+             return APR_SUCCESS;
+         }
+ 
+@@ -820,7 +826,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached url: %s", obj->key);
++            if (sconf->lock) {
++                apr_thread_mutex_lock(sconf->lock);
++            }
+             obj->complete = 1;
++            if (sconf->lock) {
++                apr_thread_mutex_unlock(sconf->lock);
++            }
+             break;
+         }
+         rv = apr_bucket_read(e, &s, &len, eblock);

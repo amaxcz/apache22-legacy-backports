@@ -1,0 +1,100 @@
+name: Publish GitHub Releases (Wheezy & Precise)
+
+on:
+  workflow_dispatch:
+    inputs:
+      wheezy_run_id:
+        description: "Optional build-wheezy.yml run ID (defaults to latest successful run on main)"
+        required: false
+        type: string
+        default: ""
+      precise_run_id:
+        description: "Optional build-precise.yml run ID (defaults to latest successful run on main)"
+        required: false
+        type: string
+        default: ""
+  workflow_run:
+    workflows: ["Publish APT Repository (gh-pages)"]
+    types: [completed]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-releases:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+
+      - name: Download latest Wheezy and Precise .deb artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p debs/wheezy debs/precise
+          WHEEZY_RUN="${{ inputs.wheezy_run_id }}"
+          if [ -z "$WHEEZY_RUN" ]; then
+            WHEEZY_RUN=$(gh run list -R "${{ github.repository }}" --workflow=build-wheezy.yml --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
+          fi
+          PRECISE_RUN="${{ inputs.precise_run_id }}"
+          if [ -z "$PRECISE_RUN" ]; then
+            PRECISE_RUN=$(gh run list -R "${{ github.repository }}" --workflow=build-precise.yml --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
+          fi
+          : "${WHEEZY_RUN:?No successful build-wheezy.yml run found}"
+          : "${PRECISE_RUN:?No successful build-precise.yml run found}"
+          gh run download "$WHEEZY_RUN" -R "${{ github.repository }}" -n wheezy-amd64-debs -D debs/wheezy
+          gh run download "$PRECISE_RUN" -R "${{ github.repository }}" -n precise-amd64-debs -D debs/precise
+
+      - name: Publish one release per distribution (wheezy and precise)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          publish_suite_release() {
+            local suite="$1"
+            local distro_label="$2"
+            local src_dir="debs/${suite}"
+            local out_dir="release_assets/${suite}"
+
+            rm -rf "$out_dir"
+            mkdir -p "$out_dir"
+            find "$src_dir" -type f -name '*.deb' -exec cp -f {} "$out_dir"/ \;
+
+            local ap2_deb apu_deb ap2_ver apu_ver tag title
+            ap2_deb=$(ls "$out_dir"/apache2_2.2.22-*.deb | head -n 1)
+            apu_deb=$(ls "$out_dir"/libaprutil1_*.deb | head -n 1)
+            ap2_ver=$(dpkg-deb -f "$ap2_deb" Version)
+            apu_ver=$(dpkg-deb -f "$apu_deb" Version)
+
+            tag="${suite}-${ap2_ver//+/'-'}"
+            title="${distro_label} — apache2 ${ap2_ver}"
+
+            (cd "$out_dir" && sha256sum *.deb | sort -k2 > SHA256SUMS)
+
+            printf '%s\n' \
+              "Security-hardened Apache HTTP Server 2.2.22 and APR-util packages for **${distro_label} (\`amd64\`)**." \
+              "" \
+              "- **\`apache2\`:** \`${ap2_ver}\`" \
+              "- **\`apr-util\`:** \`${apu_ver}\`" \
+              "- **ABI:** \`MODULE_MAGIC_NUMBER_MAJOR = 20051115\`, unchanged \`struct request_rec\`" \
+              "- **Static dependencies:** OpenSSL \`1.1.1zh\` (+4 backports), PCRE \`8.45\`, zlib \`1.4\`, Expat \`2.11.0\` (+4 PRs) (\`-fvisibility=hidden\`, Full RELRO)" \
+              "- **APT repository:** https://apache22-legacy-backports.dont-stop-me-now.com/ (suite \`${suite}\`)" \
+              "" \
+              'Verify downloads with `sha256sum -c SHA256SUMS`.' > "notes-${suite}.md"
+
+            for old_tag in $(gh release list -R "${{ github.repository }}" --limit 50 --json tagName -q ".[] | select(.tagName | startswith(\"${suite}-\")) | .tagName"); do
+              gh release delete "$old_tag" -R "${{ github.repository }}" --yes --cleanup-tag || true
+            done
+
+            gh release create "$tag" "$out_dir"/* \
+              -R "${{ github.repository }}" \
+              --target main \
+              --title "$title" \
+              --notes-file "notes-${suite}.md"
+          }
+
+          publish_suite_release "wheezy" "Debian 7 Wheezy"
+          publish_suite_release "precise" "Ubuntu 12.04 Precise"

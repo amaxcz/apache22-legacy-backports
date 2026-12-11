@@ -1,0 +1,5 @@
+CVE-2026-32327.patch
+CVE-2026-34502.patch
+CVE-2022-25147.patch
+CVE-2025-49506.patch
+openssl-1.1.1-support.patch

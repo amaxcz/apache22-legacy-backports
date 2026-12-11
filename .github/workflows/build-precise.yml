@@ -1,0 +1,145 @@
+name: Build Precise Packages (debootstrap)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      clean_cache:
+        description: "Delete stage-1 cache and rebuild Precise chroot + static libs from scratch"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-precise:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          path: repo
+
+      - name: Checkout upstream-tarballs
+        id: tarballs
+        uses: actions/checkout@v7
+        with:
+          ref: upstream-tarballs
+          path: tarballs
+
+      - name: Compute stage-1 cache key
+        id: stage1-key
+        run: |
+          {
+            cat tarballs/SHA256SUMS
+            sha256sum repo/.github/workflows/build-precise.yml repo/patches/apr/* repo/patches/apr-util/* repo/patches/expat/* repo/patches/openssl/* repo/packaging/precise/apr-* repo/scripts/build_precise.sh
+          } | sha256sum | awk '{print "hash=" $1}' >> "$GITHUB_OUTPUT"
+
+      - name: Clear GitHub Actions cache on clean_cache dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.clean_cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete --all --succeed-on-no-caches -R "${{ github.repository }}"
+
+      - name: Restore Precise chroot + static libs + apr-util cache
+        id: cache-stage1
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            cache/precise-stage1.tar.gz
+            dist/apr
+            dist/apr-util
+          key: precise-stage1-${{ steps.stage1-key.outputs.hash }}
+
+      - name: Bootstrap Precise and build stage 1 (static libs + apr-util) on cache miss
+        if: steps.cache-stage1.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debootstrap ubuntu-keyring
+          sudo mkdir -p /srv/precise
+          sudo debootstrap --arch=amd64 --variant=buildd --no-check-gpg precise /srv/precise http://old-releases.ubuntu.com/ubuntu/
+          sudo tee /srv/precise/etc/apt/sources.list >/dev/null << 'EOF'
+          deb http://old-releases.ubuntu.com/ubuntu/ precise main universe
+          deb http://old-releases.ubuntu.com/ubuntu/ precise-updates main universe
+          deb http://old-releases.ubuntu.com/ubuntu/ precise-security main universe
+          EOF
+          sudo tee /srv/precise/etc/apt/apt.conf.d/99archive >/dev/null << 'EOF'
+          Acquire::Check-Valid-Until "false";
+          APT::Get::AllowUnauthenticated "true";
+          EOF
+          sudo tee /srv/precise/usr/sbin/policy-rc.d >/dev/null << 'EOF'
+          #!/bin/sh
+          exit 101
+          EOF
+          sudo chmod +x /srv/precise/usr/sbin/policy-rc.d
+          sudo mount --bind /proc /srv/precise/proc
+          sudo mount --bind /sys /srv/precise/sys
+          sudo mount --bind /dev /srv/precise/dev
+          sudo mount --bind /dev/pts /srv/precise/dev/pts
+          sudo chroot /srv/precise apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive chroot /srv/precise apt-get install -y --no-install-recommends \
+            autoconf autotools-dev binutils bzip2 debhelper devscripts doxygen dpatch dpkg-dev \
+            fakeroot freetds-dev hardening-wrapper libapr1-dev libcap-dev libdb-dev \
+            libexpat1-dev libldap2-dev libmysqlclient-dev libpcre3-dev libpq-dev \
+            libsqlite3-dev libssl-dev libtool lsb-base lsb-release mawk mime-support net-tools netbase openssl patch \
+            perl procps python quilt sharutils ssl-cert ufw unixodbc-dev xz-utils zlib1g-dev
+
+          sudo mkdir -p /srv/precise/build/repo /srv/precise/build/tarballs /srv/precise/build/dist
+          sudo mount --bind "${PWD}/repo" /srv/precise/build/repo
+          sudo mount --bind "${PWD}/tarballs" /srv/precise/build/tarballs
+          mkdir -p "${PWD}/dist"
+          sudo mount --bind "${PWD}/dist" /srv/precise/build/dist
+          chmod +x "${PWD}/repo/scripts/build_precise.sh"
+
+          sudo chroot /srv/precise /build/repo/scripts/build_precise.sh --stage static /build/repo /build/tarballs /build/dist
+          sudo chroot /srv/precise /build/repo/scripts/build_precise.sh --stage apr /build/repo /build/tarballs /build/dist
+          sudo chroot /srv/precise /build/repo/scripts/build_precise.sh --stage apr-util /build/repo /build/tarballs /build/dist
+
+          sudo umount /srv/precise/build/dist /srv/precise/build/tarballs /srv/precise/build/repo
+          sudo umount /srv/precise/dev/pts /srv/precise/dev /srv/precise/sys /srv/precise/proc
+          mkdir -p cache
+          sudo tar -czf cache/precise-stage1.tar.gz --exclude='./tmp/build' --exclude='./var/cache/apt/archives/*.deb' -C /srv/precise .
+          sudo chown "$(id -u):$(id -g)" cache/precise-stage1.tar.gz
+
+      - name: Save Precise stage-1 cache
+        if: steps.cache-stage1.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            cache/precise-stage1.tar.gz
+            dist/apr
+            dist/apr-util
+          key: precise-stage1-${{ steps.stage1-key.outputs.hash }}
+
+      - name: Restore Precise chroot from stage-1 cache
+        if: steps.cache-stage1.outputs.cache-hit == 'true'
+        run: |
+          sudo mkdir -p /srv/precise
+          sudo tar -xzf cache/precise-stage1.tar.gz -C /srv/precise
+
+      - name: Build and verify apache2 in Precise chroot
+        run: |
+          sudo mount --bind /proc /srv/precise/proc || true
+          sudo mount --bind /sys /srv/precise/sys || true
+          sudo mount --bind /dev /srv/precise/dev || true
+          sudo mount --bind /dev/pts /srv/precise/dev/pts || true
+          sudo mkdir -p /srv/precise/build/repo /srv/precise/build/tarballs /srv/precise/build/dist
+          sudo mount --bind "${PWD}/repo" /srv/precise/build/repo
+          sudo mount --bind "${PWD}/tarballs" /srv/precise/build/tarballs
+          mkdir -p "${PWD}/dist"
+          sudo mount --bind "${PWD}/dist" /srv/precise/build/dist
+          chmod +x "${PWD}/repo/scripts/build_precise.sh"
+          sudo chroot /srv/precise /build/repo/scripts/build_precise.sh --stage apache2 /build/repo /build/tarballs /build/dist
+          sudo chroot /srv/precise /build/repo/scripts/build_precise.sh --stage verify /build/repo /build/tarballs /build/dist
+
+      - name: Upload built .deb artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: precise-amd64-debs
+          path: dist/

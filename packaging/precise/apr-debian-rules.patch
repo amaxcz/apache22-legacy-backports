@@ -1,0 +1,31 @@
+--- a/debian/rules
++++ b/debian/rules
+@@ -15,8 +15,8 @@
+ CFLAGS := $(CFLAGS) -pipe -Wall -g
+ 
+ # hardening options
+-H_CFLAGS := -Wformat -Wformat-security -D_FORTIFY_SOURCE=2 -fstack-protector
+-H_LDFLAGS := -Wl,-z,relro
++H_CFLAGS := -Wformat -Wformat-security -D_FORTIFY_SOURCE=2 -fstack-protector --param=ssp-buffer-size=4
++H_LDFLAGS := -Wl,-z,relro -Wl,-z,now
+ 
+ CONFFLAGS += ac_cv_prog_AWK=mawk apr_cv_sctp=no
+ 
+@@ -100,7 +100,7 @@
+ build-stamp: $(BUILDDIR)/config.status
+ 	dh_testdir
+ 
+-	$(MAKE) -C $(BUILDDIR) CFLAGS="$(H_CFLAGS)" LDFLAGS="$(H_LDFLAGS)"
++	$(MAKE) -C $(BUILDDIR) CFLAGS="$(H_CFLAGS) $(CFLAGS)" LDFLAGS="$(H_LDFLAGS) $(LDFLAGS)"
+ 	$(MAKE) -C $(BUILDDIR) dox
+ 
+ 	touch $@
+@@ -125,7 +125,7 @@
+ 
+ test-stamp: build
+ 	dh_testdir
+-	$(MAKE) -C $(BUILDDIR)/test all CFLAGS="$(H_CFLAGS)" LDFLAGS="$(H_LDFLAGS)"
++	$(MAKE) -C $(BUILDDIR)/test all CFLAGS="$(H_CFLAGS) $(CFLAGS)" LDFLAGS="$(H_LDFLAGS) $(LDFLAGS)"
+ 	cd $(BUILDDIR)/test && ./testall -v testsockets testsock || $(IGNORE_TESTSOCK)
+ 	cd $(BUILDDIR)/test && ( ulimit -S -s 8192 ; ./testall -v testatomic)
+ 	cd $(BUILDDIR)/test && ./testall -v -x testsockets testsock testatomic

@@ -1,0 +1,19 @@
+Description: Avoid signed left-shift UB in mod_authz_host order() bitmask loop
+ Use unsigned 64-bit shift ((apr_uint64_t)1 << i) when iterating up to
+ METHODS (64) so shifting by 63 does not trigger signed shift UB.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-12
+
+--- a/modules/aaa/mod_authz_host.c
++++ b/modules/aaa/mod_authz_host.c
+@@ -101,7 +101,7 @@
+         return "unknown order";
+ 
+     for (i = 0; i < METHODS; ++i)
+-        if (cmd->limited & (AP_METHOD_BIT << i))
++        if ((apr_uint64_t)cmd->limited & ((apr_uint64_t)1 << i))
+             d->order[i] = o;
+ 
+     return NULL;

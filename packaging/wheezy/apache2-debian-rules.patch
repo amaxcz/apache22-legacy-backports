@@ -1,0 +1,31 @@
+Description: Debian 7 Wheezy apache2 packaging adjustments for static deps, Full RELRO, and custom versioning.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+--- a/debian/rules
++++ b/debian/rules
+@@ -52,8 +52,8 @@
+                       --enable-version=static \
+                       --with-apr=/usr/bin/apr-1-config \
+                       --with-apr-util=/usr/bin/apu-1-config \
+-                      --with-pcre=yes \
+-                      --enable-pie
++                      --with-pcre=/opt/pcre-static/bin/pcre-config \
++                      --enable-pie --with-z=/opt/zlib-static --with-ssl=/opt/openssl-static
+ 
+ AP2_worker_CONFARGS = --enable-authn-alias=shared --enable-authnz-ldap=shared  \
+                       --enable-disk-cache=shared --enable-cache=shared \
+@@ -93,8 +93,8 @@
+ AP2_event_CONFARGS=$(AP2_prefork_CONFARGS)
+ AP2_itk_CONFARGS=$(AP2_prefork_CONFARGS)
+ 
+-AP2_CFLAGS = -pipe -I/usr/include/xmltok -I/usr/include/openssl -Wall $(shell dpkg-buildflags --get CFLAGS)
+-AP2_LDFLAGS = -Wl,--as-needed $(shell dpkg-buildflags --get LDFLAGS)
++AP2_CFLAGS = -pipe -I/opt/openssl-static/include -Wall $(shell dpkg-buildflags --get CFLAGS)
++AP2_LDFLAGS = -Wl,--as-needed -Wl,--exclude-libs,libpcre.a -Wl,--exclude-libs,libz.a -Wl,--exclude-libs,libssl.a -Wl,--exclude-libs,libcrypto.a -Wl,-z,now $(shell dpkg-buildflags --get LDFLAGS)
+-AP2_CPPFLAGS = -DPLATFORM='\"$(LSB_RELEASE)\"'  $(shell dpkg-buildflags --get CPPFLAGS)
++AP2_CPPFLAGS = -DPLATFORM='\"$(LSB_RELEASE)\"' -DAP_PKG_BUILD_TAG='\"$(shell dpkg-parsechangelog | sed -n "s/^Version: .*\\(+amaxcz\\.[^ ]*\\).*/\\1/p")\"' $(shell dpkg-buildflags --get CPPFLAGS)
+ CONFFLAGS += ac_cv_prog_AWK=mawk ac_cv_prog_LYNX_PATH=www-browser
+ 

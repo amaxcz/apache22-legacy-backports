@@ -1,0 +1,610 @@
+diff --git a/modules/aaa/mod_authnz_ldap.c b/modules/aaa/mod_authnz_ldap.c
+index f5cf855..a3359e6 100644
+--- a/modules/aaa/mod_authnz_ldap.c
++++ b/modules/aaa/mod_authnz_ldap.c
+@@ -212,16 +212,13 @@ static void authn_ldap_build_filter(char *filtbuf,
+     char *outbuf;
+ 
+     if (sent_user != NULL) {
+-        if (sent_user == NULL) {
++        user = apr_pstrdup(r->pool, sent_user);
++    }
++    else {
+         filtbuf[0] = '\0';
+         return;
+     }
+ 
+-    user = apr_pstrdup (r->pool, sent_user);
+-    }
+-    else
+-        return;
+-
+     if (sent_filter != NULL) {
+         filter = apr_pstrdup (r->pool, sent_filter);
+     }
+diff --git a/modules/filters/mod_substitute.c b/modules/filters/mod_substitute.c
+index 1dd579d..ff8b3fc 100644
+--- a/modules/filters/mod_substitute.c
++++ b/modules/filters/mod_substitute.c
+@@ -82,10 +82,10 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
+ 
+ #define AP_MAX_BUCKETS 1000
+ 
+-#define SEDSCAT(s1, s2, pool, buff, blen, repl) do { \
+-    apr_size_t cur_len = s1 ? strlen(s1) : 0;         \
+-    apr_size_t add_len = (blen) + strlen(repl);      \
+-    if (cur_len + add_len > AP_SUBST_MAX_LINE_LEN) { \
++#define SEDSCAT(s1, s1_len, s2, pool, buff, blen, repl) do { \
++    apr_size_t repl_len = strlen(repl);              \
++    apr_size_t add_len = (blen) + repl_len;          \
++    if ((s1_len) + add_len > AP_SUBST_MAX_LINE_LEN) { \
+         apr_pool_destroy(tpool);                     \
+         return APR_ENOSPC;                           \
+     }                                                \
+@@ -97,6 +97,7 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
+         s1 = apr_pstrcat(pool, s1, s2, NULL);        \
+     }                                                \
+     s1 = apr_pstrcat(pool, s1, repl, NULL);          \
++    (s1_len) += add_len;                             \
+ } while (0)
+ 
+ #define SEDRMPATBCKT(b, offset, tmp_b, patlen) do {  \
+@@ -123,6 +124,8 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+     char *p;
+     char *s1;
+     char *s2;
++    apr_size_t s1_len;
++    apr_size_t out_len;
+     apr_bucket *b;
+     apr_bucket *tmp_b;
+     apr_pool_t *tpool;
+@@ -159,6 +162,8 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+             if (apr_bucket_read(b, &buff, &bytes, APR_BLOCK_READ)
+                     == APR_SUCCESS) {
+                 s1 = NULL;
++                s1_len = 0;
++                out_len = bytes;
+                 if (script->pattern) {
+                     while ((repl = apr_strmatch(script->pattern, buff, bytes)))
+                     {
+@@ -173,10 +178,15 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+                              * are constanting allocing space and copying
+                              * strings.
+                              */
+-                            SEDSCAT(s1, s2, tmp_pool, buff, len,
++                            SEDSCAT(s1, s1_len, s2, tmp_pool, buff, len,
+                                     script->replacement);
+                         }
+                         else {
++                            if (out_len - script->patlen + script->replen > AP_SUBST_MAX_LINE_LEN) {
++                                apr_pool_destroy(tpool);
++                                return APR_ENOSPC;
++                            }
++                            out_len = out_len - script->patlen + script->replen;
+                             /*
+                              * We now split off the stuff before the regex
+                              * as its own bucket, then isolate the pattern
+@@ -239,13 +249,19 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+                             break;
+                         }
+                         if (script->flatten && !force_quick) {
+-                            SEDSCAT(s1, s2, tmp_pool, p, regm[0].rm_so, repl);
++                            SEDSCAT(s1, s1_len, s2, tmp_pool, p, regm[0].rm_so, repl);
+                         }
+                         else {
++                            apr_size_t repl_len = strlen(repl);
+                             len = (apr_size_t) (regm[0].rm_eo - regm[0].rm_so);
++                            if (out_len - len + repl_len > AP_SUBST_MAX_LINE_LEN) {
++                                apr_pool_destroy(tpool);
++                                return APR_ENOSPC;
++                            }
++                            out_len = out_len - len + repl_len;
+                             SEDRMPATBCKT(b, regm[0].rm_so, tmp_b, len);
+                             tmp_b = apr_bucket_transient_create(repl,
+-                                                                strlen(repl),
++                                                                repl_len,
+                                              f->r->connection->bucket_alloc);
+                             APR_BUCKET_INSERT_BEFORE(b, tmp_b);
+                         }
+@@ -278,6 +294,15 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+     return APR_SUCCESS;
+ }
+ 
++static void subst_cleanup_on_err(substitute_module_ctx *ctx)
++{
++    apr_brigade_cleanup(ctx->linebb);
++    apr_brigade_cleanup(ctx->pattbb);
++    apr_brigade_cleanup(ctx->passbb);
++    ctx->line_len = 0;
++    apr_pool_clear(ctx->tpool);
++}
++
+ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+ {
+     apr_size_t bytes;
+@@ -361,14 +386,14 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                 rv = apr_brigade_pflatten(ctx->linebb, &bflat,
+                                           &fbytes, ctx->tpool);
+                 if (rv != APR_SUCCESS) {
+-                    apr_pool_clear(ctx->tpool);
++                    subst_cleanup_on_err(ctx);
+                     return rv;
+                 }
+                 tmp_b = apr_bucket_transient_create(bflat, fbytes,
+                                                 f->r->connection->bucket_alloc);
+                 rv = do_pattmatch(f, tmp_b, ctx->pattbb, ctx->tpool);
+                 if (rv != APR_SUCCESS) {
+-                    apr_pool_clear(ctx->tpool);
++                    subst_cleanup_on_err(ctx);
+                     return rv;
+                 }
+                 APR_BRIGADE_CONCAT(ctx->passbb, ctx->pattbb);
+@@ -394,7 +419,7 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+             rv = apr_bucket_read(b, &buff, &bytes, APR_BLOCK_READ);
+             if (rv != APR_SUCCESS) {
+                 apr_bucket_delete(b);
+-                apr_pool_clear(ctx->tpool);
++                subst_cleanup_on_err(ctx);
+                 return rv;
+             }
+             if (bytes == 0) {
+@@ -430,14 +455,14 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                          */
+                         if (!APR_BRIGADE_EMPTY(ctx->linebb)) {
+                             if (ctx->line_len + len > AP_SUBST_MAX_LINE_LEN) {
+-                                apr_pool_clear(ctx->tpool);
++                                subst_cleanup_on_err(ctx);
+                                 return APR_ENOSPC;
+                             }
+                             APR_BRIGADE_INSERT_TAIL(ctx->linebb, b);
+                             rv = apr_brigade_pflatten(ctx->linebb, &bflat,
+                                                       &fbytes, ctx->tpool);
+                             if (rv != APR_SUCCESS) {
+-                                apr_pool_clear(ctx->tpool);
++                                subst_cleanup_on_err(ctx);
+                                 return rv;
+                             }
+                             b = apr_bucket_transient_create(bflat, fbytes,
+@@ -445,9 +470,13 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                             apr_brigade_cleanup(ctx->linebb);
+                             ctx->line_len = 0;
+                         }
++                        else if (len > AP_SUBST_MAX_LINE_LEN) {
++                            subst_cleanup_on_err(ctx);
++                            return APR_ENOSPC;
++                        }
+                         rv = do_pattmatch(f, b, ctx->pattbb, ctx->tpool);
+                         if (rv != APR_SUCCESS) {
+-                            apr_pool_clear(ctx->tpool);
++                            subst_cleanup_on_err(ctx);
+                             return rv;
+                         }
+                         /*
+@@ -490,7 +519,7 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                          * tuck data away and get next bucket
+                          */
+                         if (ctx->line_len + bytes > AP_SUBST_MAX_LINE_LEN) {
+-                            apr_pool_clear(ctx->tpool);
++                            subst_cleanup_on_err(ctx);
+                             return APR_ENOSPC;
+                         }
+                         ctx->line_len += bytes;
+@@ -505,7 +534,7 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+             rv = ap_pass_brigade(f->next, ctx->passbb);
+             apr_brigade_cleanup(ctx->passbb);
+             if (rv != APR_SUCCESS) {
+-                apr_pool_clear(ctx->tpool);
++                subst_cleanup_on_err(ctx);
+                 return rv;
+             }
+         }
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index c4170a0..c7cf4d2 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -458,12 +458,14 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+                 d_cfg->name_adjust = K_ADJUST;
+             }
+             else {
+-                int width = atoi(&w[10]);
++                char *endp = NULL;
++                apr_int64_t width = apr_strtoi64(&w[10], &endp, 10);
+ 
+-                if (width < 5) {
++                if (errno != 0 || endp == &w[10] || *endp != '\0'
++                    || width < 5 || width > INT_MAX) {
+                     return "NameWidth value must be greater than 5";
+                 }
+-                d_cfg->name_width = width;
++                d_cfg->name_width = (int)width;
+                 d_cfg->name_adjust = K_NOADJUST;
+             }
+         }
+@@ -483,12 +485,14 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+                 d_cfg->desc_adjust = K_ADJUST;
+             }
+             else {
+-                int width = atoi(&w[17]);
++                char *endp = NULL;
++                apr_int64_t width = apr_strtoi64(&w[17], &endp, 10);
+ 
+-                if (width < 12) {
++                if (errno != 0 || endp == &w[17] || *endp != '\0'
++                    || width < 12 || width > INT_MAX) {
+                     return "DescriptionWidth value must be greater than 12";
+                 }
+-                d_cfg->desc_width = width;
++                d_cfg->desc_width = (int)width;
+                 d_cfg->desc_adjust = K_NOADJUST;
+             }
+         }
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index e5b6818..4a452d7 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -775,7 +775,10 @@ static int balancer_handler(request_rec *r)
+     if (wsel) {
+         const char *val;
+         int locked = 0;
+-        if (bsel && bsel->mutex && PROXY_THREAD_LOCK(bsel) == APR_SUCCESS) {
++        if (bsel && bsel->mutex) {
++            if (PROXY_THREAD_LOCK(bsel) != APR_SUCCESS) {
++                return HTTP_SERVICE_UNAVAILABLE;
++            }
+             locked = 1;
+         }
+         if ((val = apr_table_get(params, "lf"))) {
+diff --git a/modules/proxy/mod_proxy_connect.c b/modules/proxy/mod_proxy_connect.c
+index 366f40a..87ab3da 100644
+--- a/modules/proxy/mod_proxy_connect.c
++++ b/modules/proxy/mod_proxy_connect.c
+@@ -265,7 +265,9 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+         rv = apr_socket_send(client_socket, buffer, &nbytes);
+         if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
+             apr_socket_close(sock);
+-            return HTTP_INTERNAL_SERVER_ERROR;
++            r->connection->aborted = 1;
++            r->connection->keepalive = AP_CONN_CLOSE;
++            return OK;
+         }
+         len = apr_snprintf(buffer, sizeof(buffer),
+                            "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+@@ -278,7 +280,9 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+         rv = apr_socket_send(client_socket, buffer, &nbytes);
+         if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
+             apr_socket_close(sock);
+-            return HTTP_INTERNAL_SERVER_ERROR;
++            r->connection->aborted = 1;
++            r->connection->keepalive = AP_CONN_CLOSE;
++            return OK;
+         }
+ #if 0
+         /* This is safer code, but it doesn't work yet.  I'm leaving it
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 5bdb753..2af0b6b 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -583,7 +583,6 @@ static int ssl_hook_Access_inner(request_rec *r)
+          * an option to change the list for an existing session).
+          */
+         if ((r->server != handshakeserver)
+-            && (renegotiate || SSL_session_reused(ssl))
+             && ((verify & SSL_VERIFY_PEER) ||
+                 (verify & SSL_VERIFY_FAIL_IF_NO_PEER_CERT))) {
+             SSLSrvConfigRec *hssc = mySrvConfig(handshakeserver);
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index bda76c9..80bfc6d 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -151,10 +151,10 @@ static int first_server_limit = 0;
+ static int thread_limit = DEFAULT_THREAD_LIMIT;
+ static int first_thread_limit = 0;
+ static int changed_limit_at_restart;
+-static int dying = 0;
+-static int workers_may_exit = 0;
++static apr_uint32_t dying = 0;
++static apr_uint32_t workers_may_exit = 0;
+ static apr_uint32_t start_thread_may_exit = 0;
+-static int listener_may_exit = 0;
++static apr_uint32_t listener_may_exit = 0;
+ static int requests_this_child;
+ static int num_listensocks = 0;
+ static int resource_shortage = 0;
+@@ -270,7 +270,7 @@ static void close_worker_sockets(void)
+ 
+ static void wakeup_listener(void)
+ {
+-    listener_may_exit = 1;
++    apr_atomic_xchg32(&listener_may_exit, 1);
+     if (!listener_os_thread) {
+         /* XXX there is an obscure path that this doesn't handle perfectly:
+          *     right after listener thread is created but before
+@@ -315,7 +315,7 @@ static void signal_threads(int mode)
+      * workers to exit once it has stopped accepting new connections
+      */
+     if (mode == ST_UNGRACEFUL) {
+-        workers_may_exit = 1;
++        apr_atomic_xchg32(&workers_may_exit, 1);
+         ap_queue_interrupt_all(worker_queue);
+         ap_queue_info_term(worker_queue_info);
+         close_worker_sockets(); /* forcefully kill all current connections */
+@@ -550,7 +550,7 @@ int ap_graceful_stop_signalled(void)
+     /* note: for a graceful termination, listener_may_exit will be set before
+      *       workers_may_exit, so check listener_may_exit
+      */
+-    return listener_may_exit;
++    return (int)apr_atomic_cas32(&listener_may_exit, 0, 0);
+ }
+ 
+ /*****************************************************************
+@@ -894,7 +894,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+     unblock_signal(LISTENER_SIGNAL);
+     apr_signal(LISTENER_SIGNAL, dummy_signal_handler);
+ 
+-    while (!listener_may_exit) {
++    while (!apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+ 
+         if (requests_this_child <= 0) {
+             check_infinite_requests();
+@@ -915,7 +915,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+             }
+         }
+ 
+-        if (listener_may_exit)
++        if (apr_atomic_cas32(&listener_may_exit, 0, 0))
+             break;
+ 
+         while (num && get_worker(&have_idle_worker)) {
+@@ -1063,7 +1063,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+ 
+     ap_close_listeners();
+     ap_queue_term(worker_queue);
+-    dying = 1;
++    apr_atomic_xchg32(&dying, 1);
+     ap_scoreboard_image->parent[process_slot].quiescing = 1;
+ 
+     /* wake up the main thread */
+@@ -1098,7 +1098,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
+     ap_update_child_status_from_indexes(process_slot, thread_slot,
+                                         SERVER_STARTING, NULL);
+ 
+-    while (!workers_may_exit) {
++    while (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+         if (!is_idle) {
+             rv = ap_queue_info_set_idle(worker_queue_info, NULL);
+             if (rv != APR_SUCCESS) {
+@@ -1114,7 +1114,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
+         ap_update_child_status_from_indexes(process_slot, thread_slot,
+                                             SERVER_READY, NULL);
+       worker_pop:
+-        if (workers_may_exit) {
++        if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+             break;
+         }
+         rv = ap_queue_pop(worker_queue, &csd, &cs, &ptrans);
+@@ -1141,7 +1141,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
+                 goto worker_pop;
+             }
+             /* We got some other error. */
+-            else if (!workers_may_exit) {
++            else if (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                              "ap_queue_pop failed");
+             }
+@@ -1157,7 +1157,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
+     }
+ 
+     ap_update_child_status_from_indexes(process_slot, thread_slot,
+-                                        (dying) ? SERVER_DEAD :
++                                        (apr_atomic_cas32(&dying, 0, 0)) ? SERVER_DEAD :
+                                         SERVER_GRACEFUL,
+                                         (request_rec *) NULL);
+ 
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index bcc4a88..4e65c43 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -125,10 +125,10 @@ static int first_server_limit = 0;
+ static int thread_limit = DEFAULT_THREAD_LIMIT;
+ static int first_thread_limit = 0;
+ static int changed_limit_at_restart;
+-static int dying = 0;
+-static int workers_may_exit = 0;
++static apr_uint32_t dying = 0;
++static apr_uint32_t workers_may_exit = 0;
+ static apr_uint32_t start_thread_may_exit = 0;
+-static int listener_may_exit = 0;
++static apr_uint32_t listener_may_exit = 0;
+ static int requests_this_child;
+ static int num_listensocks = 0;
+ static int resource_shortage = 0;
+@@ -244,7 +244,7 @@ static void close_worker_sockets(void)
+ 
+ static void wakeup_listener(void)
+ {
+-    listener_may_exit = 1;
++    apr_atomic_xchg32(&listener_may_exit, 1);
+     if (!listener_os_thread) {
+         /* XXX there is an obscure path that this doesn't handle perfectly:
+          *     right after listener thread is created but before
+@@ -289,7 +289,7 @@ static void signal_threads(int mode)
+      * workers to exit once it has stopped accepting new connections
+      */
+     if (mode == ST_UNGRACEFUL) {
+-        workers_may_exit = 1;
++        apr_atomic_xchg32(&workers_may_exit, 1);
+         ap_queue_interrupt_all(worker_queue);
+         ap_queue_info_term(worker_queue_info);
+         close_worker_sockets(); /* forcefully kill all current connections */
+@@ -521,7 +521,7 @@ int ap_graceful_stop_signalled(void)
+     /* note: for a graceful termination, listener_may_exit will be set before
+      *       workers_may_exit, so check listener_may_exit
+      */
+-    return listener_may_exit;
++    return (int)apr_atomic_cas32(&listener_may_exit, 0, 0);
+ }
+ 
+ /*****************************************************************
+@@ -634,7 +634,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+         if (requests_this_child <= 0) {
+             check_infinite_requests();
+         }
+-        if (listener_may_exit) break;
++        if (apr_atomic_cas32(&listener_may_exit, 0, 0)) break;
+ 
+         if (!have_idle_worker) {
+             /* the following pops a recycled ptrans pool off a stack
+@@ -662,7 +662,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+             != APR_SUCCESS) {
+             int level = APLOG_EMERG;
+ 
+-            if (listener_may_exit) {
++            if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+                 break;
+             }
+             if (ap_scoreboard_image->parent[process_slot].generation !=
+@@ -681,7 +681,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+             lr = ap_listeners;
+         }
+         else {
+-            while (!listener_may_exit) {
++            while (!apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+                 apr_int32_t numdesc;
+                 const apr_pollfd_t *pdesc;
+ 
+@@ -699,7 +699,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+                     signal_threads(ST_GRACEFUL);
+                 }
+ 
+-                if (listener_may_exit) break;
++                if (apr_atomic_cas32(&listener_may_exit, 0, 0)) break;
+ 
+                 /* We can always use pdesc[0], but sockets at position N
+                  * could end up completely starved of attention in a very
+@@ -728,7 +728,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+ 
+         } /* if/else */
+ 
+-        if (!listener_may_exit) {
++        if (!apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+             if (ptrans == NULL) {
+                 /* we can't use a recycled transaction pool this time.
+                  * create a new transaction pool */
+@@ -753,7 +753,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+                 != APR_SUCCESS) {
+                 int level = APLOG_EMERG;
+ 
+-                if (listener_may_exit) {
++                if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+                     break;
+                 }
+                 if (ap_scoreboard_image->parent[process_slot].generation !=
+@@ -800,7 +800,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+ 
+     ap_close_listeners();
+     ap_queue_term(worker_queue);
+-    dying = 1;
++    apr_atomic_xchg32(&dying, 1);
+     ap_scoreboard_image->parent[process_slot].quiescing = 1;
+ 
+     /* wake up the main thread */
+@@ -840,7 +840,7 @@ static void * APR_THREAD_FUNC worker_thread(apr_thread_t *thd, void * dummy)
+     apr_signal(WORKER_SIGNAL, dummy_signal_handler);
+ #endif
+ 
+-    while (!workers_may_exit) {
++    while (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+         if (!is_idle) {
+             rv = ap_queue_info_set_idle(worker_queue_info, last_ptrans);
+             last_ptrans = NULL;
+@@ -856,7 +856,7 @@ static void * APR_THREAD_FUNC worker_thread(apr_thread_t *thd, void * dummy)
+ 
+         ap_update_child_status_from_indexes(process_slot, thread_slot, SERVER_READY, NULL);
+ worker_pop:
+-        if (workers_may_exit) {
++        if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+             break;
+         }
+         rv = ap_queue_pop(worker_queue, &csd, &ptrans);
+@@ -883,7 +883,7 @@ worker_pop:
+                 goto worker_pop;
+             }
+             /* We got some other error. */
+-            else if (!workers_may_exit) {
++            else if (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                              "ap_queue_pop failed");
+             }
+@@ -900,7 +900,7 @@ worker_pop:
+     }
+ 
+     ap_update_child_status_from_indexes(process_slot, thread_slot,
+-        (dying) ? SERVER_DEAD : SERVER_GRACEFUL, (request_rec *) NULL);
++        (apr_atomic_cas32(&dying, 0, 0)) ? SERVER_DEAD : SERVER_GRACEFUL, (request_rec *) NULL);
+ 
+     apr_thread_exit(thd, APR_SUCCESS);
+     return NULL;
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 8f3b46b..de22d0d 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -1014,7 +1014,10 @@ int main(int argc, const char * const argv[])
+ 
+                     rv = apr_strtoff(&max, arg, &end, 10);
+                     if (rv == APR_SUCCESS) {
+-                        if ((*end == 'K' || *end == 'k') && !end[1]) {
++                        if (max <= 0) {
++                            rv = APR_EGENERAL;
++                        }
++                        else if ((*end == 'K' || *end == 'k') && !end[1]) {
+                             if (max > (APR_INT64_C(0x7fffffffffffffff) / KBYTE)) {
+                                 usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
+                             }
+diff --git a/support/rotatelogs.c b/support/rotatelogs.c
+index c43dfe4..b24cc64 100644
+--- a/support/rotatelogs.c
++++ b/support/rotatelogs.c
+@@ -175,10 +175,15 @@ int main (int argc, const char * const argv[])
+         }
+     }
+     else { /* rotation based on elapsed time */
+-        tRotation = atoi(argv[opt->ind]);
+-        if (tRotation <= 0) {
++        char *endp = NULL;
++        apr_int64_t val;
++        errno = 0;
++        val = apr_strtoi64(argv[opt->ind], &endp, 10);
++        if (errno != 0 || endp == argv[opt->ind] || *endp != '\0'
++            || val <= 0 || val > APR_INT32_MAX) {
+             usage(argv[0], "Invalid rotation time parameter");
+         }
++        tRotation = (int)val;
+     }
+     opt->ind++;
+ 
+@@ -260,8 +265,8 @@ int main (int argc, const char * const argv[])
+                 apr_size_t rs = 0;
+ 
+                 buf2[0] = '\0';
+-                apr_time_exp_gmt(&e, tNow);
+-                if (apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e) != APR_SUCCESS ||
++                if (apr_time_exp_gmt(&e, tNow) != APR_SUCCESS ||
++                    apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e) != APR_SUCCESS ||
+                     rs == 0) {
+                     fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
+                             (int)sizeof(buf2));
+@@ -269,7 +274,13 @@ int main (int argc, const char * const argv[])
+                 }
+             }
+             else {
+-                apr_snprintf(buf2, sizeof(buf2), "%s.%010" APR_INT64_T_FMT, szLogRoot, tLogStart);
++                int n = apr_snprintf(buf2, sizeof(buf2), "%s.%010" APR_INT64_T_FMT,
++                                     szLogRoot, tLogStart);
++                if (n < 0 || (apr_size_t)n >= sizeof(buf2)) {
++                    fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
++                            (int)sizeof(buf2));
++                    exit(2);
++                }
+             }
+             tLogEnd = tLogStart + tRotation;
+             pfile_prev = pfile;

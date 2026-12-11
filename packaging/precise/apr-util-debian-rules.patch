@@ -1,0 +1,26 @@
+Description: Ubuntu 12.04 Precise apr-util packaging adjustments for static expat/openssl and custom versioning.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+--- a/debian/rules
++++ b/debian/rules
+@@ -21,7 +21,7 @@
+ 
+ # hardening options
+ H_CFLAGS := -Wformat -Wformat-security -D_FORTIFY_SOURCE=2 -fstack-protector
+-H_LDFLAGS := -Wl,-z,relro
++H_LDFLAGS := -Wl,-z,relro -Wl,-z,now -Wl,--exclude-libs,libexpat.a
+ 
+ # Enable debug builds
+ ifneq (,$(findstring debug,$(DEB_BUILD_OPTIONS)))
+@@ -66,7 +66,7 @@
+ config.status: configure.in patch-stamp
+ 	dh_testdir
+ 	./buildconf --with-apr=$(shell apr-1-config --srcdir)
+-	$(CONFFLAGS) ./configure --host=$(DEB_HOST_GNU_TYPE) --build=$(DEB_BUILD_GNU_TYPE) --enable-layout=Debian --with-apr=/usr/bin/apr-1-config --with-ldap=yes --with-dbm=db --with-sqlite3 --with-pgsql=/usr --without-gdbm --without-sqlite2 --with-berkeley-db --with-mysql=/usr --with-freetds=/usr --with-odbc=/usr
++	$(CONFFLAGS) ./configure --host=$(DEB_HOST_GNU_TYPE) --build=$(DEB_BUILD_GNU_TYPE) --enable-layout=Debian --with-apr=/usr/bin/apr-1-config --with-ldap=yes --with-dbm=db --with-sqlite3 --with-pgsql=/usr --without-gdbm --without-sqlite2 --with-berkeley-db --with-mysql=/usr --with-freetds=/usr --with-odbc=/usr --with-expat=/opt/expat-static
+ 
+ build: patch-stamp build-stamp
+ 

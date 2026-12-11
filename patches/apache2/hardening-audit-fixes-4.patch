@@ -1,0 +1,414 @@
+Description: Fourth-pass hardening and bounds fixes from adversarial source audit
+  - modules/proxy/ajp_header.c (ajp_parse_data): guard msg->len < 8 before
+    subtracting header/length overhead so unsigned 16-bit underflow cannot
+    bypass chunk length validation and leak up to 64 KiB of heap memory.
+  - modules/proxy/ajp_msg.c (ajp_msg_peek_uint16, ajp_msg_peek_uint8): fix
+    off-by-one bounds checks against msg->len.
+  - modules/generators/mod_autoindex.c: reject NameWidth < 5 and
+    DescriptionWidth < 12 (including 0 / non-numeric) so output_directories()
+    cannot pass negative lengths to memcpy().
+  - modules/generators/mod_cgid.c (cgid_server): abort if unixd_setup_child()
+    fails to drop root privileges.
+  - modules/proxy/mod_proxy_ftp.c: guard strcat(ctx->buffer, "\n") against
+    1-byte overflow past ctx->buffer when a long line lacks CR/LF.
+  - modules/filters/mod_deflate.c: check apr_bucket_read() return values in
+    deflate_out_filter, deflate_in_filter, and inflate_out_filter, and
+    register deflate_ctx_cleanup() for deflate_in_filter.
+  - modules/proxy/mod_proxy_http.c: check apr_bucket_read() return value when
+    spooling request bodies to temporary files.
+  - modules/ssl/ssl_engine_kernel.c (renegotiate_quick): free cert / owned
+    cert_stack on all return paths and check X509_STORE_CTX_new() for NULL.
+  - modules/ssl/ssl_engine_pphrase.c: replace memset() on passphrase buffers
+    before return with OPENSSL_cleanse().
+  - support/ab.c: replace unbounded strcpy(content_type/proxyhost, optarg)
+    with apr_cpystrn().
+  - modules/proxy/mod_proxy_balancer.c: compare balancer_nonce in constant time.
+  - server/core_filters.c: check apr_bucket_read() status before brigade write.
+  - modules/dav/fs/dbm.c (dav_build_key): widen nsbuf to 32 bytes and use
+    apr_snprintf() instead of sprintf().
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+---
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index 6b1725b..936bffd 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -308,7 +308,7 @@ struct dav_namespace_map {
+ */
+ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
+ {
+-    char nsbuf[20];
++    char nsbuf[32];
+     apr_size_t l_ns, l_name = strlen(name->name);
+     apr_datum_t key = { 0 };
+ 
+@@ -331,7 +331,7 @@ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
+             return key;         /* zeroed */
+         }
+ 
+-        l_ns = sprintf(nsbuf, "%ld", ns_id - 1);
++        l_ns = apr_snprintf(nsbuf, sizeof(nsbuf), "%ld", ns_id - 1);
+     }
+ 
+     /* assemble: #:name */
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 4a1111b..2edf81f 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -773,7 +773,12 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
+         }
+ 
+         /* read */
+-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++        {
++            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
++        }
+ 
+         /* This crc32 function is from zlib. */
+         ctx->crc = crc32(ctx->crc, (const Bytef *)data, len);
+@@ -917,6 +925,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         /* initialize deflate output buffer */
+         ctx->stream.next_out = ctx->buffer;
+         ctx->stream.avail_out = c->bufferSize;
++        ctx->libz_end_func = inflateEnd;
++        apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
++                                  apr_pool_cleanup_null);
+ 
+         apr_brigade_cleanup(ctx->bb);
+     }
+@@ -984,7 +995,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+             }
+ 
+             /* read */
+-            apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
++            rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
+ 
+             /* pass through zlib inflate. */
+             ctx->stream.next_in = (unsigned char *)data;
+@@ -1311,7 +1325,12 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+         }
+ 
+         /* read */
+-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++        {
++            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
++        }
+ 
+         /* first bucket contains zlib header */
+         if (!ctx->inflate_init++) {
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 8f2d5f1..c4170a0 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -460,7 +460,7 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+             else {
+                 int width = atoi(&w[10]);
+ 
+-                if (width && (width < 5)) {
++                if (width < 5) {
+                     return "NameWidth value must be greater than 5";
+                 }
+                 d_cfg->name_width = width;
+@@ -485,7 +485,7 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+             else {
+                 int width = atoi(&w[17]);
+ 
+-                if (width && (width < 12)) {
++                if (width < 12) {
+                     return "DescriptionWidth value must be greater than 12";
+                 }
+                 d_cfg->desc_width = width;
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 577f48b..c14ee23 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -663,7 +663,11 @@ static int cgid_server(void *data)
+         }
+     }
+ 
+-    unixd_setup_child(); /* if running as root, switch to configured user/group */
++    if (unixd_setup_child()) { /* if running as root, switch to configured user/group */
++        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, main_server,
++                     "cgid: couldn't drop privileges");
++        return errno ? errno : 1;
++    }
+ 
+     while (!daemon_should_exit) {
+         int errfileno = STDERR_FILENO;
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index c446fff..eace7a1 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -761,6 +761,12 @@ apr_status_t  ajp_parse_data(request_rec  *r, ajp_msg_t *msg,
+      * 1                 : The last byte of this message always seems to be
+      *                     0x00 and is not part of the chunk.
+      */
++    if (msg->len < (AJP_HEADER_LEN + AJP_HEADER_SZ_LEN + 1 + 1)) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++               "ajp_parse_data: message too short (%u bytes)",
++               (unsigned int)msg->len);
++        return AJP_EBAD_HEADER;
++    }
+     expected_len = msg->len - (AJP_HEADER_LEN + AJP_HEADER_SZ_LEN + 1 + 1);
+     if (*len != expected_len) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+diff --git a/modules/proxy/ajp_msg.c b/modules/proxy/ajp_msg.c
+index 7e5283d..6ee6dab 100644
+--- a/modules/proxy/ajp_msg.c
++++ b/modules/proxy/ajp_msg.c
+@@ -393,7 +393,7 @@ apr_status_t ajp_msg_peek_uint16(ajp_msg_t *msg, apr_uint16_t *rvalue)
+ {
+     apr_uint16_t value;
+ 
+-    if ((msg->pos + 1) > msg->len) {
++    if (msg->pos > msg->len || (msg->len - msg->pos) < 2) {
+         return ajp_log_overflow(msg, "ajp_msg_peek_uint16");
+     }
+ 
+@@ -414,7 +414,7 @@ apr_status_t ajp_msg_peek_uint16(ajp_msg_t *msg, apr_uint16_t *rvalue)
+  */
+ apr_status_t ajp_msg_peek_uint8(ajp_msg_t *msg, apr_byte_t *rvalue)
+ {
+-    if (msg->pos > msg->len) {
++    if (msg->pos >= msg->len) {
+         return ajp_log_overflow(msg, "ajp_msg_peek_uint8");
+     }
+ 
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index b6160df..cca8b8b 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -29,6 +29,20 @@ module AP_MODULE_DECLARE_DATA proxy_balancer_module;
+ 
+ static char balancer_nonce[APR_UUID_FORMATTED_LENGTH + 1];
+ 
++static int balancer_consttime_equals(const char *a, const char *b)
++{
++    apr_size_t alen = strlen(a);
++    apr_size_t blen = strlen(b);
++    volatile unsigned char diff = (alen != blen);
++    apr_size_t i;
++    apr_size_t len = (alen < blen) ? alen : blen;
++
++    for (i = 0; i < len; i++) {
++        diff |= (unsigned char)(a[i] ^ b[i]);
++    }
++    return diff == 0;
++}
++
+ static int proxy_balancer_canon(request_rec *r, char *url)
+ {
+     char *host, *path;
+@@ -731,7 +745,7 @@ static int balancer_handler(request_rec *r)
+     /* Check that the supplied nonce matches this server's nonce;
+      * otherwise ignore all parameters, to prevent a CSRF attack. */
+     if ((name = apr_table_get(params, "nonce")) == NULL 
+-        || strcmp(balancer_nonce, name) != 0) {
++        || !balancer_consttime_equals(balancer_nonce, name)) {
+         apr_table_clear(params);
+     }
+ 
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 15e192d..f72aeb3 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -585,7 +585,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+                               ap_escape_html(p, filename), "</a>\n", NULL);
+         }
+         else {
+-            strcat(ctx->buffer, "\n"); /* re-append the newline */
++            if (strlen(ctx->buffer) + 1 < sizeof(ctx->buffer)) {
++                strcat(ctx->buffer, "\n"); /* re-append the newline */
++            }
+             str = ap_escape_html(p, ctx->buffer);
+         }
+ 
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index a258459..02addf9 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -610,7 +610,12 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                 const char *data;
+                 apr_size_t bytes_read, bytes_written;
+ 
+-                apr_bucket_read(e, &data, &bytes_read, APR_BLOCK_READ);
++                status = apr_bucket_read(e, &data, &bytes_read, APR_BLOCK_READ);
++                if (status != APR_SUCCESS) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
++                                 "proxy: read of request body failed");
++                    return HTTP_INTERNAL_SERVER_ERROR;
++                }
+                 status = apr_file_write_full(tmpfile, data, bytes_read, &bytes_written);
+                 if (status != APR_SUCCESS) {
+                     const char *tmpfile_name;
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index fc51a88..a68bd69 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -680,6 +680,7 @@ int ssl_hook_Access(request_rec *r)
+ 
+         if (renegotiate_quick) {
+             STACK_OF(X509) *cert_stack;
++            BOOL own_cert_stack = FALSE;
+ 
+             /* perform just a manual re-verification of the peer */
+             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+@@ -697,13 +698,21 @@ int ssl_hook_Access(request_rec *r)
+                  * we put it back here for the purpose of quick_renegotiation.
+                  */
+                 cert_stack = sk_X509_new_null();
+-                sk_X509_push(cert_stack, MODSSL_PCHAR_CAST cert);
++                if (cert_stack) {
++                    sk_X509_push(cert_stack, MODSSL_PCHAR_CAST cert);
++                    own_cert_stack = TRUE;
++                }
+             }
+ 
+             if (!cert_stack || (sk_X509_num(cert_stack) == 0)) {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                               "Cannot find peer certificate chain");
+-
++                if (own_cert_stack) {
++                    sk_X509_pop_free(cert_stack, X509_free);
++                }
++                else if (cert) {
++                    X509_free(cert);
++                }
+                 return HTTP_FORBIDDEN;
+             }
+ 
+@@ -712,7 +721,12 @@ int ssl_hook_Access(request_rec *r)
+             {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                               "Cannot find certificate storage");
+-
++                if (own_cert_stack) {
++                    sk_X509_pop_free(cert_stack, X509_free);
++                }
++                else if (cert) {
++                    X509_free(cert);
++                }
+                 return HTTP_FORBIDDEN;
+             }
+ 
+@@ -722,6 +736,17 @@ int ssl_hook_Access(request_rec *r)
+ 
+ #if OPENSSL_VERSION_NUMBER >= 0x10100000L
+             cert_store_ctx_p = X509_STORE_CTX_new();
++            if (!cert_store_ctx_p) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "Cannot allocate X509_STORE_CTX");
++                if (own_cert_stack) {
++                    sk_X509_pop_free(cert_stack, X509_free);
++                }
++                else if (cert && cert != sk_X509_value(cert_stack, 0)) {
++                    X509_free(cert);
++                }
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
+ #endif
+             X509_STORE_CTX_init(cert_store_ctx_p, cert_store, cert, cert_stack);
+             depth = SSL_get_verify_depth(ssl);
+@@ -747,10 +772,13 @@ int ssl_hook_Access(request_rec *r)
+             X509_STORE_CTX_free(cert_store_ctx_p);
+ #endif
+ 
+-            if (cert_stack != SSL_get_peer_cert_chain(ssl)) {
+-                /* we created this ourselves, so free it */
++            if (own_cert_stack) {
++                /* we created this ourselves, so free it (also frees cert) */
+                 sk_X509_pop_free(cert_stack, X509_free);
+             }
++            else if (cert && cert != sk_X509_value(cert_stack, 0)) {
++                X509_free(cert);
++            }
+         }
+         else {
+             request_rec *id = r->main ? r->main : r;
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index c794f49..a79608c 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -604,7 +604,7 @@ static int pipe_get_passwd_cb(char *buf, int length, char *prompt, int verify)
+     apr_file_puts(APR_EOL_STR, writetty);
+ 
+     if (rc != APR_SUCCESS || apr_file_eof(readtty)) {
+-        memset(buf, 0, length);
++        OPENSSL_cleanse(buf, length);
+         return 1;  /* failure */
+     }
+     if ((p = strchr(buf, '\n')) != NULL) {
+@@ -690,7 +690,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+                                  "Init: Failed to create pass phrase pipe '%s'",
+                                  sc->server->pphrase_dialog_path);
+                     PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
+-                    memset(buf, 0, (unsigned int)bufsize);
++                    OPENSSL_cleanse(buf, (unsigned int)bufsize);
+                     return (-1);
+                 }
+             }
+@@ -700,7 +700,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+         else { /* sc->server->pphrase_dialog_type == SSL_PPTYPE_BUILTIN */
+ #ifdef WIN32
+             PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
+-            memset(buf, 0, (unsigned int)bufsize);
++            OPENSSL_cleanse(buf, (unsigned int)bufsize);
+             return (-1);
+ #else
+             /*
+@@ -751,7 +751,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+             }
+             if (i != 0) {
+                 PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
+-                memset(buf, 0, (unsigned int)bufsize);
++                OPENSSL_cleanse(buf, (unsigned int)bufsize);
+                 return (-1);
+             }
+             len = strlen(buf);
+diff --git a/server/core_filters.c b/server/core_filters.c
+index 7feb157..99d4706 100644
+--- a/server/core_filters.c
++++ b/server/core_filters.c
+@@ -677,6 +677,9 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
+                             while (temp != e) {
+                                 apr_bucket *d;
+                                 rv = apr_bucket_read(temp, &str, &n, APR_BLOCK_READ);
++                                if (rv != APR_SUCCESS) {
++                                    return rv;
++                                }
+                                 apr_brigade_write(temp_brig, NULL, NULL, str, n);
+                                 d = temp;
+                                 temp = APR_BUCKET_NEXT(temp);
+diff --git a/support/ab.c b/support/ab.c
+index 68b0c19..304b56c 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -2119,7 +2119,7 @@ int main(int argc, const char * const argv[])
+                                              * something */
+                 break;
+             case 'T':
+-                strcpy(content_type, optarg);
++                apr_cpystrn(content_type, optarg, sizeof(content_type));
+                 break;
+             case 'C':
+                 cookie = apr_pstrcat(cntxt, "Cookie: ", optarg, "\r\n", NULL);
+@@ -2190,7 +2190,7 @@ int main(int argc, const char * const argv[])
+                         p++;
+                         proxyport = atoi(p);
+                     }
+-                    strcpy(proxyhost, optarg);
++                    apr_cpystrn(proxyhost, optarg, sizeof(proxyhost));
+                     isproxy = 1;
+                 }
+                 break;

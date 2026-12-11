@@ -1,0 +1,44 @@
+Description: Define SYS_getrandom fallback for older glibc/kernel headers
+ On Debian 7 Wheezy (glibc 2.13, linux-libc-dev 3.2) and Ubuntu 12.04
+ Precise (glibc 2.15, linux-libc-dev 3.2), <sys/syscall.h> lacks
+ SYS_getrandom. Defining the Linux syscall number for x86_64 (318) and
+ i386 (355) when absent allows Expat built with -DHAVE_SYSCALL_GETRANDOM
+ -DXML_DEV_URANDOM to use getrandom(GRND_NONBLOCK) on newer backported
+ kernels (3.17+, 5.15, 6.8, 7.0) while gracefully falling back to
+ /dev/urandom on ENOSYS when running on a 3.2 kernel.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-12
+
+--- a/configure
++++ b/configure
+@@ -21919,6 +21919,13 @@
+        #include <stdlib.h>  /* for NULL */
+        #include <unistd.h>  /* for syscall */
+        #include <sys/syscall.h>  /* for SYS_getrandom */
++       #if ! defined(SYS_getrandom)
++       #  if defined(__x86_64__)
++       #    define SYS_getrandom 318
++       #  elif defined(__i386__)
++       #    define SYS_getrandom 355
++       #  endif
++       #endif
+        int main(void) {
+          syscall(SYS_getrandom, NULL, 0, 0);
+          return 0;
+--- a/lib/random_getrandom.c
++++ b/lib/random_getrandom.c
+@@ -46,6 +46,13 @@
+ #  include <unistd.h>      /* syscall */
+ #  include <sys/syscall.h> /* SYS_getrandom */
++#  if ! defined(SYS_getrandom)
++#    if defined(__x86_64__)
++#      define SYS_getrandom 318
++#    elif defined(__i386__)
++#      define SYS_getrandom 355
++#    endif
++#  endif
+ #endif                     // defined(HAVE_SYSCALL_GETRANDOM)
+ 
+ #if ! defined(GRND_NONBLOCK)
