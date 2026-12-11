@@ -756,6 +756,9 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
     ap_proxy_clear_connection(p, r->headers_in);
 
     if (conf->preserve_host == 0) {
+        if (!uri->hostname) {
+            return HTTP_BAD_REQUEST;
+        }
         if (ap_strchr_c(uri->hostname, ':')) { /* if literal IPv6 address */
             if (uri->port_str && uri->port != DEFAULT_HTTP_PORT) {
                 buf = apr_pstrcat(p, "Host: [", uri->hostname, "]:", 

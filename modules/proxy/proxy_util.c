@@ -2071,6 +2071,9 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
                       "URI cannot be parsed: %s", *url);
         return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI cannot be parsed");
     }
+    if (!uri->hostname) {
+        return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI has no hostname");
+    }
     if (!uri->port) {
         uri->port = apr_uri_port_of_scheme(uri->scheme);
     }
