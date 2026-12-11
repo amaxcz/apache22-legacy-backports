@@ -960,7 +960,8 @@ static void validate_status_line(request_rec *r)
         && (strlen(r->status_line) <= 4
             || apr_strtoi64(r->status_line, &end, 10) != r->status
             || *end != ' '
-            || (end - 3) != r->status_line)) {
+            || (end - 3) != r->status_line
+            || *ap_scan_http_field_content(r->status_line + 4))) {
         r->status_line = NULL;
     }
 }
