@@ -127,7 +127,14 @@ static char *pphrase_array_get(apr_array_header_t *arr, int idx)
 static void pphrase_array_clear(apr_array_header_t *arr)
 {
     if (arr->nelts > 0) {
-        memset(arr->elts, 0, arr->elt_size * arr->nelts);
+        char **elts = (char **)arr->elts;
+        int i;
+        for (i = 0; i < arr->nelts; i++) {
+            if (elts[i]) {
+                OPENSSL_cleanse(elts[i], strlen(elts[i]));
+            }
+        }
+        OPENSSL_cleanse(arr->elts, (size_t)arr->elt_size * (size_t)arr->nelts);
     }
     arr->nelts = 0;
 }

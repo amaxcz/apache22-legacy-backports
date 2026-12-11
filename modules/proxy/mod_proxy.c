@@ -828,7 +828,18 @@ static int proxy_handler(request_rec *r)
 
     /* handle max-forwards / OPTIONS / TRACE */
     if ((str = apr_table_get(r->headers_in, "Max-Forwards"))) {
-        maxfwd = strtol(str, NULL, 10);
+        char *end = NULL;
+        errno = 0;
+        maxfwd = strtol(str, &end, 10);
+        if (errno == ERANGE || end == str || maxfwd < 0) {
+            return HTTP_BAD_REQUEST;
+        }
+        while (apr_isspace(*end)) {
+            ++end;
+        }
+        if (*end != '\0') {
+            return HTTP_BAD_REQUEST;
+        }
         if (maxfwd < 1) {
             switch (r->method_number) {
             case M_TRACE: {

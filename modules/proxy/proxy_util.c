@@ -1229,6 +1229,10 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
         ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
         l1 = strlen(newpath);
         if (newdomain) {
+            if ((doffs > poffs && domainp < pathe) ||
+                (poffs > doffs && pathp < domaine)) {
+                return str;
+            }
             l2 = strlen(newdomain);
             if (doffs > poffs) {
                 memcpy(ret, str, poffs);

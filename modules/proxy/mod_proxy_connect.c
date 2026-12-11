@@ -117,6 +117,9 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
                              apr_pstrcat(p, "URI cannot be parsed: ", url,
                                          NULL));
     }
+    if (!uri.hostname) {
+        return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI has no hostname");
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
          "proxy: CONNECT: connecting %s to %s:%d", url, uri.hostname, uri.port);

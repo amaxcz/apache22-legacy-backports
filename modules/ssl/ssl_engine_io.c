@@ -1780,7 +1780,6 @@ static void ssl_io_input_add_filter(ssl_filter_ctx_t *filter_ctx, conn_rec *c,
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     filter_ctx->pbioRead = BIO_new(&bio_filter_in_method);
 #else
-    init_bio_methods();
     filter_ctx->pbioRead = BIO_new(bio_filter_in_method);
 #endif
     BIO_set_data(filter_ctx->pbioRead, (void *)inctx);
@@ -1812,7 +1811,6 @@ void ssl_io_filter_init(conn_rec *c, SSL *ssl)
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     filter_ctx->pbioWrite       = BIO_new(&bio_filter_out_method);
 #else
-    init_bio_methods();
     filter_ctx->pbioWrite       = BIO_new(bio_filter_out_method);
 #endif
     BIO_set_data(filter_ctx->pbioWrite, (void *)bio_filter_out_ctx_new(filter_ctx, c));
@@ -1838,6 +1836,9 @@ void ssl_io_filter_init(conn_rec *c, SSL *ssl)
 
 void ssl_io_filter_register(apr_pool_t *p)
 {
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    init_bio_methods();
+#endif
     /* This filter MUST be after the HTTP_HEADER filter, but it also must be
      * a resource-level filter so it has the request_rec.
      */

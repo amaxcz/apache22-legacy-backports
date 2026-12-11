@@ -1340,8 +1340,12 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                 len -= 10 ;
            }
            if (zlib_flags & EXTRA_FIELD) {
-               unsigned int bytes = (unsigned int)(data[0]);
-               bytes += ((unsigned int)(data[1])) << 8;
+               unsigned int bytes;
+               if (len < 2) {
+                   return APR_EGENERAL;
+               }
+               bytes = (unsigned int)(unsigned char)data[0];
+               bytes += ((unsigned int)(unsigned char)data[1]) << 8;
                bytes += 2;
                if (len < bytes) {
                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -1353,14 +1357,33 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                len -= bytes;
            }
            if (zlib_flags & ORIG_NAME) {
-               while (len-- && *data++);
+               while (len > 0 && *data) {
+                   len--;
+                   data++;
+               }
+               if (len == 0) {
+                   return APR_EGENERAL;
+               }
+               len--;
+               data++;
            }
            if (zlib_flags & COMMENT) {
-               while (len-- && *data++);
+               while (len > 0 && *data) {
+                   len--;
+                   data++;
+               }
+               if (len == 0) {
+                   return APR_EGENERAL;
+               }
+               len--;
+               data++;
            }
            if (zlib_flags & HEAD_CRC) {
-                len -= 2;
-                data += 2;
+               if (len < 2) {
+                   return APR_EGENERAL;
+               }
+               len -= 2;
+               data += 2;
            }
         }
 

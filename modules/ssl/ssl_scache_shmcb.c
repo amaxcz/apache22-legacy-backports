@@ -266,7 +266,7 @@ void ssl_scache_shmcb_init(server_rec *s, apr_pool_t *p)
      * least twice the number of subcaches. */
     num_idx = (shm_segsize) / 120;
     num_subcache = 256;
-    while ((num_idx / num_subcache) < (2 * num_subcache))
+    while (num_subcache > 1 && (num_idx / num_subcache) < (2 * num_subcache))
         num_subcache /= 2;
     num_idx /= num_subcache;
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,

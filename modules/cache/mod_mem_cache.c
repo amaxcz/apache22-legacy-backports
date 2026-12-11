@@ -914,6 +914,9 @@ static const char
     if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
         return "MCacheSize argument must be an integer representing the max cache size in KBytes.";
     }
+    if (val > APR_SIZE_MAX / 1024) {
+        return "MCacheSize value is too large.";
+    }
     sconf->max_cache_size = val*1024;
     return NULL;
 }
@@ -949,6 +952,9 @@ static const char
 
     if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
         return "MCacheMaxObjectCount value must be an integer";
+    }
+    if (val == 0 || val > INT_MAX) {
+        return "MCacheMaxObjectCount value is out of range";
     }
     sconf->max_object_cnt = val;
     return NULL;

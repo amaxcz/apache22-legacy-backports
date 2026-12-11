@@ -51,16 +51,25 @@ char * ajp_msg_dump(apr_pool_t *pool, ajp_msg_t *msg, char *err)
         current = line;
 
         for (j = 0; j < 16; j++) {
-             x = msg->buf[i + j];
-
-            *current++ = hex_table[x >> 4];
-            *current++ = hex_table[x & 0x0f];
+            if (i + j < len) {
+                x = msg->buf[i + j];
+                *current++ = hex_table[x >> 4];
+                *current++ = hex_table[x & 0x0f];
+            }
+            else {
+                *current++ = ' ';
+                *current++ = ' ';
+            }
             *current++ = ' ';
         }
         *current++ = ' ';
         *current++ = '-';
         *current++ = ' ';
         for (j = 0; j < 16; j++) {
+            if (i + j >= len) {
+                *current++ = ' ';
+                continue;
+            }
             x = msg->buf[i + j];
 
             if (x > 0x20 && x < 0x7F) {
@@ -448,7 +457,8 @@ apr_status_t ajp_msg_get_string(ajp_msg_t *msg, const char **rvalue)
     status = ajp_msg_get_uint16(msg, &size);
     start = msg->pos;
 
-    if ((status != APR_SUCCESS) || (size + start > msg->max_size)) {
+    if ((status != APR_SUCCESS) || (start >= msg->max_size) ||
+        ((apr_size_t)size + 1 > msg->max_size - start)) {
         return ajp_log_overflow(msg, "ajp_msg_get_string");
     }
 

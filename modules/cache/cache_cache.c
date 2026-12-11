@@ -57,6 +57,9 @@ cache_cache_t* cache_init(int max_entries,
 {
     cache_cache_t *tmp;
     tmp = malloc(sizeof(cache_cache_t));
+    if (!tmp) {
+        return NULL;
+    }
     tmp->max_entries = max_entries;
     tmp->max_size = max_size;
     tmp->current_size = 0;
@@ -70,7 +73,16 @@ cache_cache_t* cache_init(int max_entries,
     tmp->free_entry = free_entry;
 
     tmp->ht = cache_hash_make(max_entries);
+    if (!tmp->ht) {
+        free(tmp);
+        return NULL;
+    }
     tmp->pq = cache_pq_init(max_entries, get_pri, get_pos, set_pos);
+    if (!tmp->pq) {
+        cache_hash_free(tmp->ht);
+        free(tmp);
+        return NULL;
+    }
 
     return tmp;
 }

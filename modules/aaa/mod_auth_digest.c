@@ -1412,12 +1412,16 @@ static int check_and_record_nonce(request_rec *r, digest_header_rec *resp,
     }
 
     if (snc != NULL) {
-        nc = strtol(snc, &endptr, 16);
-        if (!*snc || (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
+        long nc_val;
+        errno = 0;
+        nc_val = strtol(snc, &endptr, 16);
+        if (!apr_isxdigit(*snc) || errno == ERANGE || nc_val < 0 ||
+            (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "Digest: invalid nc %s received - not a number", snc);
             return note_digest_auth_failure(r, conf, resp, 0);
         }
+        nc = (unsigned long)nc_val;
     }
     else if (conf->check_nc) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -1467,8 +1471,8 @@ static int check_nonce(request_rec *r, digest_header_rec *resp,
 
     if (!digest_consttime_equals(hash, resp->nonce+NONCE_TIME_LEN, NONCE_HASH_LEN)) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "Digest: invalid nonce %s received - hash is not %s",
-                      resp->nonce, hash);
+                      "Digest: invalid nonce %s received - hash mismatch",
+                      resp->nonce);
         return note_digest_auth_failure(r, conf, resp, 1);
     }
 

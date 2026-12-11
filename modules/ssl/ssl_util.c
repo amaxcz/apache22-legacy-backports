@@ -209,14 +209,24 @@ unsigned char *ssl_asn1_table_set(apr_hash_t *table,
      * reuse as much of the already malloc-ed data
      * as possible.
      */
+    if (length <= 0) {
+        return NULL;
+    }
+
     if (asn1) {
         if (asn1->nData != length) {
-            free(asn1->cpData); /* XXX: realloc? */
-            asn1->cpData = NULL;
+            if (asn1->cpData) {
+                OPENSSL_cleanse(asn1->cpData, asn1->nData);
+                free(asn1->cpData); /* XXX: realloc? */
+                asn1->cpData = NULL;
+            }
         }
     }
     else {
         asn1 = malloc(sizeof(*asn1));
+        if (!asn1) {
+            return NULL;
+        }
         asn1->source_mtime = 0; /* used as a note for encrypted private keys */
         asn1->cpData = NULL;
     }
@@ -224,6 +234,12 @@ unsigned char *ssl_asn1_table_set(apr_hash_t *table,
     asn1->nData = length;
     if (!asn1->cpData) {
         asn1->cpData = malloc(length);
+        if (!asn1->cpData) {
+            if (!apr_hash_get(table, key, klen)) {
+                free(asn1);
+            }
+            return NULL;
+        }
     }
 
     apr_hash_set(table, key, klen, asn1);
@@ -248,6 +264,7 @@ void ssl_asn1_table_unset(apr_hash_t *table,
     }
 
     if (asn1->cpData) {
+        OPENSSL_cleanse(asn1->cpData, asn1->nData);
         free(asn1->cpData);
     }
     free(asn1);

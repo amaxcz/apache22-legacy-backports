@@ -275,7 +275,7 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
     const char *p;
 
     ndots = 0;
-    dots[ndots++] = name-1; /* slightly naughty */
+    dots[ndots++] = NULL;
     for (p = name; *p; ++p){
         if (*p == '.' && ndots < MAXDOTS) {
             dots[ndots++] = p;
@@ -337,7 +337,7 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
             }
         }
         /* note that N and M are one-based indices, not zero-based */
-        start = dots[0]+1; /* ptr to the first character */
+        start = name; /* ptr to the first character */
         end = dots[ndots]; /* ptr to the character after the last one */
         if (N != 0) {
             if (N > ndots) {
@@ -345,14 +345,14 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
                 end = start+1;
             }
             else if (!Nd) {
-                start = dots[N-1]+1;
+                start = dots[N-1] ? dots[N-1]+1 : name;
                 if (!Np) {
                     end = dots[N];
                 }
             }
             else {
                 if (!Np) {
-                    start = dots[ndots-N]+1;
+                    start = dots[ndots-N] ? dots[ndots-N]+1 : name;
                 }
                 end = dots[ndots-N+1];
             }

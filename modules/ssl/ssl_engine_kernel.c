@@ -1403,7 +1403,7 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
     X509_OBJECT obj;
     X509_OBJECT *obj_p = &obj;
 #else
-    X509_OBJECT *obj_p = X509_OBJECT_new();
+    X509_OBJECT *obj_p = NULL;
 #endif
     X509_NAME *subject, *issuer;
     X509 *cert;
@@ -1418,6 +1418,12 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
     if (!mctx->crl) {
         return ok;
     }
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    obj_p = X509_OBJECT_new();
+    if (!obj_p) {
+        return FALSE;
+    }
+#endif
 
     /*
      * Determine certificate ingredients in advance
@@ -1480,7 +1486,7 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
         if (s->loglevel >= APLOG_DEBUG) {
             char buff[512]; /* should be plenty */
             BIO *bio = BIO_new(BIO_s_mem());
-
+            if (bio) {
             BIO_printf(bio, "CA CRL: Issuer: ");
             X509_NAME_print(bio, issuer, 0);
 
@@ -1491,11 +1497,12 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
             ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
 
             n = BIO_read(bio, buff, sizeof(buff) - 1);
-            buff[n] = '\0';
+            buff[n > 0 ? n : 0] = '\0';
 
             BIO_free(bio);
 
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s, "%s", buff);
+            }
         }
 
         /*
@@ -1556,10 +1563,11 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
             return FALSE;
         }
 
-        #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            X509_OBJECT_free_contents(obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+        X509_OBJECT_free_contents(obj_p);
 #else
-            X509_OBJECT_free(obj_p);
+        X509_OBJECT_free(obj_p);
+        obj_p = NULL;
 #endif
     }
 
@@ -1570,8 +1578,14 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     memset((char *)obj_p, 0, sizeof(*obj_p));
 #else
-    if (obj_p) X509_OBJECT_free(obj_p);
+    if (obj_p) {
+        X509_OBJECT_free(obj_p);
+        obj_p = NULL;
+    }
     obj_p = X509_OBJECT_new();
+    if (!obj_p) {
+        return FALSE;
+    }
 #endif
     rc = SSL_X509_STORE_lookup(mctx->crl,
                                X509_LU_CRL, issuer, obj_p);
@@ -1615,12 +1629,18 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
             }
         }
 
-        #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            X509_OBJECT_free_contents(obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+        X509_OBJECT_free_contents(obj_p);
 #else
-            X509_OBJECT_free(obj_p);
+        X509_OBJECT_free(obj_p);
+        obj_p = NULL;
 #endif
     }
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (obj_p) {
+        X509_OBJECT_free(obj_p);
+    }
+#endif
 
     return ok;
 }
