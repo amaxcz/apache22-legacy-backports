@@ -239,6 +239,12 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, NULL,
                  "proxy: <FTP: %s", response);
 */
+    if (strlen(response) < 4) {
+        ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL, "Malformed FTP response '%s'", response);
+        *mb = '\0';
+        return -1;
+    }
+
     if (!apr_isdigit(response[0]) || !apr_isdigit(response[1]) ||
     !apr_isdigit(response[2]) || (response[3] != ' ' && response[3] != '-'))
         status = 0;
@@ -252,6 +258,11 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
         buff[3] = ' ';
         do {
             if (APR_SUCCESS != (rv = ap_proxy_string_read(ftp_ctrl, bb, response, sizeof(response), &eos))) {
+                return -1;
+            }
+            if (strlen(response) < (' ' == response[0] ? 1 : 4)) {
+                ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL, "Malformed FTP response '%s'", response);
+                *mb = '\0';
                 return -1;
             }
             mb = apr_cpystrn(mb, response + (' ' == response[0] ? 1 : 4), me - mb);
