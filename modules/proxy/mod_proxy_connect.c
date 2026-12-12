@@ -265,7 +265,9 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
         rv = apr_socket_send(client_socket, buffer, &nbytes);
         if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
             apr_socket_close(sock);
-            return HTTP_INTERNAL_SERVER_ERROR;
+            r->connection->aborted = 1;
+            r->connection->keepalive = AP_CONN_CLOSE;
+            return OK;
         }
         len = apr_snprintf(buffer, sizeof(buffer),
                            "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
@@ -278,7 +280,9 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
         rv = apr_socket_send(client_socket, buffer, &nbytes);
         if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
             apr_socket_close(sock);
-            return HTTP_INTERNAL_SERVER_ERROR;
+            r->connection->aborted = 1;
+            r->connection->keepalive = AP_CONN_CLOSE;
+            return OK;
         }
 #if 0
         /* This is safer code, but it doesn't work yet.  I'm leaving it

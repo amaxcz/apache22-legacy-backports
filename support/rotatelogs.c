@@ -175,10 +175,15 @@ int main (int argc, const char * const argv[])
         }
     }
     else { /* rotation based on elapsed time */
-        tRotation = atoi(argv[opt->ind]);
-        if (tRotation <= 0) {
+        char *endp = NULL;
+        apr_int64_t val;
+        errno = 0;
+        val = apr_strtoi64(argv[opt->ind], &endp, 10);
+        if (errno != 0 || endp == argv[opt->ind] || *endp != '\0'
+            || val <= 0 || val > APR_INT32_MAX) {
             usage(argv[0], "Invalid rotation time parameter");
         }
+        tRotation = (int)val;
     }
     opt->ind++;
 
@@ -260,8 +265,8 @@ int main (int argc, const char * const argv[])
                 apr_size_t rs = 0;
 
                 buf2[0] = '\0';
-                apr_time_exp_gmt(&e, tNow);
-                if (apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e) != APR_SUCCESS ||
+                if (apr_time_exp_gmt(&e, tNow) != APR_SUCCESS ||
+                    apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e) != APR_SUCCESS ||
                     rs == 0) {
                     fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
                             (int)sizeof(buf2));
@@ -269,7 +274,13 @@ int main (int argc, const char * const argv[])
                 }
             }
             else {
-                apr_snprintf(buf2, sizeof(buf2), "%s.%010" APR_INT64_T_FMT, szLogRoot, tLogStart);
+                int n = apr_snprintf(buf2, sizeof(buf2), "%s.%010" APR_INT64_T_FMT,
+                                     szLogRoot, tLogStart);
+                if (n < 0 || (apr_size_t)n >= sizeof(buf2)) {
+                    fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
+                            (int)sizeof(buf2));
+                    exit(2);
+                }
             }
             tLogEnd = tLogStart + tRotation;
             pfile_prev = pfile;

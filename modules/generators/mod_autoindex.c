@@ -458,12 +458,14 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
                 d_cfg->name_adjust = K_ADJUST;
             }
             else {
-                int width = atoi(&w[10]);
+                char *endp = NULL;
+                apr_int64_t width = apr_strtoi64(&w[10], &endp, 10);
 
-                if (width < 5) {
+                if (errno != 0 || endp == &w[10] || *endp != '\0'
+                    || width < 5 || width > INT_MAX) {
                     return "NameWidth value must be greater than 5";
                 }
-                d_cfg->name_width = width;
+                d_cfg->name_width = (int)width;
                 d_cfg->name_adjust = K_NOADJUST;
             }
         }
@@ -483,12 +485,14 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
                 d_cfg->desc_adjust = K_ADJUST;
             }
             else {
-                int width = atoi(&w[17]);
+                char *endp = NULL;
+                apr_int64_t width = apr_strtoi64(&w[17], &endp, 10);
 
-                if (width < 12) {
+                if (errno != 0 || endp == &w[17] || *endp != '\0'
+                    || width < 12 || width > INT_MAX) {
                     return "DescriptionWidth value must be greater than 12";
                 }
-                d_cfg->desc_width = width;
+                d_cfg->desc_width = (int)width;
                 d_cfg->desc_adjust = K_NOADJUST;
             }
         }

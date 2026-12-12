@@ -82,10 +82,10 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
 
 #define AP_MAX_BUCKETS 1000
 
-#define SEDSCAT(s1, s2, pool, buff, blen, repl) do { \
-    apr_size_t cur_len = s1 ? strlen(s1) : 0;         \
-    apr_size_t add_len = (blen) + strlen(repl);      \
-    if (cur_len + add_len > AP_SUBST_MAX_LINE_LEN) { \
+#define SEDSCAT(s1, s1_len, s2, pool, buff, blen, repl) do { \
+    apr_size_t repl_len = strlen(repl);              \
+    apr_size_t add_len = (blen) + repl_len;          \
+    if ((s1_len) + add_len > AP_SUBST_MAX_LINE_LEN) { \
         apr_pool_destroy(tpool);                     \
         return APR_ENOSPC;                           \
     }                                                \
@@ -97,6 +97,7 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
         s1 = apr_pstrcat(pool, s1, s2, NULL);        \
     }                                                \
     s1 = apr_pstrcat(pool, s1, repl, NULL);          \
+    (s1_len) += add_len;                             \
 } while (0)
 
 #define SEDRMPATBCKT(b, offset, tmp_b, patlen) do {  \
@@ -123,6 +124,8 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
     char *p;
     char *s1;
     char *s2;
+    apr_size_t s1_len;
+    apr_size_t out_len;
     apr_bucket *b;
     apr_bucket *tmp_b;
     apr_pool_t *tpool;
@@ -159,6 +162,8 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
             if (apr_bucket_read(b, &buff, &bytes, APR_BLOCK_READ)
                     == APR_SUCCESS) {
                 s1 = NULL;
+                s1_len = 0;
+                out_len = bytes;
                 if (script->pattern) {
                     while ((repl = apr_strmatch(script->pattern, buff, bytes)))
                     {
@@ -173,10 +178,15 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
                              * are constanting allocing space and copying
                              * strings.
                              */
-                            SEDSCAT(s1, s2, tmp_pool, buff, len,
+                            SEDSCAT(s1, s1_len, s2, tmp_pool, buff, len,
                                     script->replacement);
                         }
                         else {
+                            if (out_len - script->patlen + script->replen > AP_SUBST_MAX_LINE_LEN) {
+                                apr_pool_destroy(tpool);
+                                return APR_ENOSPC;
+                            }
+                            out_len = out_len - script->patlen + script->replen;
                             /*
                              * We now split off the stuff before the regex
                              * as its own bucket, then isolate the pattern
@@ -239,13 +249,19 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
                             break;
                         }
                         if (script->flatten && !force_quick) {
-                            SEDSCAT(s1, s2, tmp_pool, p, regm[0].rm_so, repl);
+                            SEDSCAT(s1, s1_len, s2, tmp_pool, p, regm[0].rm_so, repl);
                         }
                         else {
+                            apr_size_t repl_len = strlen(repl);
                             len = (apr_size_t) (regm[0].rm_eo - regm[0].rm_so);
+                            if (out_len - len + repl_len > AP_SUBST_MAX_LINE_LEN) {
+                                apr_pool_destroy(tpool);
+                                return APR_ENOSPC;
+                            }
+                            out_len = out_len - len + repl_len;
                             SEDRMPATBCKT(b, regm[0].rm_so, tmp_b, len);
                             tmp_b = apr_bucket_transient_create(repl,
-                                                                strlen(repl),
+                                                                repl_len,
                                              f->r->connection->bucket_alloc);
                             APR_BUCKET_INSERT_BEFORE(b, tmp_b);
                         }
@@ -276,6 +292,15 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
     apr_pool_destroy(tpool);
 
     return APR_SUCCESS;
+}
+
+static void subst_cleanup_on_err(substitute_module_ctx *ctx)
+{
+    apr_brigade_cleanup(ctx->linebb);
+    apr_brigade_cleanup(ctx->pattbb);
+    apr_brigade_cleanup(ctx->passbb);
+    ctx->line_len = 0;
+    apr_pool_clear(ctx->tpool);
 }
 
 static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
@@ -361,14 +386,14 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                 rv = apr_brigade_pflatten(ctx->linebb, &bflat,
                                           &fbytes, ctx->tpool);
                 if (rv != APR_SUCCESS) {
-                    apr_pool_clear(ctx->tpool);
+                    subst_cleanup_on_err(ctx);
                     return rv;
                 }
                 tmp_b = apr_bucket_transient_create(bflat, fbytes,
                                                 f->r->connection->bucket_alloc);
                 rv = do_pattmatch(f, tmp_b, ctx->pattbb, ctx->tpool);
                 if (rv != APR_SUCCESS) {
-                    apr_pool_clear(ctx->tpool);
+                    subst_cleanup_on_err(ctx);
                     return rv;
                 }
                 APR_BRIGADE_CONCAT(ctx->passbb, ctx->pattbb);
@@ -394,7 +419,7 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             rv = apr_bucket_read(b, &buff, &bytes, APR_BLOCK_READ);
             if (rv != APR_SUCCESS) {
                 apr_bucket_delete(b);
-                apr_pool_clear(ctx->tpool);
+                subst_cleanup_on_err(ctx);
                 return rv;
             }
             if (bytes == 0) {
@@ -430,14 +455,14 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                          */
                         if (!APR_BRIGADE_EMPTY(ctx->linebb)) {
                             if (ctx->line_len + len > AP_SUBST_MAX_LINE_LEN) {
-                                apr_pool_clear(ctx->tpool);
+                                subst_cleanup_on_err(ctx);
                                 return APR_ENOSPC;
                             }
                             APR_BRIGADE_INSERT_TAIL(ctx->linebb, b);
                             rv = apr_brigade_pflatten(ctx->linebb, &bflat,
                                                       &fbytes, ctx->tpool);
                             if (rv != APR_SUCCESS) {
-                                apr_pool_clear(ctx->tpool);
+                                subst_cleanup_on_err(ctx);
                                 return rv;
                             }
                             b = apr_bucket_transient_create(bflat, fbytes,
@@ -445,9 +470,13 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                             apr_brigade_cleanup(ctx->linebb);
                             ctx->line_len = 0;
                         }
+                        else if (len > AP_SUBST_MAX_LINE_LEN) {
+                            subst_cleanup_on_err(ctx);
+                            return APR_ENOSPC;
+                        }
                         rv = do_pattmatch(f, b, ctx->pattbb, ctx->tpool);
                         if (rv != APR_SUCCESS) {
-                            apr_pool_clear(ctx->tpool);
+                            subst_cleanup_on_err(ctx);
                             return rv;
                         }
                         /*
@@ -490,7 +519,7 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                          * tuck data away and get next bucket
                          */
                         if (ctx->line_len + bytes > AP_SUBST_MAX_LINE_LEN) {
-                            apr_pool_clear(ctx->tpool);
+                            subst_cleanup_on_err(ctx);
                             return APR_ENOSPC;
                         }
                         ctx->line_len += bytes;
@@ -505,7 +534,7 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             rv = ap_pass_brigade(f->next, ctx->passbb);
             apr_brigade_cleanup(ctx->passbb);
             if (rv != APR_SUCCESS) {
-                apr_pool_clear(ctx->tpool);
+                subst_cleanup_on_err(ctx);
                 return rv;
             }
         }

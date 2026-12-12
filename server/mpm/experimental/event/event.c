@@ -151,10 +151,10 @@ static int first_server_limit = 0;
 static int thread_limit = DEFAULT_THREAD_LIMIT;
 static int first_thread_limit = 0;
 static int changed_limit_at_restart;
-static int dying = 0;
-static int workers_may_exit = 0;
+static apr_uint32_t dying = 0;
+static apr_uint32_t workers_may_exit = 0;
 static apr_uint32_t start_thread_may_exit = 0;
-static int listener_may_exit = 0;
+static apr_uint32_t listener_may_exit = 0;
 static int requests_this_child;
 static int num_listensocks = 0;
 static int resource_shortage = 0;
@@ -270,7 +270,7 @@ static void close_worker_sockets(void)
 
 static void wakeup_listener(void)
 {
-    listener_may_exit = 1;
+    apr_atomic_xchg32(&listener_may_exit, 1);
     if (!listener_os_thread) {
         /* XXX there is an obscure path that this doesn't handle perfectly:
          *     right after listener thread is created but before
@@ -315,7 +315,7 @@ static void signal_threads(int mode)
      * workers to exit once it has stopped accepting new connections
      */
     if (mode == ST_UNGRACEFUL) {
-        workers_may_exit = 1;
+        apr_atomic_xchg32(&workers_may_exit, 1);
         ap_queue_interrupt_all(worker_queue);
         ap_queue_info_term(worker_queue_info);
         close_worker_sockets(); /* forcefully kill all current connections */
@@ -550,7 +550,7 @@ int ap_graceful_stop_signalled(void)
     /* note: for a graceful termination, listener_may_exit will be set before
      *       workers_may_exit, so check listener_may_exit
      */
-    return listener_may_exit;
+    return (int)apr_atomic_cas32(&listener_may_exit, 0, 0);
 }
 
 /*****************************************************************
@@ -894,7 +894,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
     unblock_signal(LISTENER_SIGNAL);
     apr_signal(LISTENER_SIGNAL, dummy_signal_handler);
 
-    while (!listener_may_exit) {
+    while (!apr_atomic_cas32(&listener_may_exit, 0, 0)) {
 
         if (requests_this_child <= 0) {
             check_infinite_requests();
@@ -915,7 +915,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
             }
         }
 
-        if (listener_may_exit)
+        if (apr_atomic_cas32(&listener_may_exit, 0, 0))
             break;
 
         while (num && get_worker(&have_idle_worker)) {
@@ -1063,7 +1063,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
 
     ap_close_listeners();
     ap_queue_term(worker_queue);
-    dying = 1;
+    apr_atomic_xchg32(&dying, 1);
     ap_scoreboard_image->parent[process_slot].quiescing = 1;
 
     /* wake up the main thread */
@@ -1098,7 +1098,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
     ap_update_child_status_from_indexes(process_slot, thread_slot,
                                         SERVER_STARTING, NULL);
 
-    while (!workers_may_exit) {
+    while (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
         if (!is_idle) {
             rv = ap_queue_info_set_idle(worker_queue_info, NULL);
             if (rv != APR_SUCCESS) {
@@ -1114,7 +1114,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
         ap_update_child_status_from_indexes(process_slot, thread_slot,
                                             SERVER_READY, NULL);
       worker_pop:
-        if (workers_may_exit) {
+        if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
             break;
         }
         rv = ap_queue_pop(worker_queue, &csd, &cs, &ptrans);
@@ -1141,7 +1141,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
                 goto worker_pop;
             }
             /* We got some other error. */
-            else if (!workers_may_exit) {
+            else if (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
                              "ap_queue_pop failed");
             }
@@ -1157,7 +1157,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
     }
 
     ap_update_child_status_from_indexes(process_slot, thread_slot,
-                                        (dying) ? SERVER_DEAD :
+                                        (apr_atomic_cas32(&dying, 0, 0)) ? SERVER_DEAD :
                                         SERVER_GRACEFUL,
                                         (request_rec *) NULL);
 

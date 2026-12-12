@@ -775,7 +775,10 @@ static int balancer_handler(request_rec *r)
     if (wsel) {
         const char *val;
         int locked = 0;
-        if (bsel && bsel->mutex && PROXY_THREAD_LOCK(bsel) == APR_SUCCESS) {
+        if (bsel && bsel->mutex) {
+            if (PROXY_THREAD_LOCK(bsel) != APR_SUCCESS) {
+                return HTTP_SERVICE_UNAVAILABLE;
+            }
             locked = 1;
         }
         if ((val = apr_table_get(params, "lf"))) {

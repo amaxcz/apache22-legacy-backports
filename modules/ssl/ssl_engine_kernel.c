@@ -583,7 +583,6 @@ static int ssl_hook_Access_inner(request_rec *r)
          * an option to change the list for an existing session).
          */
         if ((r->server != handshakeserver)
-            && (renegotiate || SSL_session_reused(ssl))
             && ((verify & SSL_VERIFY_PEER) ||
                 (verify & SSL_VERIFY_FAIL_IF_NO_PEER_CERT))) {
             SSLSrvConfigRec *hssc = mySrvConfig(handshakeserver);

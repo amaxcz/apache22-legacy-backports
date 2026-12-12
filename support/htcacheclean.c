@@ -1014,7 +1014,10 @@ int main(int argc, const char * const argv[])
 
                     rv = apr_strtoff(&max, arg, &end, 10);
                     if (rv == APR_SUCCESS) {
-                        if ((*end == 'K' || *end == 'k') && !end[1]) {
+                        if (max <= 0) {
+                            rv = APR_EGENERAL;
+                        }
+                        else if ((*end == 'K' || *end == 'k') && !end[1]) {
                             if (max > (APR_INT64_C(0x7fffffffffffffff) / KBYTE)) {
                                 usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
                             }

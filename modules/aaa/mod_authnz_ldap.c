@@ -212,15 +212,12 @@ static void authn_ldap_build_filter(char *filtbuf,
     char *outbuf;
 
     if (sent_user != NULL) {
-        if (sent_user == NULL) {
+        user = apr_pstrdup(r->pool, sent_user);
+    }
+    else {
         filtbuf[0] = '\0';
         return;
     }
-
-    user = apr_pstrdup (r->pool, sent_user);
-    }
-    else
-        return;
 
     if (sent_filter != NULL) {
         filter = apr_pstrdup (r->pool, sent_filter);
