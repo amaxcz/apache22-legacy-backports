@@ -358,6 +358,9 @@ static void ssl_init_ctx_protocol(server_rec *s,
 #ifdef HAVE_TLSV1_X
                      (protocol & SSL_PROTOCOL_TLSV1_1 ? "TLSv1.1, " : ""),
                      (protocol & SSL_PROTOCOL_TLSV1_2 ? "TLSv1.2, " : ""),
+#ifdef SSL_OP_NO_TLSv1_3
+                     (protocol & SSL_PROTOCOL_TLSV1_3 ? "TLSv1.3, " : ""),
+#endif
 #endif
                      NULL);
     cp[strlen(cp)-2] = NUL;
@@ -409,6 +412,18 @@ static void ssl_init_ctx_protocol(server_rec *s,
         }
 #endif
     }
+#ifdef SSL_OP_NO_TLSv1_3
+    else if (protocol == SSL_PROTOCOL_TLSV1_3) {
+        method = mctx->pkp ?
+            TLS_client_method() : /* proxy */
+            TLS_server_method();  /* server */
+        ctx = SSL_CTX_new(method);
+        if (ctx) {
+            SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+            SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+        }
+    }
+#endif
     else
 #endif
     {
@@ -442,6 +457,11 @@ static void ssl_init_ctx_protocol(server_rec *s,
     if (!(protocol & SSL_PROTOCOL_TLSV1_2)) {
         SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_2);
     }
+#ifdef SSL_OP_NO_TLSv1_3
+    if (!(protocol & SSL_PROTOCOL_TLSV1_3)) {
+        SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_3);
+    }
+#endif
 #endif
 
 #ifdef SSL_OP_CIPHER_SERVER_PREFERENCE

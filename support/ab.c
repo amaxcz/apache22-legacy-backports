@@ -2217,17 +2217,19 @@ int main(int argc, const char * const argv[])
                     meth = SSLv23_client_method();
 #ifndef OPENSSL_NO_SSL2
                 } else if (strncasecmp(optarg, "SSL2", 4) == 0) {
-                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
-            meth = SSLv2_client_method();
+#if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
+                    meth = SSLv2_client_method();
 #else
-            meth = SSLv23_client_method();
+                    fprintf(stderr, "SSLv2 is not supported by this OpenSSL build\n");
+                    exit(1);
 #endif
 #endif
                 } else if (strncasecmp(optarg, "SSL3", 4) == 0) {
-                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
-            meth = SSLv3_client_method();
+#if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
+                    meth = SSLv3_client_method();
 #else
-            meth = SSLv23_client_method();
+                    fprintf(stderr, "SSLv3 is not supported by this OpenSSL build\n");
+                    exit(1);
 #endif
                 } else if (strncasecmp(optarg, "TLS1", 4) == 0) {
 #if OPENSSL_VERSION_NUMBER < 0x10100000L

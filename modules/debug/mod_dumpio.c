@@ -74,12 +74,18 @@ static void dumpit(ap_filter_t *f, apr_bucket *b)
                 ap_xlate_proto_from_ascii(obuf, nbytes);
 #endif
                 obuf[nbytes] = '\0';
-                ap_log_error(APLOG_MARK, ptr->loglevel, 0, c->base_server,
-                     "mod_dumpio:  %s (%s-%s): %s",
-                     f->frec->name,
-                     (APR_BUCKET_IS_METADATA(b)) ? "metadata" : "data",
-                     b->type->name,
-                     ap_escape_logitem(c->pool, obuf));
+                {
+                    apr_pool_t *tmp_pool = NULL;
+                    if (apr_pool_create(&tmp_pool, c->pool) == APR_SUCCESS) {
+                        ap_log_error(APLOG_MARK, ptr->loglevel, 0, c->base_server,
+                             "mod_dumpio:  %s (%s-%s): %s",
+                             f->frec->name,
+                             (APR_BUCKET_IS_METADATA(b)) ? "metadata" : "data",
+                             b->type->name,
+                             ap_escape_logitem(tmp_pool, obuf));
+                        apr_pool_destroy(tmp_pool);
+                    }
+                }
                 free(obuf);
             }
         } else {

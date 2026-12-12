@@ -248,10 +248,13 @@ static apr_status_t parse_chunk_size(http_ctx_t *ctx, const char *buffer,
                 return APR_EINVAL;
             }
 
-            ctx->remaining = (ctx->remaining << 4) | xvalue;
-            if (ctx->remaining < 0) {
-                /* overflow */
-                return APR_ENOSPC;
+            {
+                apr_uint64_t next = ((apr_uint64_t)ctx->remaining << 4) | (apr_uint64_t)xvalue;
+                if (next > (apr_uint64_t)(((apr_uint64_t)1 << (sizeof(apr_off_t) * 8 - 1)) - 1)) {
+                    /* overflow */
+                    return APR_ENOSPC;
+                }
+                ctx->remaining = (apr_off_t)next;
             }
         }
         else {
@@ -361,6 +364,11 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
         lenp = apr_table_get(f->r->headers_in, "Content-Length");
 
         if (tenc) {
+            if (f->r->proto_num < HTTP_VERSION(1, 1)) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
+                              "Transfer-Encoding not allowed in HTTP/1.0");
+                return bail_out_on_error(ctx, f, HTTP_BAD_REQUEST);
+            }
             if (!strcasecmp(tenc, "chunked")) {
                 ctx->state = BODY_CHUNK;
             }

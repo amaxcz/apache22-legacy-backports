@@ -465,7 +465,9 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
         }
         db->version = m.minor;
         db->ns_count = ntohs(m.ns_count);
-        if (db->ns_count < 0) {
+        if (db->ns_count < 0 || db->ns_count > DAV_PROPDB_NS_MAX ||
+            (db->ns_table.cur_len > sizeof(dav_propdb_metadata) &&
+             db->ns_table.buf[db->ns_table.cur_len - 1] != '\0')) {
             dav_dbm_close(db);
 
             return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
@@ -664,16 +666,21 @@ static int dav_propdb_exists(dav_db *db, const dav_prop_name *name)
 static const char *dav_get_ns_table_uri(dav_db *db, int ns_id)
 {
     const char *p = db->ns_table.buf + sizeof(dav_propdb_metadata);
+    const char *end = db->ns_table.buf + db->ns_table.cur_len;
 
     /* An id outside the table denotes no namespace, as for the ":name"
      * key form handled by the caller. */
-    if (ns_id < 0 || ns_id >= db->ns_count)
+    if (ns_id < 0 || ns_id >= db->ns_count || p >= end)
         return "";
 
-    while (ns_id--)
-        p += strlen(p) + 1;
+    while (ns_id--) {
+        const char *nul = memchr(p, '\0', (apr_size_t)(end - p));
+        if (!nul || nul + 1 >= end)
+            return "";
+        p = nul + 1;
+    }
 
-    return p;
+    return memchr(p, '\0', (apr_size_t)(end - p)) ? p : "";
 }
 
 static void dav_set_name(dav_db *db, dav_prop_name *pname)

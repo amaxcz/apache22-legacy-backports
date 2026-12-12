@@ -546,9 +546,14 @@ static int process_dir(char *path, apr_pool_t *pool)
 
                         len = sizeof(expires);
 
-                        apr_file_read_full(fd, &expires, len, &len);
-
-                        apr_file_close(fd);
+                        if (apr_file_read_full(fd, &expires, len, &len) == APR_SUCCESS &&
+                            len == sizeof(expires)) {
+                            apr_file_close(fd);
+                        }
+                        else {
+                            apr_file_close(fd);
+                            continue;
+                        }
 
                         if (expires < current) {
                             delete_entry(path, d->basename, p);
@@ -1010,12 +1015,21 @@ int main(int argc, const char * const argv[])
                     rv = apr_strtoff(&max, arg, &end, 10);
                     if (rv == APR_SUCCESS) {
                         if ((*end == 'K' || *end == 'k') && !end[1]) {
+                            if (max > (APR_INT64_C(0x7fffffffffffffff) / KBYTE)) {
+                                usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
+                            }
                             max *= KBYTE;
                         }
                         else if ((*end == 'M' || *end == 'm') && !end[1]) {
+                            if (max > (APR_INT64_C(0x7fffffffffffffff) / MBYTE)) {
+                                usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
+                            }
                             max *= MBYTE;
                         }
                         else if ((*end == 'G' || *end == 'g') && !end[1]) {
+                            if (max > (APR_INT64_C(0x7fffffffffffffff) / GBYTE)) {
+                                usage(apr_psprintf(pool, "Limit '%s' overflows", arg));
+                            }
                             max *= GBYTE;
                         }
                         else if (*end &&        /* neither empty nor [Bb] */
@@ -1035,10 +1049,6 @@ int main(int argc, const char * const argv[])
                     usage(apr_psprintf(pool, "The option '%c' cannot be specified more than once", (int)opt));
                 }
                 proxypath = apr_pstrdup(pool, arg);
-                if ((status = apr_filepath_set(proxypath, pool)) != APR_SUCCESS) {
-                    usage(apr_psprintf(pool, "Could not set filepath to '%s': %s",
-                                       proxypath, apr_strerror(status, errmsg, sizeof errmsg)));
-                }
                 break;
 
             case 'P':
@@ -1124,6 +1134,12 @@ int main(int argc, const char * const argv[])
      * be in a directory which only root can write to. */
     drop_privileges();
 #endif
+
+    if (proxypath != NULL &&
+        (status = apr_filepath_set(proxypath, pool)) != APR_SUCCESS) {
+        usage(apr_psprintf(pool, "Could not set filepath to '%s': %s",
+                           proxypath, apr_strerror(status, errmsg, sizeof errmsg)));
+    }
 
     do {
         apr_pool_create(&instance, pool);

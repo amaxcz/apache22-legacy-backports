@@ -1314,11 +1314,17 @@ request_rec *ap_read_request(conn_rec *conn)
 
         if (apr_table_get(r->headers_in, "Transfer-Encoding")
             && apr_table_get(r->headers_in, "Content-Length")) {
-            /* 2616 section 4.4, point 3: "if both Transfer-Encoding
-             * and Content-Length are received, the latter MUST be
-             * ignored"; so unset it here to prevent any confusion
-             * later. */
-            apr_table_unset(r->headers_in, "Content-Length");
+            /* Reject ambiguous Transfer-Encoding + Content-Length and close
+             * keep-alive to prevent CL.TE request smuggling. */
+            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                          "request failed: Transfer-Encoding and Content-Length both present");
+            r->status = HTTP_BAD_REQUEST;
+            conn->keepalive = AP_CONN_CLOSE;
+            ap_send_error_response(r, 0);
+            ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+            ap_run_log_transaction(r);
+            apr_brigade_destroy(tmp_bb);
+            return r;
         }
     }
 

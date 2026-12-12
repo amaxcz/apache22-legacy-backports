@@ -945,7 +945,7 @@ static const char *ssl_var_log_handler_c(request_rec *r, char *a)
         result = (char *)sslconn->verify_error;
     if (result != NULL && result[0] == NUL)
         result = NULL;
-    return result;
+    return result ? ap_escape_logitem(r->pool, result) : NULL;
 }
 
 /*
@@ -959,6 +959,6 @@ static const char *ssl_var_log_handler_x(request_rec *r, char *a)
     result = ssl_var_lookup(r->pool, r->server, r->connection, r, a);
     if (result != NULL && result[0] == NUL)
         result = NULL;
-    return result;
+    return result ? ap_escape_logitem(r->pool, result) : NULL;
 }
 

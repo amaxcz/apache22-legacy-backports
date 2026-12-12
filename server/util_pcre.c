@@ -166,7 +166,7 @@ AP_DECLARE(int) ap_regexec(const ap_regex_t *preg, const char *string,
 #define AP_PCRE_MATCH_LIMIT 250000
 #endif
 #ifndef AP_PCRE_MATCH_LIMIT_RECURSION
-#define AP_PCRE_MATCH_LIMIT_RECURSION 10000
+#define AP_PCRE_MATCH_LIMIT_RECURSION 2000
 #endif
 pcre_extra extra;
 int rc;

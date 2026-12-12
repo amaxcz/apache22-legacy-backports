@@ -659,9 +659,6 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
         /* initialize deflate output buffer */
         ctx->stream.next_out = ctx->buffer;
         ctx->stream.avail_out = c->bufferSize;
-        ctx->libz_end_func = inflateEnd;
-        apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
-                                  apr_pool_cleanup_null);
     }
 
     while (!APR_BRIGADE_EMPTY(bb))
@@ -943,6 +940,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
         if (rv != APR_SUCCESS) {
             /* What about APR_EAGAIN errors? */
+            apr_pool_cleanup_kill(r->pool, ctx, deflate_ctx_cleanup);
             inflateEnd(&ctx->stream);
             return rv;
         }

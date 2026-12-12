@@ -188,7 +188,7 @@ static apr_time_t     *otn_counter;     /* one-time-nonce counter */
 static apr_global_mutex_t *client_lock = NULL;
 static apr_global_mutex_t *opaque_lock = NULL;
 
-#define DEF_SHMEM_SIZE  1000L           /* ~ 12 entries */
+#define DEF_SHMEM_SIZE  65536L           /* ~ 12 entries */
 #define DEF_NUM_BUCKETS 15L
 #define HASH_DEPTH      5
 
@@ -238,6 +238,18 @@ static apr_status_t cleanup_tables(void *not_used)
  * @param pool pool for userdata
  * @param s server rec for logging, may be NULL
  */
+static apr_status_t cleanup_secret(void *data)
+{
+    volatile unsigned char *p = (volatile unsigned char *)data;
+    apr_size_t n = SECRET_LEN;
+    if (p) {
+        while (n--) {
+            *p++ = 0;
+        }
+    }
+    return APR_SUCCESS;
+}
+
 static apr_status_t initialize_secret(apr_pool_t *pool, server_rec *s)
 {
     apr_status_t status;
@@ -269,7 +281,7 @@ static apr_status_t initialize_secret(apr_pool_t *pool, server_rec *s)
         return status;
     }
 
-    apr_pool_userdata_set(secret, POOL_USERDATA_ID, apr_pool_cleanup_null,
+    apr_pool_userdata_set(secret, POOL_USERDATA_ID, cleanup_secret,
                           pool);
 
     return status;
@@ -1295,7 +1307,8 @@ static int note_digest_auth_failure(request_rec *r,
             opaque = "";                /* opaque not needed */
         }
     }
-    else if (!client_exists(resp->opaque_num, r)) {
+    else if ((conf->check_nc || conf->nonce_lifetime == 0) &&
+             client_shm && !client_exists(resp->opaque_num, r)) {
         /* client info was gc'd */
         unsigned long op = gen_client(r);
         if (op == 0) {
@@ -1304,6 +1317,9 @@ static int note_digest_auth_failure(request_rec *r,
         opaque = ltox(r->pool, op);
         stale = 1;
         client_note_renewed();
+    }
+    else if (!(conf->check_nc || conf->nonce_lifetime == 0) || !client_shm) {
+        opaque = "";
     }
     else {
         opaque = resp->opaque;

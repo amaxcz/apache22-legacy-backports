@@ -833,12 +833,12 @@ AP_DECLARE(int) ap_send_http_options(request_rec *r)
 
 AP_DECLARE(void) ap_set_content_type(request_rec *r, const char *ct)
 {
+    apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
     if (!ct) {
         r->content_type = NULL;
     }
     else if (!r->content_type || strcmp(r->content_type, ct)) {
         r->content_type = ct;
-        apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
 
         /* Insert filters requested by the AddOutputFiltersByType
          * configuration directive. Content-type filters must be
