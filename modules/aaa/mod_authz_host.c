@@ -101,7 +101,7 @@ static const char *order(cmd_parms *cmd, void *dv, const char *arg)
         return "unknown order";
 
     for (i = 0; i < METHODS; ++i)
-        if (cmd->limited & (AP_METHOD_BIT << i))
+        if ((apr_uint64_t)cmd->limited & ((apr_uint64_t)1 << i))
             d->order[i] = o;
 
     return NULL;
