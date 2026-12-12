@@ -1172,7 +1172,14 @@ static int ssl_io_filter_connect(ssl_filter_ctx_t *filter_ctx)
         return APR_SUCCESS;
     }
 
-    if ((n = SSL_accept(filter_ctx->pssl)) <= 0) {
+    sslconn->client_cert_expected = !sslconn->initial_handshake_done;
+    n = SSL_accept(filter_ctx->pssl);
+    sslconn->client_cert_expected = 0;
+    if (n > 0) {
+        sslconn->initial_handshake_done = 1;
+    }
+
+    if (n <= 0) {
         bio_filter_in_ctx_t *inctx = (bio_filter_in_ctx_t *)
                                      (BIO_get_data(filter_ctx->pbioRead));
         bio_filter_out_ctx_t *outctx = (bio_filter_out_ctx_t *)

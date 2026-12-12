@@ -161,8 +161,6 @@ int ssl_hook_ReadReq(request_rec *r)
         return HTTP_FORBIDDEN;
     }
 #endif
-    SSL_set_app_data2(ssl, r);
-
     /*
      * Log information about incoming HTTPS requests
      */
@@ -308,7 +306,7 @@ static int ssl_check_client_chain_depth(request_rec *r, SSLSrvConfigRec *sc,
     return OK;
 }
 
-int ssl_hook_Access(request_rec *r)
+static int ssl_hook_Access_inner(request_rec *r)
 {
     SSLDirConfigRec *dc         = myDirConfig(r);
     SSLSrvConfigRec *sc         = mySrvConfig(r->server);
@@ -942,6 +940,7 @@ int ssl_hook_Access(request_rec *r)
                               "Re-negotiation handshake failed: "
                               "Client verification failed");
 
+                r->connection->keepalive = AP_CONN_CLOSE;
                 return HTTP_FORBIDDEN;
             }
 
@@ -951,6 +950,7 @@ int ssl_hook_Access(request_rec *r)
                                   "Re-negotiation handshake failed: "
                                   "Client certificate missing");
 
+                    r->connection->keepalive = AP_CONN_CLOSE;
                     return HTTP_FORBIDDEN;
                 }
 
@@ -1048,6 +1048,25 @@ int ssl_hook_Access(request_rec *r)
      */
 
     return DECLINED;
+}
+
+int ssl_hook_Access(request_rec *r)
+{
+    SSLConnRec *sslconn = myConnConfig(r->connection);
+    SSL *ssl = sslconn ? sslconn->ssl : NULL;
+    int rc;
+
+    if (ssl) {
+        SSL_set_app_data2(ssl, r);
+        sslconn->client_cert_expected = 1;
+    }
+    rc = ssl_hook_Access_inner(r);
+    if (ssl) {
+        sslconn->client_cert_expected = 0;
+        SSL_set_app_data2(ssl, NULL);
+    }
+
+    return rc;
 }
 
 /*
@@ -1370,6 +1389,21 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
     int errdepth = X509_STORE_CTX_get_error_depth(ctx);
     int depth = UNSET;
     int verify = SSL_CVERIFY_UNSET;
+
+    if (!sslconn->is_proxy && !sslconn->client_cert_expected) {
+        errnum = X509_V_ERR_APPLICATION_VERIFICATION;
+        ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, conn,
+                      "Certificate Verification: client certificate "
+                      "received when none was expected, rejected");
+        X509_STORE_CTX_set_error(ctx, errnum);
+        if (sslconn->client_cert) {
+            X509_free(sslconn->client_cert);
+            sslconn->client_cert = NULL;
+        }
+        sslconn->client_dn = NULL;
+        sslconn->verify_error = X509_verify_cert_error_string(errnum);
+        return FALSE;
+    }
 
     if (!sslconn->is_proxy) {
         sslconn->verified_depth = UNSET;
