@@ -972,8 +972,16 @@ static const char *set_scriptlog_length(cmd_parms *cmd, void *dummy, const char 
     server_rec *s = cmd->server;
     cgid_server_conf *conf = ap_get_module_config(s->module_config,
                                                   &cgid_module);
+    char *endp = NULL;
+    apr_int64_t val;
 
-    conf->logbytes = atol(arg);
+    errno = 0;
+    val = apr_strtoi64(arg, &endp, 10);
+    if (*arg == '\0' || endp == NULL || *endp != '\0' || errno == ERANGE || val < 0) {
+        return apr_pstrcat(cmd->pool, "Invalid ScriptLogLength value: ", arg, NULL);
+    }
+
+    conf->logbytes = (long)val;
     return NULL;
 }
 
@@ -982,8 +990,17 @@ static const char *set_scriptlog_buffer(cmd_parms *cmd, void *dummy, const char 
     server_rec *s = cmd->server;
     cgid_server_conf *conf = ap_get_module_config(s->module_config,
                                                   &cgid_module);
+    char *endp = NULL;
+    apr_int64_t val;
 
-    conf->bufbytes = atoi(arg);
+    errno = 0;
+    val = apr_strtoi64(arg, &endp, 10);
+    if (*arg == '\0' || endp == NULL || *endp != '\0' || errno == ERANGE ||
+        val < 0 || val > INT_MAX) {
+        return apr_pstrcat(cmd->pool, "Invalid ScriptLogBuffer value: ", arg, NULL);
+    }
+
+    conf->bufbytes = (apr_size_t)val;
     return NULL;
 }
 
