@@ -358,7 +358,7 @@ static int create_entity(cache_handle_t *h, request_rec *r, const char *key, apr
 
 static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
 {
-    apr_uint32_t format;
+    apr_uint32_t format = 0;
     apr_size_t len;
     const char *nkey;
     apr_status_t rc;
@@ -409,14 +409,22 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
 
     /* read the format from the cache file */
     len = sizeof(format);
-    apr_file_read_full(dobj->hfd, &format, len, &len);
+    rc = apr_file_read_full(dobj->hfd, &format, len, &len);
+    if (rc != APR_SUCCESS || len != sizeof(format)) {
+        apr_file_close(dobj->hfd);
+        return DECLINED;
+    }
 
     if (format == VARY_FORMAT_VERSION) {
         apr_array_header_t* varray;
-        apr_time_t expire;
+        apr_time_t expire = 0;
 
         len = sizeof(expire);
-        apr_file_read_full(dobj->hfd, &expire, len, &len);
+        rc = apr_file_read_full(dobj->hfd, &expire, len, &len);
+        if (rc != APR_SUCCESS || len != sizeof(expire)) {
+            apr_file_close(dobj->hfd);
+            return DECLINED;
+        }
 
         varray = apr_array_make(r->pool, 5, sizeof(char*));
         rc = read_array(r, varray, dobj->hfd);
@@ -960,7 +968,11 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
         }
     }
 
-    apr_file_close(dobj->hfd); /* flush and close */
+    rv = apr_file_close(dobj->hfd); /* flush and close */
+    if (rv != APR_SUCCESS) {
+        apr_file_remove(dobj->tempfile, r->pool);
+        return rv;
+    }
 
     /* Remove old file with the same name. If remove fails, then
      * perhaps we need to create the directory tree where we are

@@ -435,6 +435,13 @@ static void ssl_init_ctx_protocol(server_rec *s,
 
     mctx->ssl_ctx = ctx;
 
+    if (!ctx) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s,
+                     "Unable to initialize SSL_CTX");
+        ssl_log_ssl_error(APLOG_MARK, APLOG_EMERG, s);
+        ssl_die();
+    }
+
     SSL_CTX_set_options(ctx, SSL_OP_ALL);
 
     if (!(protocol & SSL_PROTOCOL_SSLV2)) {
@@ -1019,10 +1026,13 @@ static void ssl_init_server_certs(server_rec *s,
     }
     /*
      * ...otherwise, enable auto curve selection (OpenSSL 1.0.2 and later)
-     * or configure NIST P-256 (required to enable ECDHE for earlier versions)
+     * or configure NIST P-256 (required to enable ECDHE for earlier versions).
+     * OpenSSL 1.1.0+ enables automatic ECDH curve selection by default.
      */
     else {
-#if defined(SSL_CTX_set_ecdh_auto) && (OPENSSL_VERSION_NUMBER < 0x10100000L)
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+        /* Auto ECDH is enabled by default in OpenSSL 1.1.0+ */
+#elif defined(SSL_CTX_set_ecdh_auto)
         SSL_CTX_set_ecdh_auto(mctx->ssl_ctx, 1);
 #else
         eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);

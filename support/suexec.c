@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <fcntl.h>
 
 #ifdef HAVE_PWD_H
@@ -382,7 +383,13 @@ int main(int argc, char *argv[])
         }
     }
     else {
-        if ((pw = getpwuid(atoi(target_uname))) == NULL) {
+        char *endp = NULL;
+        unsigned long parsed_uid;
+        errno = 0;
+        parsed_uid = strtoul(target_uname, &endp, 10);
+        if (errno != 0 || endp == target_uname || *endp != '\0' ||
+            parsed_uid > (unsigned long)((uid_t)-1) ||
+            (pw = getpwuid((uid_t)parsed_uid)) == NULL) {
             log_err("invalid target user id: (%s)\n", target_uname);
             exit(121);
         }
@@ -398,7 +405,13 @@ int main(int argc, char *argv[])
         }
     }
     else {
-        if ((gr = getgrgid(atoi(target_gname))) == NULL) {
+        char *endp = NULL;
+        unsigned long parsed_gid;
+        errno = 0;
+        parsed_gid = strtoul(target_gname, &endp, 10);
+        if (errno != 0 || endp == target_gname || *endp != '\0' ||
+            parsed_gid > (unsigned long)((gid_t)-1) ||
+            (gr = getgrgid((gid_t)parsed_gid)) == NULL) {
             log_err("invalid target group id: (%s)\n", target_gname);
             exit(106);
         }

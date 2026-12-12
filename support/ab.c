@@ -2012,6 +2012,10 @@ int main(int argc, const char * const argv[])
     char c;
 #ifdef USE_SSL
     AB_SSL_METHOD_CONST SSL_METHOD *meth = SSLv23_client_method();
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    int ssl_min_proto = 0;
+    int ssl_max_proto = 0;
+#endif
 #endif
 
     /* table defaults  */
@@ -2236,6 +2240,27 @@ int main(int argc, const char * const argv[])
                     meth = TLSv1_client_method();
 #else
                     meth = TLS_client_method();
+                    if (strcasecmp(optarg, "TLS1.3") == 0) {
+#ifdef TLS1_3_VERSION
+                        ssl_min_proto = TLS1_3_VERSION;
+                        ssl_max_proto = TLS1_3_VERSION;
+#else
+                        fprintf(stderr, "TLSv1.3 is not supported by this OpenSSL build\n");
+                        exit(1);
+#endif
+                    } else if (strcasecmp(optarg, "TLS1.2") == 0) {
+                        ssl_min_proto = TLS1_2_VERSION;
+                        ssl_max_proto = TLS1_2_VERSION;
+                    } else if (strcasecmp(optarg, "TLS1.1") == 0) {
+                        ssl_min_proto = TLS1_1_VERSION;
+                        ssl_max_proto = TLS1_1_VERSION;
+                    } else if (strcasecmp(optarg, "TLS1") == 0) {
+                        ssl_min_proto = TLS1_VERSION;
+                        ssl_max_proto = TLS1_VERSION;
+                    } else {
+                        fprintf(stderr, "Invalid TLS protocol [%s]\n", optarg);
+                        exit(1);
+                    }
 #endif
                 }
                 break;
@@ -2294,6 +2319,22 @@ int main(int argc, const char * const argv[])
         ERR_print_errors(bio_err);
         exit(1);
     }
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (ssl_min_proto != 0) {
+        if (!SSL_CTX_set_min_proto_version(ssl_ctx, ssl_min_proto)) {
+            BIO_printf(bio_err, "Could not set min SSL protocol version.\n");
+            ERR_print_errors(bio_err);
+            exit(1);
+        }
+    }
+    if (ssl_max_proto != 0) {
+        if (!SSL_CTX_set_max_proto_version(ssl_ctx, ssl_max_proto)) {
+            BIO_printf(bio_err, "Could not set max SSL protocol version.\n");
+            ERR_print_errors(bio_err);
+            exit(1);
+        }
+    }
+#endif
     SSL_CTX_set_options(ssl_ctx, SSL_OP_ALL);
     if (ssl_cipher != NULL) {
         if (!SSL_CTX_set_cipher_list(ssl_ctx, ssl_cipher)) {

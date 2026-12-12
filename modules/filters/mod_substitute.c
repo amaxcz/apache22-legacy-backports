@@ -48,12 +48,15 @@ typedef struct {
     apr_array_header_t *patterns;
 } subst_dir_conf;
 
+#define AP_SUBST_MAX_LINE_LEN (1024 * 1024)
+
 typedef struct {
     apr_bucket_brigade *linebb;
     apr_bucket_brigade *linesbb;
     apr_bucket_brigade *passbb;
     apr_bucket_brigade *pattbb;
     apr_pool_t *tpool;
+    apr_size_t line_len;
 } substitute_module_ctx;
 
 static void *create_substitute_dcfg(apr_pool_t *p, char *d)
@@ -80,6 +83,12 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
 #define AP_MAX_BUCKETS 1000
 
 #define SEDSCAT(s1, s2, pool, buff, blen, repl) do { \
+    apr_size_t cur_len = s1 ? strlen(s1) : 0;         \
+    apr_size_t add_len = (blen) + strlen(repl);      \
+    if (cur_len + add_len > AP_SUBST_MAX_LINE_LEN) { \
+        apr_pool_destroy(tpool);                     \
+        return APR_ENOSPC;                           \
+    }                                                \
     if (!s1) {                                       \
         s1 = apr_pstrmemdup(pool, buff, blen);       \
     }                                                \
@@ -98,9 +107,9 @@ static void *merge_substitute_dcfg(apr_pool_t *p, void *basev, void *overv)
     apr_bucket_delete(tmp_b);                        \
 } while (0)
 
-static void do_pattmatch(ap_filter_t *f, apr_bucket *inb,
-                         apr_bucket_brigade *mybb,
-                         apr_pool_t *tmp_pool)
+static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+                                 apr_bucket_brigade *mybb,
+                                 apr_pool_t *tmp_pool)
 {
     int i;
     int force_quick = 0;
@@ -266,17 +275,17 @@ static void do_pattmatch(ap_filter_t *f, apr_bucket *inb,
 
     apr_pool_destroy(tpool);
 
-    return;
+    return APR_SUCCESS;
 }
 
 static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
 {
     apr_size_t bytes;
     apr_size_t len;
-    apr_size_t fbytes;
+    apr_size_t fbytes = 0;
     const char *buff;
     const char *nl = NULL;
-    char *bflat;
+    char *bflat = NULL;
     apr_bucket *b;
     apr_bucket *tmp_b;
     apr_bucket_brigade *tmp_bb = NULL;
@@ -351,12 +360,21 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             if (!APR_BRIGADE_EMPTY(ctx->linebb)) {
                 rv = apr_brigade_pflatten(ctx->linebb, &bflat,
                                           &fbytes, ctx->tpool);
+                if (rv != APR_SUCCESS) {
+                    apr_pool_clear(ctx->tpool);
+                    return rv;
+                }
                 tmp_b = apr_bucket_transient_create(bflat, fbytes,
                                                 f->r->connection->bucket_alloc);
-                do_pattmatch(f, tmp_b, ctx->pattbb, ctx->tpool);
+                rv = do_pattmatch(f, tmp_b, ctx->pattbb, ctx->tpool);
+                if (rv != APR_SUCCESS) {
+                    apr_pool_clear(ctx->tpool);
+                    return rv;
+                }
                 APR_BRIGADE_CONCAT(ctx->passbb, ctx->pattbb);
             }
             apr_brigade_cleanup(ctx->linebb);
+            ctx->line_len = 0;
             APR_BUCKET_REMOVE(b);
             APR_BRIGADE_INSERT_TAIL(ctx->passbb, b);
         }
@@ -374,7 +392,12 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
              * scanning and splitting from our read buffer
              */
             rv = apr_bucket_read(b, &buff, &bytes, APR_BLOCK_READ);
-            if (rv != APR_SUCCESS || bytes == 0) {
+            if (rv != APR_SUCCESS) {
+                apr_bucket_delete(b);
+                apr_pool_clear(ctx->tpool);
+                return rv;
+            }
+            if (bytes == 0) {
                 apr_bucket_delete(b);
             }
             else {
@@ -406,14 +429,27 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                          * then added to the tail of the newline bb.
                          */
                         if (!APR_BRIGADE_EMPTY(ctx->linebb)) {
+                            if (ctx->line_len + len > AP_SUBST_MAX_LINE_LEN) {
+                                apr_pool_clear(ctx->tpool);
+                                return APR_ENOSPC;
+                            }
                             APR_BRIGADE_INSERT_TAIL(ctx->linebb, b);
                             rv = apr_brigade_pflatten(ctx->linebb, &bflat,
                                                       &fbytes, ctx->tpool);
+                            if (rv != APR_SUCCESS) {
+                                apr_pool_clear(ctx->tpool);
+                                return rv;
+                            }
                             b = apr_bucket_transient_create(bflat, fbytes,
                                             f->r->connection->bucket_alloc);
                             apr_brigade_cleanup(ctx->linebb);
+                            ctx->line_len = 0;
                         }
-                        do_pattmatch(f, b, ctx->pattbb, ctx->tpool);
+                        rv = do_pattmatch(f, b, ctx->pattbb, ctx->tpool);
+                        if (rv != APR_SUCCESS) {
+                            apr_pool_clear(ctx->tpool);
+                            return rv;
+                        }
                         /*
                          * Count how many buckets we have in ctx->passbb
                          * so far. Yes, this is correct we count ctx->passbb
@@ -453,6 +489,11 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                          * no newline in whatever is left of this buffer so
                          * tuck data away and get next bucket
                          */
+                        if (ctx->line_len + bytes > AP_SUBST_MAX_LINE_LEN) {
+                            apr_pool_clear(ctx->tpool);
+                            return APR_ENOSPC;
+                        }
+                        ctx->line_len += bytes;
                         APR_BUCKET_REMOVE(b);
                         APR_BRIGADE_INSERT_TAIL(ctx->linebb, b);
                         bytes = 0;

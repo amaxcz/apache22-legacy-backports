@@ -1312,19 +1312,77 @@ request_rec *ap_read_request(conn_rec *conn)
             return r;
         }
 
-        if (apr_table_get(r->headers_in, "Transfer-Encoding")
-            && apr_table_get(r->headers_in, "Content-Length")) {
-            /* Reject ambiguous Transfer-Encoding + Content-Length and close
-             * keep-alive to prevent CL.TE request smuggling. */
-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                          "request failed: Transfer-Encoding and Content-Length both present");
-            r->status = HTTP_BAD_REQUEST;
-            conn->keepalive = AP_CONN_CLOSE;
-            ap_send_error_response(r, 0);
-            ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
-            ap_run_log_transaction(r);
-            apr_brigade_destroy(tmp_bb);
-            return r;
+        {
+            const char *tenc = apr_table_get(r->headers_in, "Transfer-Encoding");
+            const char *lenp = apr_table_get(r->headers_in, "Content-Length");
+
+            if (tenc && lenp) {
+                /* Reject ambiguous Transfer-Encoding + Content-Length and close
+                 * keep-alive to prevent CL.TE request smuggling. */
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                              "request failed: Transfer-Encoding and Content-Length both present");
+                r->status = HTTP_BAD_REQUEST;
+                conn->keepalive = AP_CONN_CLOSE;
+                ap_send_error_response(r, 0);
+                ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                ap_run_log_transaction(r);
+                apr_brigade_destroy(tmp_bb);
+                return r;
+            }
+            if (tenc) {
+                if (r->proto_num < HTTP_VERSION(1, 1)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "request failed: Transfer-Encoding not allowed in HTTP/1.0");
+                    r->status = HTTP_BAD_REQUEST;
+                    conn->keepalive = AP_CONN_CLOSE;
+                    ap_send_error_response(r, 0);
+                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                    ap_run_log_transaction(r);
+                    apr_brigade_destroy(tmp_bb);
+                    return r;
+                }
+                if (strcasecmp(tenc, "chunked") != 0) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "request failed: Unknown Transfer-Encoding: %s", tenc);
+                    r->status = HTTP_BAD_REQUEST;
+                    conn->keepalive = AP_CONN_CLOSE;
+                    ap_send_error_response(r, 0);
+                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                    ap_run_log_transaction(r);
+                    apr_brigade_destroy(tmp_bb);
+                    return r;
+                }
+            }
+            if (lenp) {
+                const char *p = lenp;
+                char *endp = NULL;
+                int valid_cl = (*p != '\0');
+                while (*p) {
+                    if (!apr_isdigit(*p)) {
+                        valid_cl = 0;
+                        break;
+                    }
+                    p++;
+                }
+                if (valid_cl) {
+                    errno = 0;
+                    (void)apr_strtoi64(lenp, &endp, 10);
+                    if (errno != 0 || endp == NULL || *endp != '\0') {
+                        valid_cl = 0;
+                    }
+                }
+                if (!valid_cl) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "request failed: Invalid Content-Length: %s", lenp);
+                    r->status = HTTP_BAD_REQUEST;
+                    conn->keepalive = AP_CONN_CLOSE;
+                    ap_send_error_response(r, 0);
+                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                    ap_run_log_transaction(r);
+                    apr_brigade_destroy(tmp_bb);
+                    return r;
+                }
+            }
         }
     }
 

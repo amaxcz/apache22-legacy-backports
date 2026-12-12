@@ -55,6 +55,7 @@
 #include "apr_poll.h"
 #include "apr_ring.h"
 #include "apr_queue.h"
+#include "apr_atomic.h"
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
 
@@ -152,7 +153,7 @@ static int first_thread_limit = 0;
 static int changed_limit_at_restart;
 static int dying = 0;
 static int workers_may_exit = 0;
-static int start_thread_may_exit = 0;
+static apr_uint32_t start_thread_may_exit = 0;
 static int listener_may_exit = 0;
 static int requests_this_child;
 static int num_listensocks = 0;
@@ -1284,7 +1285,7 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
         }
 
 
-        if (start_thread_may_exit || threads_created == ap_threads_per_child) {
+        if (apr_atomic_cas32(&start_thread_may_exit, 0, 0) || threads_created == ap_threads_per_child) {
             break;
         }
         /* wait for previous generation to clean up an entry */
@@ -1374,7 +1375,7 @@ static void join_start_thread(apr_thread_t * start_thread_id)
 {
     apr_status_t rv, thread_rv;
 
-    start_thread_may_exit = 1;  /* tell it to give up in case it is still
+    apr_atomic_xchg32(&start_thread_may_exit, 1);  /* tell it to give up in case it is still
                                  * trying to take over slots from a
                                  * previous generation
                                  */

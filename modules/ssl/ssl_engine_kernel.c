@@ -1760,10 +1760,10 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
                 }
 
                 X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REVOKED);
-                #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            X509_OBJECT_free_contents(obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+                X509_OBJECT_free_contents(obj_p);
 #else
-            X509_OBJECT_free(obj_p);
+                X509_OBJECT_free(obj_p);
 #endif
 
                 return FALSE;

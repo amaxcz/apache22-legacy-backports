@@ -121,6 +121,22 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
         return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI has no hostname");
     }
 
+    /* Check if it is an allowed port before any DNS lookup */
+    if (conf->allowed_connect_ports->nelts == 0) {
+    /* Default setting if not overridden by AllowCONNECT */
+        switch (uri.port) {
+            case APR_URI_HTTPS_DEFAULT_PORT:
+            case APR_URI_SNEWS_DEFAULT_PORT:
+                break;
+            default:
+                /* XXX can we call ap_proxyerror() here to get a nice log message? */
+                return HTTP_FORBIDDEN;
+        }
+    } else if (!allowed_port(conf, uri.port)) {
+        /* XXX can we call ap_proxyerror() here to get a nice log message? */
+        return HTTP_FORBIDDEN;
+    }
+
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
          "proxy: CONNECT: connecting %s to %s:%d", url, uri.hostname, uri.port);
 
@@ -151,22 +167,6 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
     if (OK != ap_proxy_checkproxyblock(r, conf, uri_addr)) {
         return ap_proxyerror(r, HTTP_FORBIDDEN,
                              "Connect to remote machine blocked");
-    }
-
-    /* Check if it is an allowed port */
-    if (conf->allowed_connect_ports->nelts == 0) {
-    /* Default setting if not overridden by AllowCONNECT */
-        switch (uri.port) {
-            case APR_URI_HTTPS_DEFAULT_PORT:
-            case APR_URI_SNEWS_DEFAULT_PORT:
-                break;
-            default:
-                /* XXX can we call ap_proxyerror() here to get a nice log message? */
-                return HTTP_FORBIDDEN;
-        }
-    } else if(!allowed_port(conf, uri.port)) {
-        /* XXX can we call ap_proxyerror() here to get a nice log message? */
-        return HTTP_FORBIDDEN;
     }
 
     /*
@@ -226,28 +226,60 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
      * the CONNECT request on to it.
      */
     if (proxyport) {
-    /* FIXME: Error checking ignored.
-     */
+        int len;
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
              "proxy: CONNECT: sending the CONNECT request to the remote proxy");
-        nbytes = apr_snprintf(buffer, sizeof(buffer),
-                  "CONNECT %s HTTP/1.0" CRLF, r->uri);
-        apr_socket_send(sock, buffer, &nbytes);
-        nbytes = apr_snprintf(buffer, sizeof(buffer),
-                  "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
-        apr_socket_send(sock, buffer, &nbytes);
+        len = apr_snprintf(buffer, sizeof(buffer),
+                           "CONNECT %s HTTP/1.0" CRLF, r->uri);
+        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
+            apr_socket_close(sock);
+            return HTTP_BAD_REQUEST;
+        }
+        nbytes = (apr_size_t)len;
+        rv = apr_socket_send(sock, buffer, &nbytes);
+        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
+            apr_socket_close(sock);
+            return HTTP_BAD_GATEWAY;
+        }
+        len = apr_snprintf(buffer, sizeof(buffer),
+                           "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
+            apr_socket_close(sock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        nbytes = (apr_size_t)len;
+        rv = apr_socket_send(sock, buffer, &nbytes);
+        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
+            apr_socket_close(sock);
+            return HTTP_BAD_GATEWAY;
+        }
     }
     else {
+        int len;
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
              "proxy: CONNECT: Returning 200 OK Status");
-        nbytes = apr_snprintf(buffer, sizeof(buffer),
-                  "HTTP/1.0 200 Connection Established" CRLF);
+        len = apr_snprintf(buffer, sizeof(buffer),
+                           "HTTP/1.0 200 Connection Established" CRLF);
+        nbytes = (apr_size_t)len;
         ap_xlate_proto_to_ascii(buffer, nbytes);
-        apr_socket_send(client_socket, buffer, &nbytes);
-        nbytes = apr_snprintf(buffer, sizeof(buffer),
-                  "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+        rv = apr_socket_send(client_socket, buffer, &nbytes);
+        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
+            apr_socket_close(sock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        len = apr_snprintf(buffer, sizeof(buffer),
+                           "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
+            apr_socket_close(sock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        nbytes = (apr_size_t)len;
         ap_xlate_proto_to_ascii(buffer, nbytes);
-        apr_socket_send(client_socket, buffer, &nbytes);
+        rv = apr_socket_send(client_socket, buffer, &nbytes);
+        if (rv != APR_SUCCESS || nbytes != (apr_size_t)len) {
+            apr_socket_close(sock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 #if 0
         /* This is safer code, but it doesn't work yet.  I'm leaving it
          * here so that I can fix it later.
@@ -289,96 +321,100 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
     pollfd.desc.s = sock;
     apr_pollset_add(pollset, &pollfd);
 
-    while (1) { /* Infinite loop until error (one side closes the connection) */
-        if ((rv = apr_pollset_poll(pollset, -1, &pollcnt, &signalled)) != APR_SUCCESS) {
-            if (APR_STATUS_IS_EINTR(rv)) { 
-                continue;
-            }
-            apr_socket_close(sock);
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r, "proxy: CONNECT: error apr_poll()");
-            return HTTP_INTERNAL_SERVER_ERROR;
+    {
+        apr_interval_time_t timeout = conf->timeout_set ? conf->timeout : r->server->timeout;
+        if (timeout <= 0) {
+            timeout = apr_time_from_sec(300);
         }
-#ifdef DEBUGGING
-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                     "proxy: CONNECT: woke from select(), i=%d", pollcnt);
-#endif
-
-        for (pi = 0; pi < pollcnt; pi++) {
-            const apr_pollfd_t *cur = &signalled[pi];
-
-            if (cur->desc.s == sock) {
-                pollevent = cur->rtnevents;
-                if (pollevent & APR_POLLIN) {
-#ifdef DEBUGGING
-                    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                                 "proxy: CONNECT: sock was set");
-#endif
-                    nbytes = sizeof(buffer);
-                    rv = apr_socket_recv(sock, buffer, &nbytes);
-                    if (rv == APR_SUCCESS) {
-                        o = 0;
-                        i = nbytes;
-                        while(i > 0)
-                        {
-                            nbytes = i;
-    /* This is just plain wrong.  No module should ever write directly
-     * to the client.  For now, this works, but this is high on my list of
-     * things to fix.  The correct line is:
-     * if ((nbytes = ap_rwrite(buffer + o, nbytes, r)) < 0)
-     * rbb
-     */
-                            rv = apr_socket_send(client_socket, buffer + o, &nbytes);
-                            if (rv != APR_SUCCESS)
-                                break;
-                            o += nbytes;
-                            i -= nbytes;
-                        }
-                    }
-                    else
-                        break;
+        while (1) { /* Infinite loop until error (one side closes the connection) */
+            if ((rv = apr_pollset_poll(pollset, timeout, &pollcnt, &signalled)) != APR_SUCCESS) {
+                if (APR_STATUS_IS_EINTR(rv)) {
+                    continue;
                 }
-                else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP))
-                    break;
+                apr_socket_close(sock);
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r, "proxy: CONNECT: error apr_poll()");
+                return APR_STATUS_IS_TIMEUP(rv) ? HTTP_GATEWAY_TIME_OUT : HTTP_INTERNAL_SERVER_ERROR;
             }
-            else if (cur->desc.s == client_socket) {
-                pollevent = cur->rtnevents;
-                if (pollevent & APR_POLLIN) {
 #ifdef DEBUGGING
-                    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                                 "proxy: CONNECT: client was set");
+            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                         "proxy: CONNECT: woke from select(), i=%d", pollcnt);
 #endif
-                    nbytes = sizeof(buffer);
-                    rv = apr_socket_recv(client_socket, buffer, &nbytes);
-                    if (rv == APR_SUCCESS) {
-                        o = 0;
-                        i = nbytes;
+
+            for (pi = 0; pi < pollcnt; pi++) {
+                const apr_pollfd_t *cur = &signalled[pi];
+
+                if (cur->desc.s == sock) {
+                    pollevent = cur->rtnevents;
+                    if (pollevent & APR_POLLIN) {
 #ifdef DEBUGGING
                         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                                     "proxy: CONNECT: read %d from client", i);
+                                     "proxy: CONNECT: sock was set");
 #endif
-                        while(i > 0)
-                        {
-                            nbytes = i;
-                            rv = apr_socket_send(sock, buffer + o, &nbytes);
-                            if (rv != APR_SUCCESS)
-                                break;
-                            o += nbytes;
-                            i -= nbytes;
+                        nbytes = sizeof(buffer);
+                        rv = apr_socket_recv(sock, buffer, &nbytes);
+                        if (rv == APR_SUCCESS) {
+                            o = 0;
+                            i = nbytes;
+                            while(i > 0)
+                            {
+                                nbytes = i;
+                                rv = apr_socket_send(client_socket, buffer + o, &nbytes);
+                                if (rv != APR_SUCCESS)
+                                    break;
+                                o += nbytes;
+                                i -= nbytes;
+                            }
                         }
+                        else
+                            break;
                     }
-                    else
+                    else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
+                        rv = APR_EOF;
                         break;
+                    }
                 }
-                else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
+                else if (cur->desc.s == client_socket) {
+                    pollevent = cur->rtnevents;
+                    if (pollevent & APR_POLLIN) {
+#ifdef DEBUGGING
+                        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                                     "proxy: CONNECT: client was set");
+#endif
+                        nbytes = sizeof(buffer);
+                        rv = apr_socket_recv(client_socket, buffer, &nbytes);
+                        if (rv == APR_SUCCESS) {
+                            o = 0;
+                            i = nbytes;
+#ifdef DEBUGGING
+                            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                                         "proxy: CONNECT: read %d from client", i);
+#endif
+                            while(i > 0)
+                            {
+                                nbytes = i;
+                                rv = apr_socket_send(sock, buffer + o, &nbytes);
+                                if (rv != APR_SUCCESS)
+                                    break;
+                                o += nbytes;
+                                i -= nbytes;
+                            }
+                        }
+                        else
+                            break;
+                    }
+                    else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
+                        rv = APR_EOF;
+                        break;
+                    }
+                }
+                else {
                     rv = APR_EOF;
                     break;
                 }
             }
-            else
+            if (rv != APR_SUCCESS) {
                 break;
-        }
-        if (rv != APR_SUCCESS) {
-            break;
+            }
         }
     }
 

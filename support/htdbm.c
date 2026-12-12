@@ -273,15 +273,34 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
     return APR_SUCCESS;
 }
 
-static void to64(char *s, unsigned long v, int n)
+static void secure_zero(void *p, size_t len)
 {
-    static unsigned char itoa64[] =         /* 0 ... 63 => ASCII - 64 */
-    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    while (--n >= 0) {
-        *s++ = itoa64[v&0x3f];
-        v >>= 6;
+    volatile unsigned char *vp = (volatile unsigned char *)p;
+    while (len--) {
+        *vp++ = 0;
     }
+}
+
+static apr_status_t generate_salt(char *s, size_t size)
+{
+    static const unsigned char tbl[] =
+        "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    unsigned char rnd[32];
+    size_t i;
+    apr_status_t rv;
+
+    if (size > sizeof(rnd)) {
+        return APR_EINVAL;
+    }
+    rv = apr_generate_random_bytes(rnd, size);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    for (i = 0; i < size; ++i) {
+        s[i] = tbl[rnd[i] & 63];
+    }
+    secure_zero(rnd, sizeof(rnd));
+    return APR_SUCCESS;
 }
 
 static apr_status_t htdbm_make(htdbm_t *htdbm)
@@ -289,6 +308,7 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
     char cpw[MAX_STRING_LEN];
     char salt[9];
 
+    memset(cpw, '\0', sizeof(cpw));
     switch (htdbm->alg) {
         case ALG_APSHA:
             /* XXX cpw >= 28 + strlen(sha1) chars - fixed len SHA */
@@ -296,8 +316,10 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
         break;
 
         case ALG_APMD5:
-            (void) srand((int) time((time_t *) NULL));
-            to64(&salt[0], rand(), 8);
+            if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+                fprintf(stderr, "Unable to generate random salt\n");
+                return APR_EGENERAL;
+            }
             salt[8] = '\0';
             apr_md5_encode((const char *)htdbm->userpass, (const char *)salt,
                             cpw, sizeof(cpw));
@@ -311,17 +333,29 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
 #endif
         break;
 #if (!(defined(WIN32) || defined(TPF) || defined(NETWARE)))
-        case ALG_CRYPT:
-            (void) srand((int) time((time_t *) NULL));
-            to64(&salt[0], rand(), 8);
+        case ALG_CRYPT: {
+            const char *crypted;
+            if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+                fprintf(stderr, "Unable to generate random salt\n");
+                return APR_EGENERAL;
+            }
             salt[8] = '\0';
-            apr_cpystrn(cpw, (char *)crypt(htdbm->userpass, salt), sizeof(cpw) - 1);
+            crypted = crypt(htdbm->userpass, salt);
+            if (!crypted) {
+                fprintf(stderr, "crypt() failed\n");
+                return APR_EGENERAL;
+            }
+            apr_cpystrn(cpw, crypted, sizeof(cpw));
             fprintf(stderr, "CRYPT is now deprecated, use MD5 instead!\n");
+            break;
+        }
 #endif
         default:
         break;
     }
+    secure_zero(htdbm->userpass, strlen(htdbm->userpass));
     htdbm->userpass = apr_pstrdup(htdbm->pool, cpw);
+    secure_zero(cpw, sizeof(cpw));
     return APR_SUCCESS;
 }
 

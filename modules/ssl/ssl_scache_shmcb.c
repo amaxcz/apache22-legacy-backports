@@ -691,9 +691,6 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
                 return NULL;
             }
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
             s_id = SSL_SESSION_get_session_id(pSession);
             s_idlen = SSL_SESSION_get_session_id_length(pSession);
 #else
@@ -702,21 +699,6 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
                 s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
                 s_idlen = (int)tmp_idlen;
             }
-#endif
-#else
-            unsigned int tmp_idlen = 0;
-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
-            s_idlen = (int)tmp_idlen;
-#endif
-#else
-            unsigned int tmp_idlen = 0;
-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
-            s_idlen = (int)tmp_idlen;
-#endif
-#else
-            unsigned int tmp_idlen = 0;
-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
-            s_idlen = (int)tmp_idlen;
 #endif
             if (s_idlen == idlen && memcmp(s_id, id, idlen) == 0) {
                 /* Found the matching session */

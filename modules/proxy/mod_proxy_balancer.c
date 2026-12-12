@@ -774,23 +774,30 @@ static int balancer_handler(request_rec *r)
      */
     if (wsel) {
         const char *val;
+        int locked = 0;
+        if (bsel && bsel->mutex && PROXY_THREAD_LOCK(bsel) == APR_SUCCESS) {
+            locked = 1;
+        }
         if ((val = apr_table_get(params, "lf"))) {
-            int ival = atoi(val);
-            if (ival >= 1 && ival <= 100) {
-                wsel->s->lbfactor = ival;
+            char *endp = NULL;
+            apr_int64_t ival;
+            errno = 0;
+            ival = apr_strtoi64(val, &endp, 10);
+            if (errno == 0 && endp != val && *endp == '\0' && ival >= 1 && ival <= 100) {
+                wsel->s->lbfactor = (int)ival;
                 if (bsel)
                     recalc_factors(bsel);
             }
         }
         if ((val = apr_table_get(params, "wr"))) {
             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
-                strcpy(wsel->s->route, val);
+                apr_cpystrn(wsel->s->route, val, PROXY_WORKER_MAX_ROUTE_SIZ);
             else
                 *wsel->s->route = '\0';
         }
         if ((val = apr_table_get(params, "rr"))) {
             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
-                strcpy(wsel->s->redirect, val);
+                apr_cpystrn(wsel->s->redirect, val, PROXY_WORKER_MAX_ROUTE_SIZ);
             else
                 *wsel->s->redirect = '\0';
         }
@@ -801,12 +808,17 @@ static int balancer_handler(request_rec *r)
                 wsel->s->status &= ~PROXY_WORKER_DISABLED;
         }
         if ((val = apr_table_get(params, "ls"))) {
-            int ival = atoi(val);
-            if (ival >= 0 && ival <= 99) {
-                wsel->s->lbset = ival;
-             }
+            char *endp = NULL;
+            apr_int64_t ival;
+            errno = 0;
+            ival = apr_strtoi64(val, &endp, 10);
+            if (errno == 0 && endp != val && *endp == '\0' && ival >= 0 && ival <= 99) {
+                wsel->s->lbset = (int)ival;
+            }
         }
-
+        if (locked) {
+            PROXY_THREAD_UNLOCK(bsel);
+        }
     }
     if (apr_table_get(params, "xml")) {
         ap_set_content_type(r, "text/xml");

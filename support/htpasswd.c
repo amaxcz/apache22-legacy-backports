@@ -104,46 +104,34 @@ apr_file_t *ftemp = NULL;
 
 #define NL APR_EOL_STR
 
-static void to64(char *s, unsigned long v, int n)
+static void secure_zero(void *p, size_t len)
 {
-    static unsigned char itoa64[] =         /* 0 ... 63 => ASCII - 64 */
-        "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    while (--n >= 0) {
-        *s++ = itoa64[v&0x3f];
-        v >>= 6;
+    volatile unsigned char *vp = (volatile unsigned char *)p;
+    while (len--) {
+        *vp++ = 0;
     }
 }
 
-static void generate_salt(char *s, size_t size)
+static apr_status_t generate_salt(char *s, size_t size)
 {
-    static unsigned char tbl[] =
+    static const unsigned char tbl[] =
         "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     unsigned char rnd[32];
     size_t i;
-    if (size <= sizeof(rnd) && apr_generate_random_bytes(rnd, size) == APR_SUCCESS) {
-        for (i = 0; i < size; ++i) {
-            s[i] = tbl[rnd[i] & 63];
-        }
-        return;
-    }
-    for (i = 0; i < size; ++i) {
-        int idx = (int) (64.0 * rand() / (RAND_MAX + 1.0));
-        s[i] = tbl[idx];
-    }
-}
-
-static apr_status_t seed_rand(void)
-{
-    int seed = 0;
     apr_status_t rv;
-    rv = apr_generate_random_bytes((unsigned char*) &seed, sizeof(seed));
-    if (rv) {
-        apr_file_printf(errfile, "Unable to generate random bytes: %pm" NL, &rv);
+
+    if (size > sizeof(rnd)) {
+        return APR_EINVAL;
+    }
+    rv = apr_generate_random_bytes(rnd, size);
+    if (rv != APR_SUCCESS) {
         return rv;
     }
-    srand(seed);
-    return rv;
+    for (i = 0; i < size; ++i) {
+        s[i] = tbl[rnd[i] & 63];
+    }
+    secure_zero(rnd, sizeof(rnd));
+    return APR_SUCCESS;
 }
 
 static void putline(apr_file_t *f, const char *l)
@@ -180,6 +168,7 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
     else {
         bufsize = sizeof(pwin);
         if (apr_password_get("New password: ", pwin, &bufsize) != 0) {
+            secure_zero(pwin, sizeof(pwin));
             apr_snprintf(record, (rlen - 1), "password too long (>%"
                          APR_SIZE_T_FMT ")", sizeof(pwin) - 1);
             return ERR_OVERFLOW;
@@ -187,12 +176,15 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
         bufsize = sizeof(pwv);
         apr_password_get("Re-type new password: ", pwv, &bufsize);
         if (strcmp(pwin, pwv) != 0) {
+            secure_zero(pwin, sizeof(pwin));
+            secure_zero(pwv, sizeof(pwv));
             apr_cpystrn(record, "password verification error", (rlen - 1));
             return ERR_PWMISMATCH;
         }
         pw = pwin;
-        memset(pwv, '\0', sizeof(pwin));
+        secure_zero(pwv, sizeof(pwv));
     }
+    memset(cpw, '\0', sizeof(cpw));
     switch (alg) {
 
     case ALG_APSHA:
@@ -201,10 +193,11 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
         break;
 
     case ALG_APMD5:
-        if (seed_rand()) {
-            break;
+        if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+            secure_zero(pw, strlen(pw));
+            apr_cpystrn(record, "unable to generate random salt", (rlen - 1));
+            return ERR_INVALID;
         }
-        generate_salt(&salt[0], 8);
         salt[8] = '\0';
 
         apr_md5_encode((const char *)pw, (const char *)salt,
@@ -218,40 +211,55 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
 
 #if (!(defined(WIN32) || defined(NETWARE)))
     case ALG_CRYPT:
-    default:
-        if (seed_rand()) {
-            break;
+    default: {
+        const char *crypted;
+        if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+            secure_zero(pw, strlen(pw));
+            apr_cpystrn(record, "unable to generate random salt", (rlen - 1));
+            return ERR_INVALID;
         }
-        to64(&salt[0], rand(), 8);
         salt[8] = '\0';
 
-        apr_cpystrn(cpw, crypt(pw, salt), sizeof(cpw) - 1);
+        crypted = crypt(pw, salt);
+        if (!crypted) {
+            secure_zero(pw, strlen(pw));
+            apr_cpystrn(record, "crypt() failed", (rlen - 1));
+            return ERR_INVALID;
+        }
+        apr_cpystrn(cpw, crypted, sizeof(cpw));
         if (strlen(pw) > 8) {
             char *truncpw = strdup(pw);
+            if (!truncpw) {
+                secure_zero(pw, strlen(pw));
+                apr_cpystrn(record, "out of memory", (rlen - 1));
+                return ERR_OVERFLOW;
+            }
             truncpw[8] = '\0';
-            if (!strcmp(cpw, crypt(truncpw, salt))) {
+            crypted = crypt(truncpw, salt);
+            if (crypted && !strcmp(cpw, crypted)) {
                 apr_file_printf(errfile, "Warning: Password truncated to 8 characters "
                                 "by CRYPT algorithm." NL);
             }
+            secure_zero(truncpw, strlen(truncpw));
             free(truncpw);
         }
         break;
+    }
 #endif
     }
-    memset(pw, '\0', strlen(pw));
+    secure_zero(pw, strlen(pw));
 
     /*
      * Check to see if the buffer is large enough to hold the username,
-     * hash, and delimiters.
+     * hash, and delimiters ("user:cpw\n\0" = strlen(user) + strlen(cpw) + 3).
      */
-    if ((strlen(user) + 1 + strlen(cpw)) > (rlen - 1)) {
+    if (rlen < 3 || (strlen(user) + strlen(cpw) + 3) > rlen) {
+        secure_zero(cpw, sizeof(cpw));
         apr_cpystrn(record, "resultant record too long", (rlen - 1));
         return ERR_OVERFLOW;
     }
-    strcpy(record, user);
-    strcat(record, ":");
-    strcat(record, cpw);
-    strcat(record, "\n");
+    apr_snprintf(record, rlen, "%s:%s\n", user, cpw);
+    secure_zero(cpw, sizeof(cpw));
     return 0;
 }
 
