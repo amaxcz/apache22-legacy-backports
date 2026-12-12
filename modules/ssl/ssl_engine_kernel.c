@@ -227,6 +227,87 @@ static void ssl_configure_env(request_rec *r, SSLConnRec *sslconn)
 /*
  *  Access Handler
  */
+/* The depth of the certificate chain built for a verification. */
+static int modssl_verified_chain_depth(X509_STORE_CTX *ctx)
+{
+    STACK_OF(X509) *chain = X509_STORE_CTX_get1_chain(ctx);
+    int depth = UNSET;
+
+    if (chain) {
+        depth = sk_X509_num(chain) - 1;
+        sk_X509_pop_free(chain, X509_free);
+    }
+    return depth;
+}
+
+/*
+ * Build the chain of the connection's client certificate again, without
+ * a handshake, to learn its depth (e.g. on a resumed session).
+ */
+static int modssl_client_chain_depth(SSL *ssl, X509 *cert, int partial)
+{
+    X509_STORE *store = SSL_CTX_get_cert_store(SSL_get_SSL_CTX(ssl));
+    X509_STORE_CTX *ctx;
+    int depth = UNSET;
+
+    if (!store || !(ctx = X509_STORE_CTX_new())) {
+        return UNSET;
+    }
+    if (X509_STORE_CTX_init(ctx, store, cert, SSL_get_peer_cert_chain(ssl))
+        && (X509_verify_cert(ctx) > 0 || partial)) {
+        depth = modssl_verified_chain_depth(ctx);
+    }
+    X509_STORE_CTX_free(ctx);
+    ERR_clear_error();
+    return depth;
+}
+
+/*
+ * Check the client certificate of the connection, if any, against the
+ * SSLVerifyDepth which applies to the request.
+ */
+static int ssl_check_client_chain_depth(request_rec *r, SSLSrvConfigRec *sc,
+                                        SSLDirConfigRec *dc,
+                                        SSLConnRec *sslconn, SSL *ssl)
+{
+    int verify = (dc->nVerifyClient != SSL_CVERIFY_UNSET)
+                 ? dc->nVerifyClient : sc->server->auth.verify_mode;
+    int depth = (dc->nVerifyDepth != UNSET)
+                ? dc->nVerifyDepth : sc->server->auth.verify_depth;
+    int chain_depth = sslconn->verified_depth;
+    X509 *cert;
+
+    if (verify == SSL_CVERIFY_UNSET || verify == SSL_CVERIFY_NONE
+        || !(cert = SSL_get_peer_certificate(ssl))) {
+        return OK;
+    }
+
+    if (chain_depth == UNSET) {
+        chain_depth = modssl_client_chain_depth(ssl, cert,
+                                  verify == SSL_CVERIFY_OPTIONAL_NO_CA);
+        sslconn->verified_depth = chain_depth;
+    }
+    X509_free(cert);
+
+    if (chain_depth == UNSET) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "access to %s failed, reason: depth of the client "
+                      "certificate chain could not be determined",
+                      r->filename ? r->filename : r->uri);
+        return HTTP_FORBIDDEN;
+    }
+    if (chain_depth > depth) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "access to %s failed, reason: client certificate "
+                      "chain too long (chain has %d certificates, but "
+                      "maximum allowed are only %d)",
+                      r->filename ? r->filename : r->uri,
+                      chain_depth, depth);
+        return HTTP_FORBIDDEN;
+    }
+    return OK;
+}
+
 int ssl_hook_Access(request_rec *r)
 {
     SSLDirConfigRec *dc         = myDirConfig(r);
@@ -238,7 +319,7 @@ int ssl_hook_Access(request_rec *r)
     apr_array_header_t *requires;
     ssl_require_t *ssl_requires;
     char *cp;
-    int ok, i;
+    int ok, i, ret;
     BOOL renegotiate = FALSE, renegotiate_quick = FALSE;
     X509 *cert;
     X509 *peercert;
@@ -426,31 +507,6 @@ int ssl_hook_Access(request_rec *r)
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                          "Reconfigured cipher suite will force renegotiation");
         }
-    }
-
-    /*
-     * override of SSLVerifyDepth
-     *
-     * The depth checks are handled by us manually inside the verify callback
-     * function and not by OpenSSL internally (and our function is aware of
-     * both the per-server and per-directory contexts). So we cannot ask
-     * OpenSSL about the currently verify depth. Instead we remember it in our
-     * SSLConnRec attached to the SSL* of OpenSSL.  We've to force the
-     * renegotiation if the reconfigured/new verify depth is less than the
-     * currently active/remembered verify depth (because this means more
-     * restriction on the certificate chain).
-     */
-    n = sslconn->verify_depth ?
-        sslconn->verify_depth :
-        (mySrvConfig(handshakeserver))->server->auth.verify_depth;
-    /* determine the new depth */
-    sslconn->verify_depth = (dc->nVerifyDepth != UNSET) ?
-                            dc->nVerifyDepth : sc->server->auth.verify_depth;
-    if (sslconn->verify_depth < n) {
-        renegotiate = TRUE;
-        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                     "Reduced client verification depth will force "
-                     "renegotiation");
     }
 
     /*
@@ -766,6 +822,7 @@ int ssl_hook_Access(request_rec *r)
             }
 
             SSL_set_verify_result(ssl, X509_STORE_CTX_get_error(cert_store_ctx_p));
+            sslconn->verified_depth = modssl_verified_chain_depth(cert_store_ctx_p);
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
             X509_STORE_CTX_cleanup(cert_store_ctx_p);
 #else
@@ -915,6 +972,10 @@ int ssl_hook_Access(request_rec *r)
                 return HTTP_FORBIDDEN;
             }
         }
+    }
+
+    if (OK != (ret = ssl_check_client_chain_depth(r, sc, dc, sslconn, ssl))) {
+        return ret;
     }
 
     /* If we're trying to have the user name set from a client
@@ -1307,7 +1368,12 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
     /* Get verify ingredients */
     int errnum   = X509_STORE_CTX_get_error(ctx);
     int errdepth = X509_STORE_CTX_get_error_depth(ctx);
-    int depth, verify;
+    int depth = UNSET;
+    int verify = SSL_CVERIFY_UNSET;
+
+    if (!sslconn->is_proxy) {
+        sslconn->verified_depth = UNSET;
+    }
 
     /*
      * Log verification information
@@ -1410,6 +1476,10 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
         sslconn->verify_error = X509_verify_cert_error_string(errnum);
 
         ok = FALSE;
+    }
+
+    if (ok && errdepth == 0 && !sslconn->is_proxy) {
+        sslconn->verified_depth = modssl_verified_chain_depth(ctx);
     }
 
     /*

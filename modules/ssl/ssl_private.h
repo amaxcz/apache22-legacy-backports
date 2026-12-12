@@ -369,7 +369,8 @@ typedef struct {
     ssl_shutdown_type_e shutdown_type;
     const char *verify_info;
     const char *verify_error;
-    int verify_depth;
+    int verified_depth;        /* depth of the client certificate chain as
+                                * last verified, UNSET if not known */
     int is_proxy;
     int disabled;
     int non_ssl_request;
