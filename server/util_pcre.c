@@ -162,6 +162,13 @@ AP_DECLARE(int) ap_regexec(const ap_regex_t *preg, const char *string,
                            apr_size_t nmatch, ap_regmatch_t pmatch[],
                            int eflags)
 {
+#ifndef AP_PCRE_MATCH_LIMIT
+#define AP_PCRE_MATCH_LIMIT 250000
+#endif
+#ifndef AP_PCRE_MATCH_LIMIT_RECURSION
+#define AP_PCRE_MATCH_LIMIT_RECURSION 10000
+#endif
+pcre_extra extra;
 int rc;
 int options = 0;
 int *ovector = NULL;
@@ -192,7 +199,17 @@ if (nmatch > 0)
     }
   }
 
-rc = pcre_exec((const pcre *)preg->re_pcre, NULL, string, (int)strlen(string),
+memset(&extra, 0, sizeof(extra));
+#ifdef PCRE_EXTRA_MATCH_LIMIT
+extra.flags |= PCRE_EXTRA_MATCH_LIMIT;
+extra.match_limit = AP_PCRE_MATCH_LIMIT;
+#endif
+#ifdef PCRE_EXTRA_MATCH_LIMIT_RECURSION
+extra.flags |= PCRE_EXTRA_MATCH_LIMIT_RECURSION;
+extra.match_limit_recursion = AP_PCRE_MATCH_LIMIT_RECURSION;
+#endif
+
+rc = pcre_exec((const pcre *)preg->re_pcre, &extra, string, (int)strlen(string),
   0, options, ovector, nmatch * 3);
 
 if (rc == 0) rc = nmatch;    /* All captured slots were filled in */
@@ -223,6 +240,9 @@ else
     case PCRE_ERROR_NOMEMORY: return AP_REG_ESPACE;
 #ifdef PCRE_ERROR_MATCHLIMIT
     case PCRE_ERROR_MATCHLIMIT: return AP_REG_ESPACE;
+#endif
+#ifdef PCRE_ERROR_RECURSIONLIMIT
+    case PCRE_ERROR_RECURSIONLIMIT: return AP_REG_ESPACE;
 #endif
 #ifdef PCRE_ERROR_BADUTF8
     case PCRE_ERROR_BADUTF8: return AP_REG_INVARG;
