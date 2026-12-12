@@ -1,0 +1,126 @@
+cve_id,component,severity,wheezy_status,precise_status,fix_ref,reason_or_notes,nvd_url
+CVE-2006-20001,apache2,High,fixed,fixed,patches/apache2/CVE-2006-20001.patch,mod_dav out-of-bounds read/write via If header,https://nvd.nist.gov/vuln/detail/CVE-2006-20001
+CVE-2011-1176,mpm-itk,Medium,fixed,fixed,2.2.17-01,NiceValue without AssignUserID root fallback; fixed in 2.2.17-01,https://nvd.nist.gov/vuln/detail/CVE-2011-1176
+CVE-2019-10092,apache2,Medium,fixed,fixed,patches/apache2/CVE-2019-10092.patch,mod_proxy limited XSS in error page,https://nvd.nist.gov/vuln/detail/CVE-2019-10092
+CVE-2020-1934,apache2,Medium,fixed,fixed,patches/apache2/CVE-2020-1934.patch,mod_proxy_ftp uninitialized memory read on EPSV,https://nvd.nist.gov/vuln/detail/CVE-2020-1934
+CVE-2020-35452,apache2,High,fixed,fixed,patches/apache2/CVE-2020-35452.patch,mod_auth_digest single-byte stack overflow in nonce,https://nvd.nist.gov/vuln/detail/CVE-2020-35452
+CVE-2021-39275,apache2,Critical,fixed,fixed,patches/apache2/CVE-2021-39275.patch,ap_escape_quotes buffer overflow,https://nvd.nist.gov/vuln/detail/CVE-2021-39275
+CVE-2022-22720,apache2,Critical,fixed,fixed,patches/apache2/CVE-2022-22720.patch,HTTP request smuggling on failed request body discard,https://nvd.nist.gov/vuln/detail/CVE-2022-22720
+CVE-2022-26377,apache2,High,fixed,fixed,patches/apache2/CVE-2022-26377.patch,mod_proxy_ajp request smuggling,https://nvd.nist.gov/vuln/detail/CVE-2022-26377
+CVE-2022-28614,apache2,Medium,fixed,fixed,patches/apache2/CVE-2022-28614.patch,ap_rwrite out-of-bounds read,https://nvd.nist.gov/vuln/detail/CVE-2022-28614
+CVE-2022-28615,apache2,Critical,fixed,fixed,patches/apache2/CVE-2022-28615.patch,ap_strcmp_match out-of-bounds read,https://nvd.nist.gov/vuln/detail/CVE-2022-28615
+CVE-2022-31813,apache2,Critical,fixed,fixed,patches/apache2/CVE-2022-31813.patch,mod_proxy X-Forwarded-* header stripping bypass,https://nvd.nist.gov/vuln/detail/CVE-2022-31813
+CVE-2022-36760,apache2,Critical,fixed,fixed,patches/apache2/CVE-2022-36760.patch,mod_proxy_ajp request smuggling via AJP headers,https://nvd.nist.gov/vuln/detail/CVE-2022-36760
+CVE-2022-37436,apache2,Medium,fixed,fixed,patches/apache2/CVE-2022-37436.patch,mod_proxy HTTP response splitting,https://nvd.nist.gov/vuln/detail/CVE-2022-37436
+CVE-2023-25690,apache2,Critical,fixed,fixed,patches/apache2/CVE-2023-25690.patch,mod_proxy / mod_rewrite HTTP request splitting,https://nvd.nist.gov/vuln/detail/CVE-2023-25690
+CVE-2023-38709,apache2,High,fixed,fixed,patches/apache2/CVE-2023-38709_CVE-2024-42516.patch,HTTP response splitting via Content-Type,https://nvd.nist.gov/vuln/detail/CVE-2023-38709
+CVE-2024-42516,apache2,High,fixed,fixed,patches/apache2/CVE-2023-38709_CVE-2024-42516.patch,HTTP response splitting via Content-Type,https://nvd.nist.gov/vuln/detail/CVE-2024-42516
+CVE-2024-24795,apache2,Medium,fixed,fixed,patches/apache2/CVE-2024-24795.patch,HTTP response splitting across multiple modules,https://nvd.nist.gov/vuln/detail/CVE-2024-24795
+CVE-2024-38474,apache2,Critical,fixed,fixed,patches/apache2/CVE-2024-38474_CVE-2024-38475_CVE-2024-39573.patch,mod_rewrite substitution encoding bypass,https://nvd.nist.gov/vuln/detail/CVE-2024-38474
+CVE-2024-38475,apache2,Critical,fixed,fixed,patches/apache2/CVE-2024-38474_CVE-2024-38475_CVE-2024-39573.patch,mod_rewrite filesystem path confusion,https://nvd.nist.gov/vuln/detail/CVE-2024-38475
+CVE-2024-39573,apache2,High,fixed,fixed,patches/apache2/CVE-2024-38474_CVE-2024-38475_CVE-2024-39573.patch,mod_rewrite ProxyPass SSRF,https://nvd.nist.gov/vuln/detail/CVE-2024-39573
+CVE-2024-38476,apache2,Critical,fixed,fixed,patches/apache2/CVE-2024-38476_CVE-2024-39884_CVE-2024-40725.patch,AddHandler Content-Type confusion (uses r->notes to preserve ABI 20051115),https://nvd.nist.gov/vuln/detail/CVE-2024-38476
+CVE-2024-39884,apache2,High,fixed,fixed,patches/apache2/CVE-2024-38476_CVE-2024-39884_CVE-2024-40725.patch,Source code disclosure via AddType/AddHandler,https://nvd.nist.gov/vuln/detail/CVE-2024-39884
+CVE-2024-40725,apache2,Medium,fixed,fixed,patches/apache2/CVE-2024-38476_CVE-2024-39884_CVE-2024-40725.patch,Partial source disclosure via local content-type,https://nvd.nist.gov/vuln/detail/CVE-2024-40725
+CVE-2024-38477,apache2,High,fixed,fixed,patches/apache2/CVE-2024-38477.patch,mod_proxy crash via null pointer dereference,https://nvd.nist.gov/vuln/detail/CVE-2024-38477
+CVE-2024-43204,apache2,High,fixed,fixed,patches/apache2/CVE-2024-43204.patch,mod_headers untrusted Content-Type spoofing (do not mark Header/RequestHeader Content-Type as trusted),https://nvd.nist.gov/vuln/detail/CVE-2024-43204
+CVE-2025-58098,apache2,Medium,fixed,fixed,patches/apache2/CVE-2025-58098.patch,mod_include: #exec cmd escapes query string when using mod_cgid,https://nvd.nist.gov/vuln/detail/CVE-2025-58098
+CVE-2025-65082,apache2,Medium,fixed,fixed,patches/apache2/CVE-2025-65082.patch,Environment variable override via CGI/SSI,https://nvd.nist.gov/vuln/detail/CVE-2025-65082
+CVE-2025-66200,apache2,Medium,fixed,fixed,patches/apache2/CVE-2025-66200.patch,mod_userdir path traversal / ACL bypass,https://nvd.nist.gov/vuln/detail/CVE-2025-66200
+CVE-2026-28780,apache2,High,fixed,fixed,patches/apache2/CVE-2026-28780.patch,ajp_msg.c ajp_check_msg_header() AJP_HEADER_LEN bounds check,https://nvd.nist.gov/vuln/detail/CVE-2026-28780
+CVE-2026-33006,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-33006.patch,mod_auth_digest constant-time digest/nonce comparison and strict length checks,https://nvd.nist.gov/vuln/detail/CVE-2026-33006
+CVE-2026-33523,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-33523.patch,http_filters.c validate_status_line() status reason phrase validation,https://nvd.nist.gov/vuln/detail/CVE-2026-33523
+CVE-2026-34356,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-34356.patch,proxy_util.c ProxyPassReverseCookie* duplicate Path/Domain reset,https://nvd.nist.gov/vuln/detail/CVE-2026-34356
+CVE-2026-48005,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-48005_CVE-2026-73636_CVE-2026-73637.patch,mod_auth_digest nonce/SHM validation (2.2 directives preserved),https://nvd.nist.gov/vuln/detail/CVE-2026-48005
+CVE-2026-73636,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-48005_CVE-2026-73636_CVE-2026-73637.patch,mod_auth_digest SHM/RMM race and bounds check,https://nvd.nist.gov/vuln/detail/CVE-2026-73636
+CVE-2026-73637,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-48005_CVE-2026-73636_CVE-2026-73637.patch,mod_auth_digest nonce/stale handling,https://nvd.nist.gov/vuln/detail/CVE-2026-73637
+CVE-2026-63292,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-63292_CVE-2026-109163.patch,mod_vhost_alias buffer bounds validation,https://nvd.nist.gov/vuln/detail/CVE-2026-63292
+CVE-2026-109163,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-63292_CVE-2026-109163.patch,mod_vhost_alias 1-byte stack buffer off-by-one,https://nvd.nist.gov/vuln/detail/CVE-2026-109163
+CVE-2026-79768,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-79768.patch,mod_userdir.c off-by-one . and .. username check,https://nvd.nist.gov/vuln/detail/CVE-2026-79768
+CVE-2026-93546,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-93546.patch,mod_dav DBM/PROPPATCH integer overflow and DAV_PROPDB_NS_MAX limit,https://nvd.nist.gov/vuln/detail/CVE-2026-93546
+CVE-2026-135118,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-135118.patch,mod_authnz_ldap AuthLDAPCompareDNOnServer with Require ldap-dn,https://nvd.nist.gov/vuln/detail/CVE-2026-135118
+CVE-2026-130902,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-130902.patch,htcacheclean symlink TOCTOU: refuse root without -u and drop privileges,https://nvd.nist.gov/vuln/detail/CVE-2026-130902
+CVE-2026-140065,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-140065.patch,mod_ssl enforce per-directory SSLVerifyDepth on every request,https://nvd.nist.gov/vuln/detail/CVE-2026-140065
+CVE-2022-25147,apr-util,High,fixed,fixed,patches/apr-util/CVE-2022-25147.patch,Integer overflow / out-of-bounds write in apr_base64,https://nvd.nist.gov/vuln/detail/CVE-2022-25147
+CVE-2025-49506,apr-util,Medium,fixed,fixed,patches/apr-util/CVE-2025-49506.patch,Constant-time password hash comparison in apr_password_validate(),https://nvd.nist.gov/vuln/detail/CVE-2025-49506
+CVE-2026-32327,apr-util,Critical,fixed,fixed,patches/apr-util/CVE-2026-32327.patch,Stack recursion in apr_xml_quote_elem() (mod_dav),https://nvd.nist.gov/vuln/detail/CVE-2026-32327
+CVE-2026-34502,apr-util,High,fixed,fixed,patches/apr-util/CVE-2026-34502.patch,apr_memcache heap buffer overflow bounds validation,https://nvd.nist.gov/vuln/detail/CVE-2026-34502
+CVE-2012-3526,libapache2-mod-rpaf,Medium,fixed,fixed,patches/mod_rpaf/01-compat-0.6-and-hardening.patch,Multiple X-Forwarded-For headers DoS; fixed in gnif 0.8.4 base,https://nvd.nist.gov/vuln/detail/CVE-2012-3526
+CVE-2026-85091,zlib,High,fixed,fixed,embedded zlib 1.4,gzwrite() heap overflow (unused by mod_deflate/mod_ssl); upgraded to zlib 1.4,https://nvd.nist.gov/vuln/detail/CVE-2026-85091
+CVE-2026-4738,zlib,Medium,not_affected,not_affected,embedded zlib 1.4,contrib/infback9 excluded from build; upgraded to zlib 1.4 for scanner hygiene,https://nvd.nist.gov/vuln/detail/CVE-2026-4738
+THM-ZLIB-001,zlib,High,fixed,fixed,embedded zlib 1.4,inflateGetDictionary() OOB write (unused); fixed in zlib 1.4,https://github.com/madler/zlib/releases/tag/v1.4
+TOB-ZLIB-004,zlib,Medium,fixed,fixed,embedded zlib 1.4,inflateSync() 1-byte window overflow (unused); fixed in zlib 1.4,https://github.com/madler/zlib/releases/tag/v1.4
+TOB-ZLIB-013,zlib,Medium,fixed,fixed,embedded zlib 1.4,deflatePrime() OOB write (unused); fixed in zlib 1.4,https://github.com/madler/zlib/releases/tag/v1.4
+TOB-ZLIB-014,zlib,Medium,fixed,fixed,embedded zlib 1.4,inflatePrime() OOB read (unused); fixed in zlib 1.4,https://github.com/madler/zlib/releases/tag/v1.4
+CVE-2026-137992,expat,High,fixed,fixed,patches/expat/02-CVE-2026-137992-pr1537.patch,Quadratic CPU DoS in defineAttribute() (PR #1537),https://nvd.nist.gov/vuln/detail/CVE-2026-137992
+CVE-2026-141595,expat,High,fixed,fixed,patches/expat/01-CVE-2026-141595-pr1535.patch,Quadratic CPU DoS in storeAtts() (PR #1535),https://nvd.nist.gov/vuln/detail/CVE-2026-141595
+CVE-2026-141596,expat,High,fixed,fixed,patches/expat/04-CVE-2026-141596-pr1545.patch,CDATA suspend/resume processor state confusion in doContent() (PR #1545),https://nvd.nist.gov/vuln/detail/CVE-2026-141596
+CVE-2026-139881,expat,Medium,fixed,fixed,patches/expat/03-CVE-2026-139881-pr1542.patch,/dev/urandom short read (PR #1542) + SYS_getrandom runtime fallback for newer kernels,https://nvd.nist.gov/vuln/detail/CVE-2026-139881
+CVE-2026-137951,expat,Medium,not_affected,not_affected,embedded expat 2.11.0,Requires XML_GE=0 and XML_UNICODE (disabled in UTF-8 build),https://nvd.nist.gov/vuln/detail/CVE-2026-137951
+CVE-2022-1586,pcre,Critical,not_affected,not_affected,embedded pcre 8.45,JIT-only OOB read in compile_xclass_matchingpath(); built with --disable-jit,https://nvd.nist.gov/vuln/detail/CVE-2022-1586
+CVE-2022-1587,pcre,High,not_affected,not_affected,embedded pcre 8.45,JIT-only OOB read in get_recurse_data_length(); built with --disable-jit,https://nvd.nist.gov/vuln/detail/CVE-2022-1587
+CVE-2022-41409,pcre,Low,not_affected,not_affected,embedded pcre 8.45,Affects PCRE2 pcre2test CLI only,https://nvd.nist.gov/vuln/detail/CVE-2022-41409
+CVE-2023-5678,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,DH key check DoS (TLS unaffected); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2023-5678
+CVE-2024-0727,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,PKCS#12 NULL deref; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-0727
+CVE-2024-2511,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,TLS 1.3 session cache memory growth; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-2511
+CVE-2024-4603,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,DSA parameter check DoS; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-4603
+CVE-2024-4741,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,SSL_free_buffers UAF (unused by mod_ssl); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-4741
+CVE-2024-5535,openssl,High,fixed,fixed,embedded openssl 1.1.1zh,NPN SSL_select_next_proto OOB read; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-5535
+CVE-2024-6119,openssl,Medium,not_affected,not_affected,embedded openssl 1.1.1zh,EAI GEN_OTHERNAME check introduced in OpenSSL 3.0+; 1.1.1zh checks gen->type == check_type,https://nvd.nist.gov/vuln/detail/CVE-2024-6119
+CVE-2024-9143,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,GF(2^m) EC API; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-9143
+CVE-2024-13176,openssl,Low,fixed,fixed,embedded openssl 1.1.1zh,ECDSA/SM2 timing side-channel; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2024-13176
+CVE-2025-9230,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,CMS PWRI OOB write (also disabled via no-cms); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-9230
+CVE-2025-9232,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,HTTP client no_proxy OOB read; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-9232
+CVE-2025-68160,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,BIO_f_linebuffer heap OOB write; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-68160
+CVE-2025-69418,openssl,Low,fixed,fixed,embedded openssl 1.1.1zh,Fixed in kzalewski 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-69418
+CVE-2025-69419,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,Fixed in kzalewski 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-69419
+CVE-2025-69420,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,Fixed in kzalewski 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-69420
+CVE-2025-69421,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,PKCS#12 NULL deref; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2025-69421
+CVE-2026-22795,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,Fixed in kzalewski 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-22795
+CVE-2026-22796,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,PKCS#7 parsing; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-22796
+CVE-2026-28387,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,DANE client UAF (unused); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-28387
+CVE-2026-28388,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,Delta CRL NULL deref; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-28388
+CVE-2026-28389,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,CMS KeyAgreeRecipientInfo (also disabled via no-cms); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-28389
+CVE-2026-28390,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,CMS KeyTransportRecipientInfo (also disabled via no-cms); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-28390
+CVE-2026-34180,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,ASN.1 >2GB length truncation on 64-bit Unix; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-34180
+CVE-2026-42766,openssl,Medium,fixed,fixed,embedded openssl 1.1.1zh,CMS PWRI NULL deref (also disabled via no-cms); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-42766
+CVE-2026-45447,openssl,High,fixed,fixed,embedded openssl 1.1.1zh,PKCS7_verify() heap UAF; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-45447
+CVE-2026-7383,openssl,High,fixed,fixed,embedded openssl 1.1.1zh,ASN1_mbstring_ncopy() integer overflow; fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-7383
+CVE-2026-9076,openssl,Low,fixed,fixed,embedded openssl 1.1.1zh,CMS PWRI OOB read (also disabled via no-cms); fixed in 1.1.1zh,https://nvd.nist.gov/vuln/detail/CVE-2026-9076
+CVE-2026-63072,openssl,High,not_affected,not_affected,embedded openssl 1.1.1zh,CMS unwrap heap corruption; built with no-cms,https://nvd.nist.gov/vuln/detail/CVE-2026-63072
+CVE-2026-35189,openssl,High,fixed,fixed,patches/openssl/01-CVE-2026-35189-crldp-defer.patch,Defer relative CRLDP name computation in X.509 caching (from OpenSSL 3.5.9),https://nvd.nist.gov/vuln/detail/CVE-2026-35189
+CVE-2026-54872,openssl,Medium,fixed,fixed,patches/openssl/02-CVE-2026-54872-ec-ladder-consttime.patch,Constant-time scalar padding in ec_scalar_mul_ladder() (from OpenSSL 3.5.9),https://nvd.nist.gov/vuln/detail/CVE-2026-54872
+CVE-2026-75806,openssl,Medium,fixed,fixed,patches/openssl/03-CVE-2026-75806-tls12-aead-len.patch,Reject undersized TLS 1.2 AEAD records before internal error alert (from OpenSSL 3.5.9),https://nvd.nist.gov/vuln/detail/CVE-2026-75806
+CVE-2026-77696,openssl,Medium,not_affected,not_affected,embedded openssl 1.1.1zh,SM2 signature generation only; built with no-sm2,https://nvd.nist.gov/vuln/detail/CVE-2026-77696
+CVE-2026-84782,openssl,High,not_affected,not_affected,embedded openssl 1.1.1zh,DTLS retransmission heap disclosure; built with no-dtls,https://nvd.nist.gov/vuln/detail/CVE-2026-84782
+CVE-2026-84786,openssl,Medium,not_affected,not_affected,embedded openssl 1.1.1zh,Non-SMTP DANE TLS clients only (unused by mod_ssl/ab),https://nvd.nist.gov/vuln/detail/CVE-2026-84786
+CVE-2026-107493,openssl,Medium,not_affected,not_affected,embedded openssl 1.1.1zh,PEM_X509_INFO_read_bio() non-NULL stack only (mod_ssl passes NULL),https://nvd.nist.gov/vuln/detail/CVE-2026-107493
+CVE-2026-107496,openssl,Medium,fixed,fixed,patches/openssl/04-CVE-2026-107496-ec-group-order.patch,Reject invalid EC group order <= 1 during key generation (from OpenSSL 3.5.10),https://nvd.nist.gov/vuln/detail/CVE-2026-107496
+CVE-2026-54874,openssl,Low,not_affected,not_affected,embedded openssl 1.1.1zh,DTLS future-epoch record buffering; built with no-dtls,https://nvd.nist.gov/vuln/detail/CVE-2026-54874
+CVE-2026-136280,apache2,Medium,not_affected,not_affected,apache 2.2.22 event MPM,defer_linger_chain UAF introduced in 2.4.28; absent in 2.2.22 event MPM,https://nvd.nist.gov/vuln/detail/CVE-2026-136280
+CVE-2026-119618,apache2,High,not_affected,not_affected,apache 2.2.22,mod_http2 only; HTTP/2 module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-119618
+CVE-2026-137827,apache2,Medium,not_affected,not_affected,apache 2.2.22,mod_http2 only; HTTP/2 module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-137827
+CVE-2026-138782,apache2,Medium,not_affected,not_affected,apache 2.2.22,mod_http2 only; HTTP/2 module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-138782
+CVE-2026-138785,apache2,Medium,not_affected,not_affected,apache 2.2.22,mod_http2 only; HTTP/2 module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-138785
+CVE-2026-128881,apache2,Medium,not_affected,not_affected,apache 2.2.22,mod_authn_socache only; module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-128881
+CVE-2026-106165,apache2,Medium,not_affected,not_affected,apache 2.2.22,mod_ssl + mod_http2 only; HTTP/2 module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-106165
+CVE-2026-130807,apache2,Medium,not_affected,not_affected,apache 2.2.22,mod_ssl + mod_http2 only; HTTP/2 module does not exist in Apache 2.2,https://nvd.nist.gov/vuln/detail/CVE-2026-130807
+CVE-2026-56153,apache2,High,fixed,fixed,patches/apache2/CVE-2026-56153.patch,mod_charset_lite out-of-bounds write in finish_partial_char(),https://nvd.nist.gov/vuln/detail/CVE-2026-56153
+CVE-2026-56154,apache2,Critical,fixed,fixed,patches/apache2/CVE-2026-56154.patch,mod_rewrite lookahead (LA-U:/LA-F:) ctx->vary_this UAF fix,https://nvd.nist.gov/vuln/detail/CVE-2026-56154
+CVE-2026-42356,apache2,Medium,fixed,fixed,patches/apache2/CVE-2026-42356.patch,Do not propagate trusted Content-Type across internal redirects,https://nvd.nist.gov/vuln/detail/CVE-2026-42356
+CVE-2026-42528,apache2,High,fixed,fixed,patches/apache2/CVE-2026-42528.patch,mod_dav dav_get_timeout() apr_strtoi64() and time_t overflow guard,https://nvd.nist.gov/vuln/detail/CVE-2026-42528
+CVE-2026-121991,apache2,High,fixed,fixed,patches/apache2/CVE-2026-121991.patch,mod_ssl link request_rec to SSL only during ssl_hook_Access() and reject unexpected client certs,https://nvd.nist.gov/vuln/detail/CVE-2026-121991
+CVE-2023-49582,apr,Medium,fixed,fixed,patches/apr/CVE-2023-49582.patch,Unix named shared memory created with lax 0644/APR_OS_DEFAULT permissions instead of 0600,https://nvd.nist.gov/vuln/detail/CVE-2023-49582
+CVE-2017-12613,apr,High,fixed,fixed,packaging/precise/apr-CVE-2017-12613.patch,apr_time_exp*() out-of-bounds read on invalid tm_mon (inherited in Wheezy 1.4.6-3+deb7u2; backported to Precise 1.4.6-1),https://nvd.nist.gov/vuln/detail/CVE-2017-12613
+CVE-2022-24963,apr,Critical,not_affected,not_affected,not_affected,apr_encode integer overflow only affects APR 1.7.0 (not present in APR 1.4.6),https://nvd.nist.gov/vuln/detail/CVE-2022-24963
+CVE-2022-28331,apr,Critical,not_affected,not_affected,not_affected,Windows-only apr_socket_sendv() overflow (not applicable to Linux amd64),https://nvd.nist.gov/vuln/detail/CVE-2022-28331
+CVE-2025-23048,apache2,Medium,fixed,fixed,patches/apache2/hardening-audit-fixes-7.patch,mod_ssl enforce per-vhost CA checks on reused/TLS 1.3 sessions and add SSLProtocol TLSv1.3 control,https://nvd.nist.gov/vuln/detail/CVE-2025-23048
+CVE-2024-47252,apache2,Medium,fixed,fixed,patches/apache2/hardening-audit-fixes-7.patch,mod_ssl escape SSL log handler outputs via ap_escape_logitem(),https://nvd.nist.gov/vuln/detail/CVE-2024-47252
+CVE-2024-38473,apache2,Medium,not_affected,not_affected,patches/apache2/CVE-2024-38474_CVE-2024-38475_CVE-2024-39573.patch,Windows/OS2 AP_IS_SLASH extraction only; Linux equivalent *newuri == '/' already enforced by CVE-2024-39573,https://nvd.nist.gov/vuln/detail/CVE-2024-38473
+CVE-2025-49812,apache2,Medium,not_affected,not_affected,apache 2.2.22 mod_ssl.c,ssl_hook_Upgrade handler is disabled/commented out in Apache 2.2.22 mod_ssl,https://nvd.nist.gov/vuln/detail/CVE-2025-49812
+CVE-2017-12618,apr-util,High,fixed,fixed,packaging/precise/apr-util-CVE-2017-12618.patch,apr_brigade_vprintf() integer overflow/OOB read (inherited in Wheezy 1.4.1-3+deb7u1; backported to Precise 1.3.12+dfsg-3),https://nvd.nist.gov/vuln/detail/CVE-2017-12618
+CVE-2026-29169,apache2,High,fixed,fixed,patches/apache2/CVE-2026-29169.patch,mod_dav_lock indirect lock NULL pointer dereference in dav_generic_refresh_locks(),https://nvd.nist.gov/vuln/detail/CVE-2026-29169
+CVE-2026-59797,apache2,High,fixed,fixed,patches/apache2/CVE-2026-59797.patch,mod_ssl disallow file() expression function in .htaccess SSLRequire context,https://nvd.nist.gov/vuln/detail/CVE-2026-59797
+CVE-2026-34032,apache2,High,fixed,fixed,patches/apache2/hardening-audit-fixes-2.patch,ajp_msg_get_string() bounds check on AJP string length and NUL terminator,https://nvd.nist.gov/vuln/detail/CVE-2026-34032
+CVE-2026-33857,apache2,Medium,fixed,fixed,patches/apache2/hardening-audit-fixes-2.patch,ajp_msg_get_string() integer overflow / out-of-bounds read protection,https://nvd.nist.gov/vuln/detail/CVE-2026-33857
+CVE-2026-34059,apache2,Medium,fixed,fixed,patches/apache2/hardening-audit-fixes-2.patch,ajp_msg_get_string() AJP message string validation,https://nvd.nist.gov/vuln/detail/CVE-2026-34059

@@ -1,0 +1,17 @@
+Package: apache2-doc
+Version: 2.2.22-20+amaxcz.20261212.1514
+Architecture: all
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 12473
+Section: doc
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server documentation
+ This package provides the documentation for Apache 2. For more details
+ see the apache2 package description.
+Source: apache2
+Filename: pool/main/a/apache2-doc/apache2-doc_2.2.22-20+amaxcz.20261212.1514_all.deb
+Size: 1777592
+MD5sum: 6d783e550799ccd8459543c70044f3df
+SHA1: ffcd36b859bea7c6b89feaf19219b1f880e79701
+SHA256: 7adbd7168feb946dddde6e65f89d3d0b4355ae710ff59d18416e2822ebaf71f7

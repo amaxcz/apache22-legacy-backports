@@ -1,0 +1,20 @@
+Package: apache2-doc
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: all
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 12472
+Section: doc
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server documentation
+ This package provides the documentation for Apache 2. For more details
+ see the apache2 package description.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-doc/apache2-doc_2.2.22-10+amaxcz.20261212.1514_all.deb
+Size: 2703260
+MD5sum: 61cd7c489fb78d355542a74b09fbc1a8
+SHA1: d7dd328cbd81317c2f90456126426926aff2c4a8
+SHA256: 5330942611707bde313d07f76afff80201834b46e3b9bf2862b5a6fb0e7d073c

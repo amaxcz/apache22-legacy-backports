@@ -1,0 +1,5 @@
+Origin: apache22-legacy-backports
+Label: Apache 2.2 Legacy Backports
+Archive: wheezy
+Component: main
+Architecture: all

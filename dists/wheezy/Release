@@ -1,0 +1,37 @@
+Origin: apache22-legacy-backports
+Label: Apache 2.2 Legacy Backports
+Suite: wheezy
+Codename: wheezy
+Date: Sat, 12 Dec 2026 15:17:52 GMT
+Valid-Until: Fri, 12 Mar 2027 15:17:52 GMT
+Architectures: all amd64
+Components: main
+Description: Security-hardened Apache HTTP Server 2.2.22 and APR-util packages for Debian 7 Wheezy and Ubuntu 12.04 Precise.
+Acquire-By-Hash: yes
+MD5Sum:
+ 1712a92a7b9560bf80f294880d520e54              671 main/binary-all/Packages
+ 9656a4f6e5b688af2f3473f8ad774510              432 main/binary-all/Packages.gz
+ 01ad0bc9789eb1dab4cd9bf340e30711              508 main/binary-all/Packages.xz
+ 839ac2d9ad4ceb4129a8d55ba0bcc9ee              119 main/binary-all/Release
+ c5b5c0054065dae91560c81b97644738            29119 main/binary-amd64/Packages
+ 1f3ae34744a60355e79078293e0fd9a2             6920 main/binary-amd64/Packages.gz
+ c8248fd5ce0c4c233b2baae7c92b6c3d             6532 main/binary-amd64/Packages.xz
+ 4f57d4d742c6734cb0dce83ed23a9f91              121 main/binary-amd64/Release
+SHA1:
+ 3215ce8f8b53d8a4f8f9ca01bb044129c62ef095              671 main/binary-all/Packages
+ 6e80857de2a6bb1b537e8bbf66282ae09bcb4a59              432 main/binary-all/Packages.gz
+ d665075ed62c1b01d7c6e09327d8c71cf83cd901              508 main/binary-all/Packages.xz
+ a4fff1361559a8da0d8c20c6838aaf848f2ca910              119 main/binary-all/Release
+ 971842117a8c853f8b79ed6a97b5b802df97e710            29119 main/binary-amd64/Packages
+ c8ee1f1cdbc318093680c13befa21e1e70410911             6920 main/binary-amd64/Packages.gz
+ f9a03bb3c82c90ad57269957669fdec1b40c10eb             6532 main/binary-amd64/Packages.xz
+ c15dd151872c308214de03b45019d8eb8af274f9              121 main/binary-amd64/Release
+SHA256:
+ 113887b621000a5bf31df342b8bdd814ea895e21dfc9de8b7d09c2ad70d2afbb              671 main/binary-all/Packages
+ a27358e2dae6a468c8e69d493fbfd6b0914cdb41af9c366ecd74999e5ddbe480              432 main/binary-all/Packages.gz
+ 0d44c2de4d8f4f16de3719c5db0a656744b7245205e36c9b4b5a9c3a3f15947c              508 main/binary-all/Packages.xz
+ b099b98486501646643de9a061d9c943b76f5b11aa2d89aec672c6e190af9d62              119 main/binary-all/Release
+ 312fdb34f2f3b6a1f75ed70e52ab352eff778b1fe6aee54eaa1ddc2cbad07515            29119 main/binary-amd64/Packages
+ 52f71fa82d06bd6bcc8814d945e51387b1e9f3e5295ce2b856e18ea2c27130f0             6920 main/binary-amd64/Packages.gz
+ 3966c6bf3be5bf3bcd60c2a8095a1018664ea8e230cc9085c1c401037614f3bc             6532 main/binary-amd64/Packages.xz
+ 33b4142a899e2a28fe98e037475d42d10765f3c3e1c885f8877156489893c50b              121 main/binary-amd64/Release

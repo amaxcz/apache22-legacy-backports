@@ -1,0 +1,56 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: apache22-legacy-backports
+Label: Apache 2.2 Legacy Backports
+Suite: precise
+Codename: precise
+Date: Sat, 12 Dec 2026 15:17:52 GMT
+Valid-Until: Fri, 12 Mar 2027 15:17:52 GMT
+Architectures: all amd64
+Components: main
+Description: Security-hardened Apache HTTP Server 2.2.22 and APR-util packages for Debian 7 Wheezy and Ubuntu 12.04 Precise.
+Acquire-By-Hash: yes
+MD5Sum:
+ a1463fc28528498dd00f28e9f2379a27              897 main/binary-all/Packages
+ 6b9c13d3fe79efb420121a2f50ec55f4              528 main/binary-all/Packages.gz
+ c06df03bbba70199743f4522fc7f2105              604 main/binary-all/Packages.xz
+ 63d9b3e4a6af3092dd0194da87d300eb              120 main/binary-all/Release
+ e2cdd13256fa100202bbe095620b24d1            31210 main/binary-amd64/Packages
+ 9fe8ad613b719a3c81076f4781655613             6878 main/binary-amd64/Packages.gz
+ f93c912d1613667ddbb15865c0e0620d             6468 main/binary-amd64/Packages.xz
+ 9c9fca8e1739393f7619c7dc7597b9db              122 main/binary-amd64/Release
+SHA1:
+ 8ff654239e46d337e042cf0381b22f6ea35ddd3e              897 main/binary-all/Packages
+ 8071d91a647943e71327be6da20a5703a9f5d0cb              528 main/binary-all/Packages.gz
+ 62dfcd9a6a02a4681f90a48210de31887761bf51              604 main/binary-all/Packages.xz
+ fddbaa9bddb5b768cf285ea927e61ab4499f51b9              120 main/binary-all/Release
+ 55968cafdad538b7bb4ea52384206190da5a05dd            31210 main/binary-amd64/Packages
+ 7779799f757240554a44cb9e1a5117a189575385             6878 main/binary-amd64/Packages.gz
+ 520f809433bcb38ab458d87834a6b8305ad83750             6468 main/binary-amd64/Packages.xz
+ ec1f23ba41329ce4ba2f4c4dc6ee78a6a08f2757              122 main/binary-amd64/Release
+SHA256:
+ 82fe88d2e473afa867cfb55281d68234178697b7183d90e46c0db48da658ecc2              897 main/binary-all/Packages
+ 99342661919751a426ceb85a575e145b666b7a7d33d580367b231e93deb5941b              528 main/binary-all/Packages.gz
+ 003bb9ed91136b465c134a32725c60774fbad9198f82a5f96a63f1ba9d077fd2              604 main/binary-all/Packages.xz
+ 1e4dd3c03532b6fb4a1330505d22629442d4743a1ac0414fda8e673b25be624e              120 main/binary-all/Release
+ 6cfe2323d67e1ab43f3abd58792d69139055f504975ea5f769df6e7a5fde7f0d            31210 main/binary-amd64/Packages
+ b890c47b729a98fc5b50af5298195acdfceb43c518ba89759d4281d84af514e7             6878 main/binary-amd64/Packages.gz
+ 7fe41ae721f76dc26cbca629d2c733a9e8ab3a15255c19d540fd1dd4527f1d38             6468 main/binary-amd64/Packages.xz
+ 294e4049aad925de6263aec0268eb96c38d1f7fc14d6906b6fda4e3f1a9dbfcb              122 main/binary-amd64/Release
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEjdqmn95sK4p20e68bJcDyYfovkcFAmsdZaEACgkQbJcDyYfo
+vkcqUxAAg0Tg9rwiVBbRSwjM2kH9wbN4KC2nvAtG40cKuONz7caqOhRZzPi/k8Yn
+p+xnWyvgiT0Tli85kk9mYvuD0ec4cBNDEebT226nHHPmiQ32ZbZWVJnSUtT+3Iti
+vzEXeYAG+4YLLOIa62admDs9s+lwGRmaf4VtKvMDiUTJqtP+BS53togpKBPwOAwW
+09J+JhgXnQLmpj6kfhqp0XO1p5wDq1wS2Qvxhp5l70teejTIfCBO91aPKDOEgLFZ
+TOSH/7PQ8Yp8Ha3OD5yDmaYF5zjKrD68PMnb0f6WOoDpFzSkChaoYJ8GnMKihTxM
+jHp3r8ce8SMhav55Z0SEETLePGSS0c+1V32D0l3PMnRAhqTh7+Nrrsybh/VJPJvv
+sp5iD+GF/Y7tZIRYThJmgzm5EEZZQn3Wognn6blhcQLqRiC9q36c+eXFKB8QR1Zc
+IpAx0FJSZb3cQrVO5ULDBV7vORZsyf9fYy1rtKiv+Mp35tpwvM6RzRv/YYjdJ93C
+8Yq5Y+dX7i/Q8Fy2onJsYyKPI8dK5+y70KuobGxUqgweSVKCylWMUoa9b/2T2xK2
+H3MotCo8C0+ZMIh0up9NohWDqL2IbdaNP3Gz0WvbYUQrX+bYNCVojWyAzcpFC6W+
+N7DftdZmUlU6lvDQmIFI8AKuK2X9k3QKMG+yvmcxkImX9CIlhcs=
+=CFcL
+-----END PGP SIGNATURE-----

@@ -1,0 +1,678 @@
+Package: apache2
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 29
+Depends: apache2-mpm-worker (= 2.2.22-10+amaxcz.20261212.1514) | apache2-mpm-prefork (= 2.2.22-10+amaxcz.20261212.1514) | apache2-mpm-event (= 2.2.22-10+amaxcz.20261212.1514) | apache2-mpm-itk (= 2.2.22-10+amaxcz.20261212.1514), apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514)
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server metapackage
+ The Apache Software Foundation's goal is to build a secure, efficient and
+ extensible HTTP server as standards-compliant open source software. The
+ result has long been the number one web server on the Internet.
+ .
+ It features support for HTTPS, virtual hosting, CGI, SSI, IPv6, easy
+ scripting and database integration, request/response filtering, many
+ flexible authentication schemes, and more.
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2/apache2_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 1504
+MD5sum: 7a7525021756738520245c938980e52a
+SHA1: 7b687584505ed5e21f51f2bf62893c94206d7e9d
+SHA256: 31f2a11408127dc6c4fc76f615b6ee20c527fd4c0efc3eaa97e6c40ff5eb0103
+
+Package: apache2-doc
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: all
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 12472
+Section: doc
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server documentation
+ This package provides the documentation for Apache 2. For more details
+ see the apache2 package description.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-doc/apache2-doc_2.2.22-10+amaxcz.20261212.1514_all.deb
+Size: 2703260
+MD5sum: 61cd7c489fb78d355542a74b09fbc1a8
+SHA1: d7dd328cbd81317c2f90456126426926aff2c4a8
+SHA256: 5330942611707bde313d07f76afff80201834b46e3b9bf2862b5a6fb0e7d073c
+
+Package: apache2-mpm-event
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 55
+Depends: apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514), apache2.2-bin (= 2.2.22-10+amaxcz.20261212.1514)
+Conflicts: apache2-common, apache2-mpm
+Provides: apache2, apache2-mpm, httpd, httpd-cgi
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server - event driven model
+ Each Apache Multi-Processing Module provides a different "flavor" of
+ web server binary, compiled with a different processing model.
+ .
+ The event MPM is designed to allow more requests to be served
+ simultaneously by passing off some processing work to supporting
+ threads, freeing up the main threads to work on new requests. It is
+ especially suitable for sites that see extensive KeepAlive traffic.
+ .
+ This MPM is experimental and less tested than the worker and prefork MPMs.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-mpm-event/apache2-mpm-event_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 2384
+MD5sum: 51be49f2b2fd5be90942582d6f7a4453
+SHA1: c2935c1be6969579081b0fdf1b0a486b6c6fb638
+SHA256: 17198dc29f96878729bd2a4409bbd76e3d4296a0ef31f4e6b982e2baa0df6115
+
+Package: apache2-mpm-itk
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 55
+Depends: apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514), apache2.2-bin (= 2.2.22-10+amaxcz.20261212.1514)
+Conflicts: apache2-common, apache2-mpm
+Provides: apache2, apache2-mpm, httpd, httpd-cgi
+Section: httpd
+Priority: extra
+Homepage: http://httpd.apache.org/
+Description: multiuser MPM for Apache 2.2
+ The ITK Multi-Processing Module (MPM) works in about the same way as the
+ classical "prefork" module (that is, without threads), except that it allows
+ you to constrain each individual vhost to a particular system user. This
+ allows you to run several different web sites on a single server without
+ worrying that they will be able to read each others' files. This is a
+ third-party MPM that is not included in the normal Apache httpd.
+ .
+ Please note that this MPM is somewhat less tested than the MPMs that come with
+ Apache itself.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-mpm-itk/apache2-mpm-itk_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 2404
+MD5sum: 6222aae61cb3ee5c96ca62e5632d7f3b
+SHA1: b4fbac574bf4c02df2192d1abee73b003f768acb
+SHA256: 4179c877613cee605126fab0a128ff415bd6fdba5901ee7ed5ca0e9f548716a4
+
+Package: apache2-mpm-prefork
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 55
+Depends: apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514), apache2.2-bin (= 2.2.22-10+amaxcz.20261212.1514)
+Conflicts: apache2-common, apache2-mpm
+Provides: apache2, apache2-mpm, httpd, httpd-cgi
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server - traditional non-threaded model
+ Each Apache Multi-Processing Module provides a different "flavor" of
+ web server binary, compiled with a different processing model.
+ .
+ The prefork MPM provides a non-threaded implementation using a variable
+ number of processes where each process handles only one connection
+ at the same time. It is not as fast as threaded models, but is considered to
+ be more stable. It is appropriate for sites that need to maintain
+ compatibility with non-thread-safe libraries, and is the best MPM for
+ isolating each request, so that a problem with a single request will not
+ affect any other.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-mpm-prefork/apache2-mpm-prefork_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 2426
+MD5sum: 294d5d0dbd133da7d1e3e759a6eda4f4
+SHA1: 1b93e9959b8551b40603ab14708b2decedddaa0e
+SHA256: 17b01c767c34c5d5efe9e4fd24484de25ff352c21f2e6e0657e3394c14b63e19
+
+Package: apache2-mpm-worker
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 55
+Depends: apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514), apache2.2-bin (= 2.2.22-10+amaxcz.20261212.1514)
+Conflicts: apache2-common, apache2-mpm
+Provides: apache2, apache2-mpm, httpd, httpd-cgi
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server - high speed threaded model
+ Each Apache Multi-Processing Module provides a different "flavor" of
+ web server binary, compiled with a different processing model.
+ .
+ The worker MPM provides the default threaded implementation. It is
+ recommended especially for high-traffic sites because it is faster
+ and has a smaller memory footprint than the traditional prefork MPM.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-mpm-worker/apache2-mpm-worker_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 2314
+MD5sum: ae5f29432b78da2755a21eb8a85fd8cb
+SHA1: bb262c6d639d687dcbbe5e5ae2209fdda86ccc51
+SHA256: be295cfba71ec416613fc63bb7ecda6b67ab987e349cfdb4fc994a119dd64da9
+
+Package: apache2-prefork-dev
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 584
+Depends: apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514), openssl, libaprutil1-dev
+Conflicts: apache2-threaded-dev
+Section: httpd
+Priority: extra
+Homepage: http://httpd.apache.org/
+Description: Apache development headers - non-threaded MPM
+ This package provides the development headers and apxs2 binary for
+ apache2-mpm-prefork; see the apache2 package description for more details.
+ .
+ This should only be used when you absolutely *must* support a non-threaded
+ environment (for PHP, for example).
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-prefork-dev/apache2-prefork-dev_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 140086
+MD5sum: 0dce29a35afd9a66ee68aadbdbbe5a58
+SHA1: c029287844cfccc526c52994a819fcfe3dfcafec
+SHA256: 5df1d38688db5ecd56982090e48e2408ee029559a28088e98de4e08b046df4b4
+
+Package: apache2-suexec
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 141
+Depends: libc6 (>= 2.3.4), apache2.2-common
+Conflicts: apache-common, apache2-suexec
+Replaces: apache2-suexec
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Standard suexec program for Apache 2 mod_suexec
+ Provides the standard suexec helper program for mod_suexec. This version is
+ compiled with document root /var/www and userdir suffix public_html. If you
+ need different settings, use the package apache2-suexec-custom.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-suexec/apache2-suexec_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 68366
+MD5sum: 0f6362c93c2f5f251cacd8334210c8e2
+SHA1: 920408c2f10c6b3dbaee1c2ee09a40c63e93cf1c
+SHA256: 7f4ddba4e91c0f4bb6efe6e3207eb0e8709cfa6c7a25c077a8ac86a1eaae6f4e
+
+Package: apache2-suexec-custom
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 154
+Depends: libc6 (>= 2.3.4), apache2.2-common
+Conflicts: apache-common, apache2-suexec
+Replaces: apache2-suexec
+Provides: apache2-suexec
+Section: httpd
+Priority: extra
+Homepage: http://httpd.apache.org/
+Description: Configurable suexec program for Apache 2 mod_suexec
+ Provides a customizable version of the suexec helper program for mod_suexec.
+ This is not the version from upstream, but can be configured with a
+ configuration file.
+ .
+ If you do not need non-standard document root or userdir settings, it is
+ recommended that you use the standard suexec helper program from the
+ apache2-suexec package instead.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-suexec-custom/apache2-suexec-custom_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 70106
+MD5sum: feeefaf9382970dd1301b99d2792fbc0
+SHA1: 6d641bf1587744e54cbcf7485e5f52ef32e41869
+SHA256: d903a6a8631688d529e9a5da2e2a6732046128ea34cf88e8ba15fdb86cba3cc9
+
+Package: apache2-threaded-dev
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 591
+Depends: apache2.2-common (= 2.2.22-10+amaxcz.20261212.1514), openssl, libaprutil1-dev
+Conflicts: apache2-prefork-dev
+Provides: apache2-dev
+Section: httpd
+Priority: extra
+Homepage: http://httpd.apache.org/
+Description: Apache development headers - threaded MPM
+ This package provides the development headers and apxs2 binary for
+ threaded versions of apache2; see the apache2 package description
+ for more details.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-threaded-dev/apache2-threaded-dev_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 141164
+MD5sum: 4f13f3aa1fec715aa02a72ba31a6d2ad
+SHA1: 2cfef90d3f3a96217ca85c5fe6d87a98125a75d0
+SHA256: eb71d0098bc17d5cf6455d2571a1c7fa853eabe9ed76bc3b784c2acef1b56430
+
+Package: apache2-utils
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 3024
+Depends: libapr1 (>= 1.2.7), libaprutil1 (>= 1.2.7+dfsg), libc6 (>= 2.15)
+Conflicts: apache-common (<< 1.3.28.0.1-1)
+Replaces: apache-utils (<< 1.3.33-4), apache2-common, apache2.2-bin (<< 2.2.22-1~)
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: utility programs for webservers
+ Provides some add-on programs useful for any webserver.  These include:
+  - ab (Apache benchmark tool)
+  - logresolve (Resolve IP addresses to hostname in logfiles)
+  - htpasswd (Manipulate basic authentication files)
+  - htdigest (Manipulate digest authentication files)
+  - dbmmanage (Manipulate basic authentication files in DBM format, using perl)
+  - htdbm (Manipulate basic authentication files in DBM format, using APR)
+  - rotatelogs (Periodically stop writing to a logfile and open a new one)
+  - split-logfile (Split a single log including multiple vhosts)
+  - checkgid (Checks whether the caller can setgid to the specified group)
+  - check_forensic (Extract mod_log_forensic output from Apache log files)
+  - httxt2dbm (Generate dbm files for use with RewriteMap)
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2-utils/apache2-utils_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 1414298
+MD5sum: ee0185e457f0512fc0197e8ad46b330e
+SHA1: 7d6fde7b3950c2f9b42bcad14d79c374f08c16f8
+SHA256: 0cd510cfddf36f4c16c678aad7b28786999379ec5c4149bc81c5f9d948eec7ff
+
+Package: apache2.2-bin
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 7327
+Depends: libapr1 (>= 1.4.2), libaprutil1 (>= 1.3.2+dfsg), libaprutil1-dbd-sqlite3 | libaprutil1-dbd-mysql | libaprutil1-dbd-odbc | libaprutil1-dbd-pgsql | libaprutil1-dbd-freetds, libaprutil1-ldap, libc6 (>= 2.15), libcap2 (>= 2.10), libldap-2.4-2 (>= 2.4.7)
+Conflicts: apache2.2-common (<< 2.2.11-5~)
+Replaces: apache2.2-common (<< 2.2.14-2~)
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server common binary files
+ The Apache Software Foundation's goal is to build a secure, efficient and
+ extensible HTTP server as standards-compliant open source software. The
+ result has long been the number one web server on the Internet.
+ .
+ This package contains all binaries but no configuration or support scripts.
+ To get a stand-alone server, you need to install one of the apache2-mpm-*
+ packages, such as worker or prefork. Other packages like gnome-user-share
+ may bring their own Apache configuration, though.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2.2-bin/apache2.2-bin_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 3052380
+MD5sum: f2ca2d0ebf592c078bf18e2fb64afb38
+SHA1: 3344bcff79a37da70bcbc4a10d299bb57ba83274
+SHA256: 247a5e9793968b894769335eaaed764e6a6065b1c69f3e848549487da00de60b
+
+Package: apache2.2-common
+Version: 2.2.22-10+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Installed-Size: 802
+Depends: apache2.2-bin (= 2.2.22-10+amaxcz.20261212.1514), apache2-utils, mime-support, lsb-base, procps, perl
+Recommends: ssl-cert
+Suggests: www-browser, apache2-doc, apache2-suexec | apache2-suexec-custom, ufw
+Conflicts: apache, apache2-common
+Replaces: apache2-common
+Section: httpd
+Priority: optional
+Homepage: http://httpd.apache.org/
+Description: Apache HTTP Server common files
+ The Apache Software Foundation's goal is to build a secure, efficient and
+ extensible HTTP server as standards-compliant open source software. The
+ result has long been the number one web server on the Internet.
+ .
+ This package contains the configuration and support scripts.
+ However, it does *not* include the server itself; for this you need to
+ install one of the apache2-mpm-* packages, such as worker or prefork.
+Source: apache2
+Original-Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Original-Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-apache/apache2.git
+Original-Vcs-Git: git://git.debian.org/git/pkg-apache/apache2.git
+Filename: pool/main/a/apache2.2-common/apache2.2-common_2.2.22-10+amaxcz.20261212.1514_amd64.deb
+Size: 326054
+MD5sum: aa0c34937017dcb9230ff6fd3b42a29d
+SHA1: aa85c8aa7292c38a55549692329ffce4d79fe25c
+SHA256: fa04cf84e6f207b46b22099e2959056f6878e83bdb5fbd2fe3a0654e6669adf5
+
+Package: libapache2-mod-rpaf
+Version: 0.8.4-1+amaxcz.20261212.1514
+Architecture: amd64
+Maintainer: Aleksey Maximov <amaxcz@gmail.com>
+Installed-Size: 92
+Depends: libc6 (>= 2.4), apache2.2-common (>= 2.2.22)
+Section: httpd
+Priority: extra
+Homepage: https://github.com/gnif/mod_rpaf
+Description: module for Apache2 which takes the last IP from the 'X-Forwarded-For' header
+ mod_rpaf is a reverse proxy add forward module for Apache 2.2.
+ This hardened 0.8.4 build supports CIDR proxy lists, IPv6, X-Forwarded-Proto
+ HTTPS detection, and backward-compatible 0.6 directive aliases.
+Filename: pool/main/l/libapache2-mod-rpaf/libapache2-mod-rpaf_0.8.4-1+amaxcz.20261212.1514_amd64.deb
+Size: 7786
+MD5sum: 6a638a625b07ea01ef6ee43a06cb4014
+SHA1: a65f0d2df25b6261c015d5cc000eff461ddb8ab5
+SHA256: b0bf30dd67d892756fb8272ba20bce3597b2c05377d54865776130173e015b2f
+
+Package: libapr1
+Version: 1.4.6-1+amaxcz.20261212.1510
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 253
+Depends: libc6 (>= 2.15), libuuid1 (>= 2.16)
+Conflicts: libapr1.0
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Library
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+Source: apr
+Filename: pool/main/l/libapr1/libapr1_1.4.6-1+amaxcz.20261212.1510_amd64.deb
+Size: 101696
+MD5sum: 93018e3ad995b2de81b01131be1ffcc9
+SHA1: 1211bb7da90077b33b87d154268ea1e416bc30f0
+SHA256: 424b36674e9e412e299e7b6cf502cd41f17392616ca905f7672faf86f3c183b6
+
+Package: libapr1-dbg
+Version: 1.4.6-1+amaxcz.20261212.1510
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 655
+Depends: libapr1 (= 1.4.6-1+amaxcz.20261212.1510)
+Section: debug
+Priority: extra
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Library - Debugging Symbols
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ This package contains the debugging symbols for APR.
+Source: apr
+Filename: pool/main/l/libapr1-dbg/libapr1-dbg_1.4.6-1+amaxcz.20261212.1510_amd64.deb
+Size: 200896
+MD5sum: e207cecef0eb84b2040ef8b3c2d6ec71
+SHA1: 0d07445a0867b01d2ccfbf868667359753ffb520
+SHA256: 7ce11ba0836836b469e64b565113c1be2c0a7fdec0ea126b4aca76ee0c5a6da5
+
+Package: libapr1-dev
+Version: 1.4.6-1+amaxcz.20261212.1510
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 6361
+Depends: libapr1 (= 1.4.6-1+amaxcz.20261212.1510), uuid-dev
+Suggests: python
+Conflicts: libapr0-dev, libapr1.0-dev
+Section: libdevel
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Library - Development Headers
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ This package contains development headers for APR.
+Source: apr
+Filename: pool/main/l/libapr1-dev/libapr1-dev_1.4.6-1+amaxcz.20261212.1510_amd64.deb
+Size: 1091840
+MD5sum: 9e705c020844b34c4934be993015d308
+SHA1: add4f46f7a5b916dc2831899f5e3f687d9634464
+SHA256: 77c00ef1cdda3cbd0c3f131dd7e1ccad1de128e6820a3884c3c55855d7920f8a
+
+Package: libaprutil1
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 412
+Depends: libapr1 (>= 1.2.7), libc6 (>= 2.14), libdb5.1
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+Source: apr-util
+Filename: pool/main/l/libaprutil1/libaprutil1_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 159434
+MD5sum: 83f2516c848e98348134f0c11cee6981
+SHA1: ff5c38d0c67cba8815aab7f192023734fab9db4b
+SHA256: 565cf247169b593e3b1284280033694df3af040ea553b99acec437a9e48551ca
+
+Package: libaprutil1-dbd-freetds
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 67
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libc6 (>= 2.4), libsybdb5 (>= 0.63)
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - FreeTDS Driver
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the FreeTDS (MS SQL and Sybase) database driver.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dbd-freetds/libaprutil1-dbd-freetds_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 21566
+MD5sum: a857f83a2768b0cf5dbfb6bb1d0fe524
+SHA1: da895e003be938e5e1a2d38a501f185b62cb3fe6
+SHA256: af4195644a8b1da380cb5e85546bfa505cd29e72a718fa87f6bb20054b59dadc
+
+Package: libaprutil1-dbd-mysql
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 71
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libc6 (>= 2.3), libmysqlclient18 (>= 5.5.13-1)
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - MySQL Driver
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the MySQL database driver.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dbd-mysql/libaprutil1-dbd-mysql_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 23452
+MD5sum: f589a7bed3640ad467752d1d0809f5c0
+SHA1: 380728901fb3ccead31affd9d8d19018c023236d
+SHA256: 6280471690c05bb13c8c79c98ae7360fe89c0d8be8cf3458b960b4ed5cfcabc5
+
+Package: libaprutil1-dbd-odbc
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 79
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libc6 (>= 2.14), libodbc1 (>= 2.2.11) | unixodbc (>= 2.2.11)
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - ODBC Driver
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the ODBC database driver.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dbd-odbc/libaprutil1-dbd-odbc_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 27686
+MD5sum: 42febe97b08037f78813385e3523fb3a
+SHA1: e429ac72208b2f4eac6b4e28d35633cdd3dbdf69
+SHA256: 021581933d8e9b065768b7f0c6bd9915705375281215c1c4a4d2efcb560c0f5d
+
+Package: libaprutil1-dbd-pgsql
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 71
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libc6 (>= 2.14), libpq5
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - PostgreSQL Driver
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the PostgreSQL database driver.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dbd-pgsql/libaprutil1-dbd-pgsql_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 23496
+MD5sum: eea80c3a8595455ccd614f42d49430d1
+SHA1: b1630fd5cf4a2665823a08ac255401c5c8c3baa4
+SHA256: 6e5e75bf14153e86884bc3e297ba063e03d43910916dfe19ef13582bc2b6eb51
+
+Package: libaprutil1-dbd-sqlite3
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 67
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libc6 (>= 2.2.5), libsqlite3-0 (>= 3.5.9)
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - SQLite3 Driver
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the SQLite3 database driver.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dbd-sqlite3/libaprutil1-dbd-sqlite3_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 21132
+MD5sum: afa1740fc863f5fcd2b4218f9bd4ae8a
+SHA1: 1b4d3f14f9aec2120a2c15ab30fe95f22f9ffe42
+SHA256: c16112b68b5d65c4e340b8ba91ad96180f2ce4800499866d24388c101e414ad9
+
+Package: libaprutil1-dbg
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 789
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512)
+Section: debug
+Priority: extra
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - Debugging Symbols
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the debugging symbols for APR util.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dbg/libaprutil1-dbg_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 260210
+MD5sum: 7e8fa036a5813ff3fd3ec1c3d33f5664
+SHA1: 86b4ae9a93a3798e933319c69000a601e4680d9a
+SHA256: d352f96806618ddef5e4861b0c9577cfc839219304c02d0cb235b9873424b0e5
+
+Package: libaprutil1-dev
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 4079
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libldap2-dev, libexpat1-dev, libpcre3-dev, libapr1-dev (>= 1.2.2-1), libsqlite3-dev, libpq-dev, libmysqlclient-dev
+Section: libdevel
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - Development Headers
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains development headers for APR util.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-dev/libaprutil1-dev_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 640514
+MD5sum: 918b147efd44b1b83567722da80130b2
+SHA1: 8593db2b3dbfe2a678ad97d2613280566ee58aa5
+SHA256: 713dc40e37888512df4a89568493c9968937758aaa495600b2dd96e4a89ef47f
+
+Package: libaprutil1-ldap
+Version: 1.3.12+dfsg-3+amaxcz.20261212.1512
+Architecture: amd64
+Maintainer: Debian Apache Maintainers <debian-apache@lists.debian.org>
+Installed-Size: 59
+Depends: libaprutil1 (= 1.3.12+dfsg-3+amaxcz.20261212.1512), libc6 (>= 2.2.5), libldap-2.4-2 (>= 2.4.7)
+Section: libs
+Priority: optional
+Homepage: http://apr.apache.org/
+Description: Apache Portable Runtime Utility Library - LDAP Driver
+ APR is Apache's Portable Runtime Library, designed to be a support library
+ that provides a predictable and consistent interface to underlying
+ platform-specific implementations.
+ .
+ APR Util is a utilities library implemented on top of apr, providing database
+ access, xml parsing, and other useful functionality.
+ .
+ This package contains the LDAP driver.
+Source: apr-util
+Filename: pool/main/l/libaprutil1-ldap/libaprutil1-ldap_1.3.12+dfsg-3+amaxcz.20261212.1512_amd64.deb
+Size: 18788
+MD5sum: 58463d430e28f0e2bbb388e89ebf1510
+SHA1: b4521a23e326205505f88647454412006c8c6159
+SHA256: 70b1895a54e34d0e7b0778b7ca112f5477e088da32614675b3f11f9b158d6ed2
