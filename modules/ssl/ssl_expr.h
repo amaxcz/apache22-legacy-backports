@@ -103,6 +103,7 @@ extern int ssl_expr_yyerror(char *);
 extern int ssl_expr_yylex(void);
 
 extern ssl_expr *ssl_expr_comp(apr_pool_t *, char *);
+extern int       ssl_expr_has_file_func(ssl_expr *);
 extern int       ssl_expr_exec(request_rec *, ssl_expr *);
 extern char     *ssl_expr_get_error(void);
 extern ssl_expr *ssl_expr_make(ssl_expr_node_op, void *, void *);
