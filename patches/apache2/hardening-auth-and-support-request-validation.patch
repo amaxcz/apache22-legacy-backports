@@ -1,0 +1,322 @@
+Description: Validate authorization requests and support utility inputs
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/aaa/mod_auth_digest.c b/modules/aaa/mod_auth_digest.c
+index 028c7d6..899c488 100644
+--- a/modules/aaa/mod_auth_digest.c
++++ b/modules/aaa/mod_auth_digest.c
+@@ -1968,6 +1968,11 @@ static int add_auth_info(request_rec *r)
+         /* calculate rspauth attribute
+          */
+         ha1 = resp->ha1;
++        if (ha1 == NULL || resp->uri == NULL || resp->nonce == NULL) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "Digest authentication state is incomplete");
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+ 
+         a2 = apr_pstrcat(r->pool, ":", resp->uri, NULL);
+         ha2 = ap_md5(r->pool, (const unsigned char *)a2);
+diff --git a/modules/aaa/mod_authz_dbm.c b/modules/aaa/mod_authz_dbm.c
+index cfdffd5..583a73c 100644
+--- a/modules/aaa/mod_authz_dbm.c
++++ b/modules/aaa/mod_authz_dbm.c
+@@ -159,6 +159,9 @@ static int dbm_check_auth(request_rec *r)
+     if (!reqs_arr) {
+         return DECLINED;
+     }
++    if (r->user == NULL) {
++        return HTTP_UNAUTHORIZED;
++    }
+ 
+     for (x = 0; x < reqs_arr->nelts; x++) {
+ 
+@@ -189,6 +192,10 @@ static int dbm_check_auth(request_rec *r)
+             /* remember that actually a group is required */
+             required_group = 1;
+ 
++            if (realm == NULL) {
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
++
+             /* fetch group data from dbm file only once. */
+             if (!orig_groups) {
+                 apr_status_t status;
+diff --git a/modules/aaa/mod_authz_owner.c b/modules/aaa/mod_authz_owner.c
+index 8450e71..bfe19e4 100644
+--- a/modules/aaa/mod_authz_owner.c
++++ b/modules/aaa/mod_authz_owner.c
+@@ -68,6 +68,9 @@ static int check_file_owner(request_rec *r)
+     if (!reqs_arr) {
+         return DECLINED;
+     }
++    if (r->user == NULL) {
++        return HTTP_UNAUTHORIZED;
++    }
+ 
+     reqs = (require_line *)reqs_arr->elts;
+     for (x = 0; x < reqs_arr->nelts; x++) {
+diff --git a/modules/aaa/mod_authz_user.c b/modules/aaa/mod_authz_user.c
+index ed88042..7de2ca4 100644
+--- a/modules/aaa/mod_authz_user.c
++++ b/modules/aaa/mod_authz_user.c
+@@ -67,6 +67,9 @@ static int check_user_access(request_rec *r)
+     if (!reqs_arr) {
+         return DECLINED;
+     }
++    if (r->user == NULL) {
++        return HTTP_UNAUTHORIZED;
++    }
+     reqs = (require_line *)reqs_arr->elts;
+ 
+     for (x = 0; x < reqs_arr->nelts; x++) {
+diff --git a/modules/generators/mod_status.c b/modules/generators/mod_status.c
+index 8bb20e5..7dd850e 100644
+--- a/modules/generators/mod_status.c
++++ b/modules/generators/mod_status.c
+@@ -330,6 +330,13 @@ static int status_handler(request_rec *r)
+ #endif
+ 
+         ps_record = ap_get_scoreboard_process(i);
++        if (ps_record == NULL) {
++            pid_buffer[i] = 0;
++            for (j = 0; j < thread_limit; ++j) {
++                stat_buffer[(i * thread_limit) + j] = '.';
++            }
++            continue;
++        }
+         for (j = 0; j < thread_limit; ++j) {
+             int indx = (i * thread_limit) + j;
+ 
+@@ -339,6 +346,10 @@ static int status_handler(request_rec *r)
+             }
+             ap_copy_scoreboard_worker(ws_record, i, j);
+             res = ws_record->status;
++            if (res < 0 || res >= (int)sizeof(status_flags)) {
++                stat_buffer[indx] = '?';
++                continue;
++            }
+             stat_buffer[indx] = status_flags[res];
+ 
+             if (!ps_record->quiescing
+@@ -370,7 +381,7 @@ static int status_handler(request_rec *r)
+                         proc_tu += tmp_tu;
+                         proc_ts += tmp_ts;
+                         proc_tcu += tmp_tcu;
+-                        proc_tcs += proc_tcs;
++                        proc_tcs += tmp_tcs;
+                     }
+                     else {
+                         if (tmp_tu > proc_tu ||
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index 04400d0..7120c1a 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -1254,13 +1254,22 @@ static int read_types_multi(negotiation_state *neg)
+              !strcmp(sub_req->content_type, MAP_FILE_MAGIC_TYPE)) ||
+             ((sub_req->handler) &&
+              !strcmp(sub_req->handler, "type-map"))) {
++            var_rec *vars = (var_rec *)neg->avail_vars->elts;
++            int n;
++            int type_map_status;
++
++            for (n = 0; n < neg->avail_vars->nelts; ++n) {
++                if (vars[n].sub_req) {
++                    ap_destroy_sub_req(vars[n].sub_req);
++                    vars[n].sub_req = NULL;
++                }
++            }
+ 
+             apr_dir_close(dirp);
+             neg->avail_vars->nelts = 0;
+-            if (sub_req->status != HTTP_OK) {
+-                return sub_req->status;
+-            }
+-            return read_type_map(NULL, neg, sub_req);
++            type_map_status = read_type_map(NULL, neg, sub_req);
++            ap_destroy_sub_req(sub_req);
++            return type_map_status;
+         }
+ 
+         /* Have reasonable variant --- gather notes. */
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index cf61d85..a63a44f 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -2728,18 +2728,18 @@ static void add_cookie(request_rec *r, char *s)
+                                  var, "=", val,
+                                  "; path=", path ? path : "/",
+                                  "; domain=", domain,
+-                                 expires ? "; expires=" : NULL,
+-                                 expires ? exp_time : NULL,
++                                 expires ? "; expires=" : "",
++                                 expires ? exp_time : "",
+                                  (secure && (!strcasecmp(secure, "true")
+                                              || !strcmp(secure, "1")
+                                              || !strcasecmp(secure,
+                                                             "secure"))) ?
+-                                  "; secure" : NULL,
++                                  "; secure" : "",
+                                  (httponly && (!strcasecmp(httponly, "true")
+                                                || !strcmp(httponly, "1")
+                                                || !strcasecmp(httponly,
+                                                               "HttpOnly"))) ?
+-                                  "; HttpOnly" : NULL,
++                                  "; HttpOnly" : "",
+                                  NULL);
+ 
+             apr_table_addn(rmain->err_headers_out, "Set-Cookie", cookie);
+diff --git a/support/ab.c b/support/ab.c
+index 7e12910..f9820d8 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -385,6 +385,20 @@ static void err(char *s)
+     exit(1);
+ }
+ 
++static int parse_int_arg(const char *arg, char option, int minval, int maxval)
++{
++    char *end;
++    long value;
++    errno = 0;
++    value = strtol(arg, &end, 10);
++    if (errno == ERANGE || end == arg || *end != '\0'
++        || value < minval || value > maxval) {
++        fprintf(stderr, "Invalid value for -%c: %s\n", option, arg);
++        exit(1);
++    }
++    return (int)value;
++}
++
+ /* simple little function to write an APR error string and exit */
+ 
+ static void apr_err(char *s, apr_status_t rv)
+@@ -970,6 +984,12 @@ static void output_results(int sig)
+         if (percentile && (done > 1)) {
+             printf("\nPercentage of the requests served within a certain time (ms)\n");
+             for (i = 0; i < sizeof(percs) / sizeof(int); i++) {
++                apr_size_t idx = (apr_size_t)(((apr_uint64_t)done
++                                               * (apr_uint64_t)percs[i])
++                                              / 100);
++                if (idx >= (apr_size_t)done) {
++                    idx = (apr_size_t)done - 1;
++                }
+                 if (percs[i] <= 0)
+                     printf(" 0%%  <0> (never)\n");
+                 else if (percs[i] >= 100)
+@@ -977,7 +997,7 @@ static void output_results(int sig)
+                            ap_round_ms(stats[done - 1].time));
+                 else
+                     printf("  %d%%  %5" APR_TIME_T_FMT "\n", percs[i],
+-                           ap_round_ms(stats[(int) (done * percs[i] / 100)].time));
++                           ap_round_ms(stats[idx].time));
+             }
+         }
+         if (csvperc) {
+@@ -2166,10 +2186,7 @@ int main(int argc, const char * const argv[])
+             ,&c, &optarg)) == APR_SUCCESS) {
+         switch (c) {
+             case 'n':
+-                requests = atoi(optarg);
+-                if (requests <= 0) {
+-                    err("Invalid number of requests\n");
+-                }
++                requests = parse_int_arg(optarg, 'n', 1, MAX_REQUESTS);
+                 break;
+             case 'k':
+                 keepalive = 1;
+@@ -2178,10 +2195,10 @@ int main(int argc, const char * const argv[])
+                 heartbeatres = 0;
+                 break;
+             case 'c':
+-                concurrency = atoi(optarg);
++                concurrency = parse_int_arg(optarg, 'c', 1, MAX_REQUESTS);
+                 break;
+             case 'b':
+-                windowsize = atoi(optarg);
++                windowsize = parse_int_arg(optarg, 'b', 1, INT_MAX);
+                 break;
+             case 'i':
+                 if (posting > 0)
+@@ -2226,10 +2243,10 @@ int main(int argc, const char * const argv[])
+                 recverrok = 1;
+                 break;
+             case 'v':
+-                verbosity = atoi(optarg);
++                verbosity = parse_int_arg(optarg, 'v', 0, 4);
+                 break;
+             case 't':
+-                tlimit = atoi(optarg);
++                tlimit = parse_int_arg(optarg, 't', 1, INT_MAX);
+                 requests = MAX_REQUESTS;    /* need to size data array on
+                                              * something */
+                 break;
+diff --git a/support/htdigest.c b/support/htdigest.c
+index 3b2d402..37824de 100644
+--- a/support/htdigest.c
++++ b/support/htdigest.c
+@@ -49,6 +49,7 @@
+ #endif
+ #ifdef __linux__
+ #include <errno.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #endif
+ 
+@@ -305,6 +306,17 @@ int main(int argc, const char * const argv[])
+         }
+     }
+ #endif
++    if (!interrupted && rv == APR_SUCCESS && existing) {
++#ifdef __linux__
++        apr_os_file_t fd;
++        rv = apr_os_file_get(&fd, temp);
++        if (rv == APR_SUCCESS && fchmod(fd, permissions) != 0) {
++            rv = APR_FROM_OS_ERROR(errno);
++        }
++#else
++        rv = apr_file_perms_set(temp_path, permissions);
++#endif
++    }
+     if (!interrupted && rv == APR_SUCCESS) {
+         rv = apr_file_sync(temp);
+     }
+@@ -312,9 +324,6 @@ int main(int argc, const char * const argv[])
+         rv = APR_EGENERAL;
+     }
+     if (!interrupted && rv == APR_SUCCESS) {
+-        if (existing) {
+-            rv = apr_file_perms_set(temp_path, permissions);
+-        }
+         if (!interrupted && rv == APR_SUCCESS) {
+             rv = apr_file_rename(temp_path, target, cntxt);
+             if (rv == APR_SUCCESS) {
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index 97ce84e..96de855 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -267,18 +267,20 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
+         apr_cpystrn(cpw, crypted, sizeof(cpw));
+         if (strlen(pw) > 8) {
+             char *truncpw = strdup(pw);
++            apr_size_t truncpw_len;
+             if (!truncpw) {
+                 secure_zero(pw, strlen(pw));
+                 apr_cpystrn(record, "out of memory", (rlen - 1));
+                 return ERR_OVERFLOW;
+             }
++            truncpw_len = strlen(truncpw);
+             truncpw[8] = '\0';
+             crypted = crypt(truncpw, salt);
+             if (crypted && !strcmp(cpw, crypted)) {
+                 apr_file_printf(errfile, "Warning: Password truncated to 8 characters "
+                                 "by CRYPT algorithm." NL);
+             }
+-            secure_zero(truncpw, strlen(truncpw));
++            secure_zero(truncpw, truncpw_len);
+             free(truncpw);
+         }
+         break;

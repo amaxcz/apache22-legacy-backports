@@ -1,0 +1,1901 @@
+Description: Harden proxy modules against malformed input and failed reads
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index 3f8fe59..eace7a1 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -518,21 +518,18 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
+            "ajp_unmarshal_response: status = %d", status);
+ 
+     rc = ajp_msg_get_uint16(msg, &num_headers);
+-    if (rc == APR_SUCCESS) {
++    if (rc != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++                     "ajp_unmarshal_response: Null number of headers");
++        return rc;
++    }
++    {
+         apr_table_t *save_table;
+ 
+-        /* First, tuck away all already existing cookies */
+-        /*
+-         * Could optimize here, but just in case we want to
+-         * also save other headers, keep this logic.
+-         */
+         save_table = apr_table_make(r->pool, num_headers + 2);
+         apr_table_do(addit_dammit, save_table, r->headers_out,
+                      "Set-Cookie", NULL);
+         r->headers_out = save_table;
+-    } else {
+-        r->headers_out = NULL;
+-        num_headers = 0;
+     }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+diff --git a/modules/proxy/ajp_msg.c b/modules/proxy/ajp_msg.c
+index 60beaef..6ee6dab 100644
+--- a/modules/proxy/ajp_msg.c
++++ b/modules/proxy/ajp_msg.c
+@@ -51,16 +51,25 @@ char * ajp_msg_dump(apr_pool_t *pool, ajp_msg_t *msg, char *err)
+         current = line;
+ 
+         for (j = 0; j < 16; j++) {
+-             x = msg->buf[i + j];
+-
+-            *current++ = hex_table[x >> 4];
+-            *current++ = hex_table[x & 0x0f];
++            if (i + j < len) {
++                x = msg->buf[i + j];
++                *current++ = hex_table[x >> 4];
++                *current++ = hex_table[x & 0x0f];
++            }
++            else {
++                *current++ = ' ';
++                *current++ = ' ';
++            }
+             *current++ = ' ';
+         }
+         *current++ = ' ';
+         *current++ = '-';
+         *current++ = ' ';
+         for (j = 0; j < 16; j++) {
++            if (i + j >= len) {
++                *current++ = ' ';
++                continue;
++            }
+             x = msg->buf[i + j];
+ 
+             if (x > 0x20 && x < 0x7F) {
+@@ -481,7 +490,8 @@ apr_status_t ajp_msg_get_bytes(ajp_msg_t *msg, apr_byte_t **rvalue,
+     /* save the current position */
+     start = msg->pos;
+ 
+-    if ((status != APR_SUCCESS) || (size + start > msg->max_size)) {
++    if ((status != APR_SUCCESS) || (start > msg->len) ||
++        ((apr_size_t)size > msg->len - start)) {
+         return ajp_log_overflow(msg, "ajp_msg_get_bytes");
+     }
+     msg->pos += (apr_size_t)size;   /* only bytes, no trailer */
+diff --git a/modules/proxy/mod_proxy.c b/modules/proxy/mod_proxy.c
+index fb9ff39..395db43 100644
+--- a/modules/proxy/mod_proxy.c
++++ b/modules/proxy/mod_proxy.c
+@@ -685,12 +685,21 @@ static int proxy_walk(request_rec *r)
+          * Compare regex, fnmatch or string as appropriate
+          * If the entry doesn't relate, then continue
+          */
+-        if (entry_proxy->r
+-              ? ap_regexec(entry_proxy->r, proxyname, 0, NULL, 0)
+-              : (entry_proxy->p_is_fnmatch
++        if (entry_proxy->r) {
++            int rc = ap_regexec(entry_proxy->r, proxyname, 0, NULL, 0);
++            if (rc == AP_REG_NOMATCH) {
++                continue;
++            }
++            if (rc) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "Error evaluating proxy section regular expression");
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
++        }
++        else if (entry_proxy->p_is_fnmatch
+                    ? apr_fnmatch(entry_proxy->p, proxyname, 0)
+                    : strncmp(proxyname, entry_proxy->p,
+-                                        strlen(entry_proxy->p)))) {
++                                        strlen(entry_proxy->p))) {
+             continue;
+         }
+         per_dir_defaults = ap_merge_per_dir_configs(r->pool, per_dir_defaults,
+@@ -828,7 +837,18 @@ static int proxy_handler(request_rec *r)
+ 
+     /* handle max-forwards / OPTIONS / TRACE */
+     if ((str = apr_table_get(r->headers_in, "Max-Forwards"))) {
+-        maxfwd = strtol(str, NULL, 10);
++        char *end = NULL;
++        errno = 0;
++        maxfwd = strtol(str, &end, 10);
++        if (errno == ERANGE || end == str || maxfwd < 0) {
++            return HTTP_BAD_REQUEST;
++        }
++        while (apr_isspace(*end)) {
++            ++end;
++        }
++        if (*end != '\0') {
++            return HTTP_BAD_REQUEST;
++        }
+         if (maxfwd < 1) {
+             switch (r->method_number) {
+             case M_TRACE: {
+@@ -955,10 +975,20 @@ static int proxy_handler(request_rec *r)
+         /* firstly, try a proxy, unless a NoProxy directive is active */
+         if (!direct_connect) {
+             for (i = 0; i < proxies->nelts; i++) {
++                int regex_match = 0;
+                 p2 = ap_strchr_c(ents[i].scheme, ':');  /* is it a partial URL? */
++                if (ents[i].use_regex) {
++                    int rc = ap_regexec(ents[i].regexp, url, 0, NULL, 0);
++                    if (rc != 0 && rc != AP_REG_NOMATCH) {
++                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                                      "Error evaluating ProxyRemoteMatch regular expression");
++                        access_status = HTTP_INTERNAL_SERVER_ERROR;
++                        goto cleanup;
++                    }
++                    regex_match = (rc == 0);
++                }
+                 if (strcmp(ents[i].scheme, "*") == 0 ||
+-                    (ents[i].use_regex &&
+-                     ap_regexec(ents[i].regexp, url, 0, NULL, 0) == 0) ||
++                    regex_match ||
+                     (p2 == NULL && strcasecmp(scheme, ents[i].scheme) == 0) ||
+                     (p2 != NULL &&
+                     strncasecmp(url, ents[i].scheme,
+@@ -1030,8 +1060,8 @@ static int proxy_handler(request_rec *r)
+              * Mark the worker as unusable if member of load balancer
+              */
+             if (balancer) {
+-                worker->s->status |= PROXY_WORKER_IN_ERROR;
+-                worker->s->error_time = apr_time_now();
++                PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
++                PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
+             }
+             break;
+         }
+@@ -1041,8 +1071,8 @@ static int proxy_handler(request_rec *r)
+              * Mark the worker as unusable if member of load balancer
+              */
+             if (balancer) {
+-                worker->s->status |= PROXY_WORKER_IN_ERROR;
+-                worker->s->error_time = apr_time_now();
++                PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
++                PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
+             }
+         }
+         else {
+@@ -1949,6 +1979,7 @@ static const char *proxysection(cmd_parms *cmd, void *mconfig, const char *arg)
+     char *word, *val;
+     proxy_balancer *balancer = NULL;
+     proxy_worker *worker = NULL;
++    int regex;
+ 
+     const char *err = ap_check_cmd_context(cmd,
+                                            NOT_IN_DIR_LOC_FILE|NOT_IN_LIMIT);
+@@ -1964,37 +1995,31 @@ static const char *proxysection(cmd_parms *cmd, void *mconfig, const char *arg)
+                            "> directive missing closing '>'", NULL);
+     }
+ 
+-    arg=apr_pstrndup(cmd->pool, arg, endp-arg);
+-
+-    if (!arg) {
+-        if (thiscmd->cmd_data)
+-            return "<ProxyMatch > block must specify a path";
+-        else
+-            return "<Proxy > block must specify a path";
+-    }
+-
++    arg = apr_pstrndup(cmd->pool, arg, endp - arg);
+     cmd->path = ap_getword_conf(cmd->pool, &arg);
+     cmd->override = OR_ALL|ACCESS_CONF;
+ 
+     if (!strncasecmp(cmd->path, "proxy:", 6))
+         cmd->path += 6;
+ 
++    regex = thiscmd->cmd_data != NULL;
++    if (!regex && !strcmp(cmd->path, "~")) {
++        regex = 1;
++        cmd->path = ap_getword_conf(cmd->pool, &arg);
++        if (!strncasecmp(cmd->path, "proxy:", 6))
++            cmd->path += 6;
++    }
++
++    if (!*cmd->path) {
++        return apr_pstrcat(cmd->pool, thiscmd->name,
++                           "> block must specify a path", NULL);
++    }
++
+     /* XXX Ignore case?  What if we proxy a case-insensitive server?!?
+      * While we are at it, shouldn't we also canonicalize the entire
+      * scheme?  See proxy_fixup()
+      */
+-    if (thiscmd->cmd_data) { /* <ProxyMatch> */
+-        r = ap_pregcomp(cmd->pool, cmd->path, AP_REG_EXTENDED);
+-        if (!r) {
+-            return "Regex could not be compiled";
+-        }
+-    }
+-    else if (!strcmp(cmd->path, "~")) {
+-        cmd->path = ap_getword_conf(cmd->pool, &arg);
+-        if (!cmd->path)
+-            return "<Proxy ~ > block must specify a path";
+-        if (strncasecmp(cmd->path, "proxy:", 6))
+-            cmd->path += 6;
++    if (regex) {
+         r = ap_pregcomp(cmd->pool, cmd->path, AP_REG_EXTENDED);
+         if (!r) {
+             return "Regex could not be compiled";
+@@ -2247,11 +2272,11 @@ static int proxy_status_hook(request_rec *r, int flags)
+             char fbuf[50];
+             ap_rvputs(r, "<tr>\n<td>", worker->scheme, "</td>", NULL);
+             ap_rvputs(r, "<td>", worker->hostname, "</td><td>", NULL);
+-            if (worker->s->status & PROXY_WORKER_DISABLED)
++            if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_DISABLED)
+                 ap_rputs("Dis", r);
+-            else if (worker->s->status & PROXY_WORKER_IN_ERROR)
++            else if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR)
+                 ap_rputs("Err", r);
+-            else if (worker->s->status & PROXY_WORKER_INITIALIZED)
++            else if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_INITIALIZED)
+                 ap_rputs("Ok", r);
+             else
+                 ap_rputs("-", r);
+@@ -2313,7 +2338,7 @@ static void child_init(apr_pool_t *p, server_rec *s)
+             ap_proxy_initialize_worker_share(conf, conf->forward, s);
+             ap_proxy_initialize_worker(conf->forward, s);
+             /* Do not disable worker in case of errors */
+-            conf->forward->s->status |= PROXY_WORKER_IGNORE_ERRORS;
++            PROXY_SHARED_OR(conf->forward->s->status, PROXY_WORKER_IGNORE_ERRORS);
+             /* Disable address cache for generic forward worker */
+             conf->forward->is_address_reusable = 0;
+         }
+@@ -2325,7 +2350,7 @@ static void child_init(apr_pool_t *p, server_rec *s)
+             ap_proxy_initialize_worker_share(conf, reverse, s);
+             ap_proxy_initialize_worker(reverse, s);
+             /* Do not disable worker in case of errors */
+-            reverse->s->status |= PROXY_WORKER_IGNORE_ERRORS;
++            PROXY_SHARED_OR(reverse->s->status, PROXY_WORKER_IGNORE_ERRORS);
+             /* Disable address cache for generic reverse worker */
+             reverse->is_address_reusable = 0;
+         }
+diff --git a/modules/proxy/mod_proxy.h b/modules/proxy/mod_proxy.h
+index f602fb0..dcd23a1 100644
+--- a/modules/proxy/mod_proxy.h
++++ b/modules/proxy/mod_proxy.h
+@@ -277,15 +277,36 @@ struct proxy_conn_pool {
+ #define PROXY_WORKER_NOT_USABLE_BITMAP ( PROXY_WORKER_IN_SHUTDOWN | \
+ PROXY_WORKER_DISABLED | PROXY_WORKER_STOPPED | PROXY_WORKER_IN_ERROR )
+ 
++/* Keep scoreboard field layout stable. On Linux amd64 these operations
++ * are lock-free across threads and child processes. */
++#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) && \
++    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
++#if defined(__ATOMIC_ACQUIRE)
++#define PROXY_SHARED_READ(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
++#else
++#define PROXY_SHARED_READ(x) __sync_val_compare_and_swap(&(x), 0, 0)
++#endif
++#define PROXY_SHARED_SET(x, v) ((void)__sync_lock_test_and_set(&(x), (v)))
++#define PROXY_SHARED_OR(x, v) ((void)__sync_fetch_and_or(&(x), (v)))
++#define PROXY_SHARED_AND(x, v) ((void)__sync_fetch_and_and(&(x), (v)))
++#define PROXY_SHARED_INC(x) ((void)__sync_fetch_and_add(&(x), 1))
++#else
++#define PROXY_SHARED_READ(x) (x)
++#define PROXY_SHARED_SET(x, v) ((void)((x) = (v)))
++#define PROXY_SHARED_OR(x, v) ((void)((x) |= (v)))
++#define PROXY_SHARED_AND(x, v) ((void)((x) &= (v)))
++#define PROXY_SHARED_INC(x) ((void)++(x))
++#endif
++
+ /* NOTE: these check the shared status */
+ #define PROXY_WORKER_IS_INITIALIZED(f)   ( (f)->s && \
+-  ( (f)->s->status &  PROXY_WORKER_INITIALIZED ) )
++  ( PROXY_SHARED_READ((f)->s->status) &  PROXY_WORKER_INITIALIZED ) )
+ 
+ #define PROXY_WORKER_IS_STANDBY(f)   ( (f)->s && \
+-  ( (f)->s->status &  PROXY_WORKER_HOT_STANDBY ) )
++  ( PROXY_SHARED_READ((f)->s->status) &  PROXY_WORKER_HOT_STANDBY ) )
+ 
+ #define PROXY_WORKER_IS_USABLE(f)   ( (f)->s && \
+-  ( !( (f)->s->status & PROXY_WORKER_NOT_USABLE_BITMAP) ) && \
++  ( !( PROXY_SHARED_READ((f)->s->status) & PROXY_WORKER_NOT_USABLE_BITMAP) ) && \
+   PROXY_WORKER_IS_INITIALIZED(f) )
+ 
+ /* default worker retry timeout in seconds */
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index 4a6e8fe..17bcac7 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -214,6 +214,21 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+      * Send the AJP request to the remote server
+      */
+ 
++    /*
++     * Validate framing headers before sending CMD_AJP13_FORWARD_REQUEST
++     */
++    tenc = apr_table_get(r->headers_in, "Transfer-Encoding");
++    if (tenc) {
++        if (r->proto_num < HTTP_VERSION(1, 1) || strcasecmp(tenc, "chunked") != 0) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "proxy: AJP: invalid Transfer-Encoding '%s' for HTTP/%d.%d",
++                          tenc, HTTP_VERSION_MAJOR(r->proto_num),
++                          HTTP_VERSION_MINOR(r->proto_num));
++            conn->close = 1;
++            return HTTP_BAD_REQUEST;
++        }
++    }
++
+     /* send request headers */
+     status = ajp_send_header(conn->sock, r, maxsize, uri);
+     if (status != APR_SUCCESS) {
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index c7ed3b9..1a698bf 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -24,10 +24,29 @@
+ #include "apr_version.h"
+ #include "apr_hooks.h"
+ #include "apr_uuid.h"
++#include "apr_global_mutex.h"
++#ifdef AP_NEED_SET_MUTEX_PERMS
++#include "unixd.h"
++#endif
+ 
+ module AP_MODULE_DECLARE_DATA proxy_balancer_module;
+ 
+ static char balancer_nonce[APR_UUID_FORMATTED_LENGTH + 1];
++static apr_global_mutex_t *manager_mutex;
++
++static int balancer_consttime_equals(const char *a, const char *b)
++{
++    apr_size_t alen = strlen(a);
++    apr_size_t blen = strlen(b);
++    volatile unsigned char diff = (alen != blen);
++    apr_size_t i;
++    apr_size_t len = (alen < blen) ? alen : blen;
++
++    for (i = 0; i < len; i++) {
++        diff |= (unsigned char)(a[i] ^ b[i]);
++    }
++    return diff == 0;
++}
+ 
+ static int proxy_balancer_canon(request_rec *r, char *url)
+ {
+@@ -173,10 +192,10 @@ static char *get_cookie_param(request_rec *r, const char *name)
+             if (start_cookie == cookies ||
+                 start_cookie[-1] == ';' ||
+                 start_cookie[-1] == ',' ||
+-                isspace(start_cookie[-1])) {
++                apr_isspace(start_cookie[-1])) {
+ 
+                 start_cookie += strlen(name);
+-                while(*start_cookie && isspace(*start_cookie))
++                while(*start_cookie && apr_isspace(*start_cookie))
+                     ++start_cookie;
+                 if (*start_cookie == '=' && start_cookie[1]) {
+                     /*
+@@ -200,7 +219,8 @@ static char *get_cookie_param(request_rec *r, const char *name)
+ /* Find the worker that has the 'route' defined
+  */
+ static proxy_worker *find_route_worker(proxy_balancer *balancer,
+-                                       const char *route, request_rec *r)
++                                       const char *route, request_rec *r,
++                                       int hops)
+ {
+     int i;
+     int checking_standby;
+@@ -208,6 +228,9 @@ static proxy_worker *find_route_worker(proxy_balancer *balancer,
+     
+     proxy_worker *worker;
+ 
++    if (!hops) {
++        return NULL;
++    }
+     checking_standby = checked_standby = 0;
+     while (!checked_standby) {
+         worker = (proxy_worker *)balancer->workers->elts;
+@@ -239,7 +262,8 @@ static proxy_worker *find_route_worker(proxy_balancer *balancer,
+                          */
+                         if (*worker->s->redirect) {
+                             proxy_worker *rworker = NULL;
+-                            rworker = find_route_worker(balancer, worker->s->redirect, r);
++                            rworker = find_route_worker(balancer, worker->s->redirect, r,
++                                                        hops - 1);
+                             /* Check if the redirect worker is usable */
+                             if (rworker && !PROXY_WORKER_IS_USABLE(rworker)) {
+                                 /*
+@@ -302,7 +326,8 @@ static proxy_worker *find_session_route(proxy_balancer *balancer,
+         /* We have a route in path or in cookie
+          * Find the worker that has this route defined.
+          */
+-        worker = find_route_worker(balancer, *route, r);
++        worker = find_route_worker(balancer, *route, r,
++                                   balancer->workers->nelts);
+         if (worker && strcmp(*route, worker->s->route)) {
+             /*
+              * Notice that the route of the worker chosen is different from
+@@ -319,10 +344,10 @@ static proxy_worker *find_session_route(proxy_balancer *balancer,
+         return NULL;
+ }
+ 
+-static proxy_worker *find_best_worker(proxy_balancer *balancer,
++static proxy_worker *find_worker_once(proxy_balancer *balancer,
+                                       request_rec *r)
+ {
+-    proxy_worker *candidate = NULL;
++    proxy_worker *candidate;
+     apr_status_t rv;
+ 
+     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
+@@ -336,53 +361,38 @@ static proxy_worker *find_best_worker(proxy_balancer *balancer,
+     if (candidate)
+         candidate->s->elected++;
+ 
+-/*
+-        PROXY_THREAD_UNLOCK(balancer);
+-        return NULL;
+-*/
+-
+     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+         "proxy: BALANCER: (%s). Unlock failed for find_best_worker()", balancer->name);
+     }
+ 
+-    if (candidate == NULL) {
+-        /* All the workers are in error state or disabled.
+-         * If the balancer has a timeout sleep for a while
+-         * and try again to find the worker. The chances are
+-         * that some other thread will release a connection.
+-         * By default the timeout is not set, and the server
+-         * returns SERVER_BUSY.
+-         */
++    return candidate;
++}
++
++static proxy_worker *find_best_worker(proxy_balancer *balancer,
++                                       request_rec *r)
++{
++    proxy_worker *candidate = find_worker_once(balancer, r);
++
+ #if APR_HAS_THREADS
+-        if (balancer->timeout) {
+-            /* XXX: This can perhaps be build using some
+-             * smarter mechanism, like tread_cond.
+-             * But since the statuses can came from
+-             * different childs, use the provided algo.
+-             */
+-            apr_interval_time_t timeout = balancer->timeout;
+-            apr_interval_time_t step, tval = 0;
+-            /* Set the timeout to 0 so that we don't
+-             * end in infinite loop
+-             */
+-            balancer->timeout = 0;
+-            step = timeout / 100;
+-            while (tval < timeout) {
+-                apr_sleep(step);
+-                /* Try again */
+-                if ((candidate = find_best_worker(balancer, r)))
+-                    break;
+-                tval += step;
+-            }
+-            /* restore the timeout */
+-            balancer->timeout = timeout;
++    if (!candidate && balancer->timeout > 0) {
++        const apr_interval_time_t timeout = balancer->timeout;
++        apr_interval_time_t step = timeout / 100;
++        apr_interval_time_t remaining = timeout;
++
++        if (step < 1) {
++            step = 1;
++        }
++        while (!candidate && remaining > 0) {
++            apr_interval_time_t delay = step < remaining ? step : remaining;
++            apr_sleep(delay);
++            remaining -= delay;
++            candidate = find_worker_once(balancer, r);
+         }
+-#endif
+     }
++#endif
+ 
+     return candidate;
+-
+ }
+ 
+ static int rewrite_url(request_rec *r, proxy_worker *worker,
+@@ -414,14 +424,14 @@ static void force_recovery(proxy_balancer *balancer, server_rec *s)
+ 
+     worker = (proxy_worker *)balancer->workers->elts;
+     for (i = 0; i < balancer->workers->nelts; i++, worker++) {
+-        if (!(worker->s->status & PROXY_WORKER_IN_ERROR)) {
++        if (!(PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR)) {
+             ok = 1;
+             break;
+         }
+         else {
+             /* Try if we can recover */
+             ap_proxy_retry_worker("BALANCER", worker, s);
+-            if (!(worker->s->status & PROXY_WORKER_IN_ERROR)) {
++            if (!(PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR)) {
+                 ok = 1;
+                 break;
+             }
+@@ -432,8 +442,8 @@ static void force_recovery(proxy_balancer *balancer, server_rec *s)
+          */
+         worker = (proxy_worker *)balancer->workers->elts;
+         for (i = 0; i < balancer->workers->nelts; i++, worker++) {
+-            ++worker->s->retries;
+-            worker->s->status &= ~PROXY_WORKER_IN_ERROR;
++            PROXY_SHARED_INC(worker->s->retries);
++            PROXY_SHARED_AND(worker->s->status, ~PROXY_WORKER_IN_ERROR);
+             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                          "proxy: BALANCER: (%s). Forcing recovery for worker (%s)",
+                          balancer->name, worker->hostname);
+@@ -450,6 +460,8 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+     proxy_worker *runtime;
+     char *route = NULL;
+     char *sticky = NULL;
++    const char *worker_route;
++    int manager_locked = 0;
+     apr_status_t rv;
+ 
+     *worker = NULL;
+@@ -462,6 +474,15 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+         !(*balancer = ap_proxy_get_balancer(r->pool, conf, *url)))
+         return DECLINED;
+ 
++    /* The manager writes routes under the process mutex. Take it before
++     * the per-balancer thread lock, in the same order as the manager. */
++    if ((*balancer)->sticky) {
++        if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++            return HTTP_SERVICE_UNAVAILABLE;
++        }
++        manager_locked = 1;
++    }
++
+     /* Step 2: Lock the LoadBalancer
+      * XXX: perhaps we need the process lock here
+      */
+@@ -469,6 +490,9 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+                      "proxy: BALANCER: (%s). Lock failed for pre_request",
+                      (*balancer)->name);
++        if (manager_locked) {
++            apr_global_mutex_unlock(manager_mutex);
++        }
+         return DECLINED;
+     }
+ 
+@@ -529,6 +553,9 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+                              "proxy: BALANCER: (%s). Unlock failed for pre_request",
+                              (*balancer)->name);
+             }
++            if (manager_locked) {
++                apr_global_mutex_unlock(manager_mutex);
++            }
+             return HTTP_SERVICE_UNAVAILABLE;
+         }
+     }
+@@ -538,6 +565,9 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+                      "proxy: BALANCER: (%s). Unlock failed for pre_request",
+                      (*balancer)->name);
+     }
++    if (manager_locked && apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++        return HTTP_SERVICE_UNAVAILABLE;
++    }
+     if (!*worker) {
+         runtime = find_best_worker(*balancer, r);
+         if (!runtime) {
+@@ -561,6 +591,13 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+         *worker = runtime;
+     }
+ 
++    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++        return HTTP_SERVICE_UNAVAILABLE;
++    }
++    worker_route = apr_pstrdup(r->pool, (*worker)->s->route);
++    if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++        return HTTP_SERVICE_UNAVAILABLE;
++    }
+     (*worker)->s->busy++;
+ 
+     /* Add balancer/worker info to env. */
+@@ -569,7 +606,7 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+     apr_table_setn(r->subprocess_env,
+                    "BALANCER_WORKER_NAME", (*worker)->name);
+     apr_table_setn(r->subprocess_env,
+-                   "BALANCER_WORKER_ROUTE", (*worker)->s->route);
++                   "BALANCER_WORKER_ROUTE", worker_route);
+ 
+     /* Rewrite the url from 'balancer://url'
+      * to the 'worker_scheme://worker_hostname[:worker_port]/url'
+@@ -617,8 +654,8 @@ static int proxy_balancer_post_request(proxy_worker *worker,
+                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+                              "proxy: BALANCER: (%s).  Forcing recovery for worker (%s), failonstatus %d",
+                              balancer->name, worker->name, val);
+-                worker->s->status |= PROXY_WORKER_IN_ERROR;
+-                worker->s->error_time = apr_time_now();
++                PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
++                PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
+                 break;
+             }
+         }
+@@ -667,6 +704,7 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
+     void *data;
+     const char *userdata_key = "mod_proxy_balancer_init";
+     apr_uuid_t uuid;
++    apr_status_t rv;
+ 
+     /* balancer_init() will be called twice during startup.  So, only
+      * set up the static data the second time through. */
+@@ -677,9 +715,24 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
+         return OK;
+     }
+ 
+-    /* Retrieve a UUID and store the nonce for the lifetime of
+-     * the process. */
+-    apr_uuid_get(&uuid);
++    rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT, p);
++#ifdef AP_NEED_SET_MUTEX_PERMS
++    if (rv == APR_SUCCESS) {
++        rv = unixd_set_global_mutex_perms(manager_mutex);
++    }
++#endif
++    if (rv != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
++                     "proxy: could not initialize balancer-manager mutex");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
++
++    rv = apr_generate_random_bytes(uuid.data, sizeof(uuid.data));
++    if (rv != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
++                     "proxy: could not generate balancer-manager nonce");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     apr_uuid_format(balancer_nonce, &uuid);
+ 
+     return OK;
+@@ -731,7 +784,7 @@ static int balancer_handler(request_rec *r)
+     /* Check that the supplied nonce matches this server's nonce;
+      * otherwise ignore all parameters, to prevent a CSRF attack. */
+     if ((name = apr_table_get(params, "nonce")) == NULL 
+-        || strcmp(balancer_nonce, name) != 0) {
++        || !balancer_consttime_equals(balancer_nonce, name)) {
+         apr_table_clear(params);
+     }
+ 
+@@ -760,39 +813,61 @@ static int balancer_handler(request_rec *r)
+      */
+     if (wsel) {
+         const char *val;
++        int locked = 0;
++        if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++            return HTTP_SERVICE_UNAVAILABLE;
++        }
++        if (bsel && bsel->mutex) {
++            if (PROXY_THREAD_LOCK(bsel) != APR_SUCCESS) {
++                apr_global_mutex_unlock(manager_mutex);
++                return HTTP_SERVICE_UNAVAILABLE;
++            }
++            locked = 1;
++        }
+         if ((val = apr_table_get(params, "lf"))) {
+-            int ival = atoi(val);
+-            if (ival >= 1 && ival <= 100) {
+-                wsel->s->lbfactor = ival;
++            char *endp = NULL;
++            apr_int64_t ival;
++            errno = 0;
++            ival = apr_strtoi64(val, &endp, 10);
++            if (errno == 0 && endp != val && *endp == '\0' && ival >= 1 && ival <= 100) {
++                wsel->s->lbfactor = (int)ival;
+                 if (bsel)
+                     recalc_factors(bsel);
+             }
+         }
+         if ((val = apr_table_get(params, "wr"))) {
+             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
+-                strcpy(wsel->s->route, val);
++                apr_cpystrn(wsel->s->route, val, PROXY_WORKER_MAX_ROUTE_SIZ);
+             else
+                 *wsel->s->route = '\0';
+         }
+         if ((val = apr_table_get(params, "rr"))) {
+             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
+-                strcpy(wsel->s->redirect, val);
++                apr_cpystrn(wsel->s->redirect, val, PROXY_WORKER_MAX_ROUTE_SIZ);
+             else
+                 *wsel->s->redirect = '\0';
+         }
+         if ((val = apr_table_get(params, "dw"))) {
+             if (!strcasecmp(val, "Disable"))
+-                wsel->s->status |= PROXY_WORKER_DISABLED;
++                PROXY_SHARED_OR(wsel->s->status, PROXY_WORKER_DISABLED);
+             else if (!strcasecmp(val, "Enable"))
+-                wsel->s->status &= ~PROXY_WORKER_DISABLED;
++                PROXY_SHARED_AND(wsel->s->status, ~PROXY_WORKER_DISABLED);
+         }
+         if ((val = apr_table_get(params, "ls"))) {
+-            int ival = atoi(val);
+-            if (ival >= 0 && ival <= 99) {
+-                wsel->s->lbset = ival;
+-             }
++            char *endp = NULL;
++            apr_int64_t ival;
++            errno = 0;
++            ival = apr_strtoi64(val, &endp, 10);
++            if (errno == 0 && endp != val && *endp == '\0' && ival >= 0 && ival <= 99) {
++                wsel->s->lbset = (int)ival;
++            }
++        }
++        if (locked) {
++            PROXY_THREAD_UNLOCK(bsel);
++        }
++        if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++            return HTTP_SERVICE_UNAVAILABLE;
+         }
+-
+     }
+     if (apr_table_get(params, "xml")) {
+         ap_set_content_type(r, "text/xml");
+@@ -806,13 +881,21 @@ static int balancer_handler(request_rec *r)
+             ap_rputs("      <httpd:workers>\n", r);
+             worker = (proxy_worker *)balancer->workers->elts;
+             for (n = 0; n < balancer->workers->nelts; n++) {
++                int factor;
++                if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++                    return HTTP_SERVICE_UNAVAILABLE;
++                }
++                factor = worker->s->lbfactor;
++                if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++                    return HTTP_SERVICE_UNAVAILABLE;
++                }
+                 ap_rputs("        <httpd:worker>\n", r);
+                 ap_rvputs(r, "          <httpd:scheme>", worker->scheme,
+                           "</httpd:scheme>\n", NULL);
+                 ap_rvputs(r, "          <httpd:hostname>", worker->hostname,
+                           "</httpd:hostname>\n", NULL);
+                ap_rprintf(r, "          <httpd:loadfactor>%d</httpd:loadfactor>\n",
+-                          worker->s->lbfactor);
++                          factor);
+                 ap_rputs("        </httpd:worker>\n", r);
+                 ++worker;
+             }
+@@ -864,6 +947,22 @@ static int balancer_handler(request_rec *r)
+             worker = (proxy_worker *)balancer->workers->elts;
+             for (n = 0; n < balancer->workers->nelts; n++) {
+                 char fbuf[50];
++                char route[PROXY_WORKER_MAX_ROUTE_SIZ];
++                char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
++                int factor, lbset;
++                unsigned int status;
++
++                if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++                    return HTTP_SERVICE_UNAVAILABLE;
++                }
++                apr_cpystrn(route, worker->s->route, sizeof(route));
++                apr_cpystrn(redirect, worker->s->redirect, sizeof(redirect));
++                factor = worker->s->lbfactor;
++                lbset = worker->s->lbset;
++                status = PROXY_SHARED_READ(worker->s->status);
++                if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++                    return HTTP_SERVICE_UNAVAILABLE;
++                }
+                 ap_rvputs(r, "<tr>\n<td><a href=\"",
+                           ap_escape_uri(r->pool, r->uri), "?b=",
+                           balancer->name + sizeof("balancer://") - 1, "&w=",
+@@ -871,19 +970,19 @@ static int balancer_handler(request_rec *r)
+                           "&nonce=", balancer_nonce, 
+                           "\">", NULL);
+                 ap_rvputs(r, worker->name, "</a></td>", NULL);
+-                ap_rvputs(r, "<td>", ap_escape_html(r->pool, worker->s->route),
++                ap_rvputs(r, "<td>", ap_escape_html(r->pool, route),
+                           NULL);
+                 ap_rvputs(r, "</td><td>",
+-                          ap_escape_html(r->pool, worker->s->redirect), NULL);
+-                ap_rprintf(r, "</td><td>%d</td>", worker->s->lbfactor);
+-                ap_rprintf(r, "<td>%d</td><td>", worker->s->lbset);
+-                if (worker->s->status & PROXY_WORKER_DISABLED)
++                          ap_escape_html(r->pool, redirect), NULL);
++                ap_rprintf(r, "</td><td>%d</td>", factor);
++                ap_rprintf(r, "<td>%d</td><td>", lbset);
++                if (status & PROXY_WORKER_DISABLED)
+                    ap_rputs("Dis ", r);
+-                if (worker->s->status & PROXY_WORKER_IN_ERROR)
++                if (status & PROXY_WORKER_IN_ERROR)
+                    ap_rputs("Err ", r);
+-                if (worker->s->status & PROXY_WORKER_STOPPED)
++                if (status & PROXY_WORKER_STOPPED)
+                    ap_rputs("Stop ", r);
+-                if (worker->s->status & PROXY_WORKER_HOT_STANDBY)
++                if (status & PROXY_WORKER_HOT_STANDBY)
+                    ap_rputs("Stby ", r);
+                 if (PROXY_WORKER_IS_USABLE(worker))
+                     ap_rputs("Ok", r);
+@@ -903,27 +1002,42 @@ static int balancer_handler(request_rec *r)
+         }
+         ap_rputs("<hr />\n", r);
+         if (wsel && bsel) {
++            char route[PROXY_WORKER_MAX_ROUTE_SIZ];
++            char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
++            int factor, lbset, disabled;
++
++            if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++                return HTTP_SERVICE_UNAVAILABLE;
++            }
++            apr_cpystrn(route, wsel->s->route, sizeof(route));
++            apr_cpystrn(redirect, wsel->s->redirect, sizeof(redirect));
++            factor = wsel->s->lbfactor;
++            lbset = wsel->s->lbset;
++            disabled = PROXY_SHARED_READ(wsel->s->status) & PROXY_WORKER_DISABLED;
++            if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++                return HTTP_SERVICE_UNAVAILABLE;
++            }
+             ap_rputs("<h3>Edit worker settings for ", r);
+             ap_rvputs(r, wsel->name, "</h3>\n", NULL);
+             ap_rvputs(r, "<form method=\"GET\" action=\"", NULL);
+             ap_rvputs(r, ap_escape_uri(r->pool, r->uri), "\">\n<dl>", NULL);
+             ap_rputs("<table><tr><td>Load factor:</td><td><input name=\"lf\" type=text ", r);
+-            ap_rprintf(r, "value=\"%d\"></td></tr>\n", wsel->s->lbfactor);
++            ap_rprintf(r, "value=\"%d\"></td></tr>\n", factor);
+             ap_rputs("<tr><td>LB Set:</td><td><input name=\"ls\" type=text ", r);
+-            ap_rprintf(r, "value=\"%d\"></td></tr>\n", wsel->s->lbset);
++            ap_rprintf(r, "value=\"%d\"></td></tr>\n", lbset);
+             ap_rputs("<tr><td>Route:</td><td><input name=\"wr\" type=text ", r);
+-            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, wsel->s->route),
++            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, route),
+                       NULL);
+             ap_rputs("\"></td></tr>\n", r);
+             ap_rputs("<tr><td>Route Redirect:</td><td><input name=\"rr\" type=text ", r);
+-            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, wsel->s->redirect),
++            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, redirect),
+                       NULL);
+             ap_rputs("\"></td></tr>\n", r);
+             ap_rputs("<tr><td>Status:</td><td>Disabled: <input name=\"dw\" value=\"Disable\" type=radio", r);
+-            if (wsel->s->status & PROXY_WORKER_DISABLED)
++            if (disabled)
+                 ap_rputs(" checked", r);
+             ap_rputs("> | Enabled: <input name=\"dw\" value=\"Enable\" type=radio", r);
+-            if (!(wsel->s->status & PROXY_WORKER_DISABLED))
++            if (!disabled)
+                 ap_rputs(" checked", r);
+             ap_rputs("></td></tr>\n", r);
+             ap_rputs("<tr><td colspan=2><input type=submit value=\"Submit\"></td></tr>\n", r);
+@@ -945,6 +1059,15 @@ static int balancer_handler(request_rec *r)
+ 
+ static void child_init(apr_pool_t *p, server_rec *s)
+ {
++    if (manager_mutex) {
++        apr_status_t rv = apr_global_mutex_child_init(&manager_mutex, NULL, p);
++        if (rv != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                         "proxy: could not attach balancer-manager mutex");
++            manager_mutex = NULL;
++        }
++    }
++
+     while (s) {
+         void *sconf = s->module_config;
+         proxy_server_conf *conf;
+diff --git a/modules/proxy/mod_proxy_connect.c b/modules/proxy/mod_proxy_connect.c
+index 6de44d1..7f90609 100644
+--- a/modules/proxy/mod_proxy_connect.c
++++ b/modules/proxy/mod_proxy_connect.c
+@@ -71,6 +71,124 @@ static int proxy_connect_canon(request_rec *r, char *url)
+     return OK;
+ }
+ 
++static apr_status_t connect_send_all(apr_socket_t *sock, const char *data,
++                                     apr_size_t length)
++{
++    while (length) {
++        apr_size_t sent = length;
++        apr_status_t rv = apr_socket_send(sock, data, &sent);
++        if (rv != APR_SUCCESS || sent == 0) {
++            return rv == APR_SUCCESS ? APR_EOF : rv;
++        }
++        data += sent;
++        length -= sent;
++    }
++    return APR_SUCCESS;
++}
++
++typedef struct {
++    char data[HUGE_STRING_LEN];
++    apr_size_t offset;
++    apr_size_t length;
++    int eof;
++} tunnel_buffer;
++
++static apr_status_t connect_relay(apr_socket_t *client, apr_socket_t *backend,
++                                  apr_pool_t *pool,
++                                  apr_interval_time_t timeout)
++{
++    tunnel_buffer traffic[2];
++    apr_pollfd_t sockets[2];
++    apr_status_t rv;
++    int i;
++
++    rv = apr_socket_timeout_set(client, 0);
++    if (rv == APR_SUCCESS) {
++        rv = apr_socket_timeout_set(backend, 0);
++    }
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
++
++    memset(traffic, 0, sizeof(traffic));
++    memset(sockets, 0, sizeof(sockets));
++    sockets[0].desc.s = client;
++    sockets[1].desc.s = backend;
++    for (i = 0; i < 2; ++i) {
++        sockets[i].p = pool;
++        sockets[i].desc_type = APR_POLL_SOCKET;
++    }
++
++    while (!traffic[0].eof || !traffic[1].eof) {
++        apr_pollfd_t active[2];
++        apr_int32_t ready;
++        int nactive = 0;
++
++        for (i = 0; i < 2; ++i) {
++            tunnel_buffer *from = &traffic[i];
++            tunnel_buffer *to = &traffic[1 - i];
++            sockets[i].reqevents =
++                (!from->eof && !from->length ? APR_POLLIN : 0) |
++                (to->length ? APR_POLLOUT : 0);
++            if (sockets[i].reqevents) {
++                active[nactive++] = sockets[i];
++            }
++        }
++
++        rv = apr_poll(active, nactive, &ready, timeout);
++        if (APR_STATUS_IS_EINTR(rv)) {
++            continue;
++        }
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
++
++        for (i = 0; i < nactive; ++i) {
++            int side = active[i].desc.s == client ? 0 : 1;
++            apr_int16_t events = active[i].rtnevents;
++            tunnel_buffer *from = &traffic[side];
++            tunnel_buffer *to = &traffic[1 - side];
++            apr_size_t n;
++
++            if (events & (APR_POLLERR | APR_POLLNVAL)) {
++                return APR_EGENERAL;
++            }
++            if ((events & APR_POLLHUP) && to->length && !(events & APR_POLLOUT)) {
++                return APR_EPIPE;
++            }
++            if ((events & APR_POLLOUT) && to->length) {
++                n = to->length;
++                rv = apr_socket_send(active[i].desc.s, to->data + to->offset,
++                                     &n);
++                if (rv != APR_SUCCESS && !APR_STATUS_IS_EAGAIN(rv) &&
++                    !APR_STATUS_IS_EINTR(rv)) {
++                    return rv;
++                }
++                to->offset += n;
++                to->length -= n;
++            }
++            if ((events & (APR_POLLIN | APR_POLLHUP)) &&
++                !from->eof && !from->length) {
++                n = sizeof(from->data);
++                rv = apr_socket_recv(active[i].desc.s, from->data, &n);
++                if (n == 0 && (rv == APR_SUCCESS || APR_STATUS_IS_EOF(rv))) {
++                    from->eof = 1;
++                    apr_socket_shutdown(sockets[1 - side].desc.s,
++                                        APR_SHUTDOWN_WRITE);
++                }
++                else if (rv != APR_SUCCESS && !APR_STATUS_IS_EAGAIN(rv) &&
++                         !APR_STATUS_IS_EINTR(rv) && !APR_STATUS_IS_EOF(rv)) {
++                    return rv;
++                }
++                from->offset = 0;
++                from->length = n;
++            }
++        }
++    }
++
++    return APR_EOF;
++}
++
+ /* CONNECT handler */
+ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+                                  proxy_server_conf *conf,
+@@ -80,15 +198,9 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+     apr_pool_t *p = r->pool;
+     apr_socket_t *sock;
+     apr_status_t err, rv;
+-    apr_size_t i, o, nbytes;
+     char buffer[HUGE_STRING_LEN];
+     apr_socket_t *client_socket = ap_get_module_config(r->connection->conn_config, &core_module);
+     int failed;
+-    apr_pollset_t *pollset;
+-    apr_pollfd_t pollfd;
+-    const apr_pollfd_t *signalled;
+-    apr_int32_t pollcnt, pi;
+-    apr_int16_t pollevent;
+     apr_sockaddr_t *uri_addr, *connect_addr;
+ 
+     apr_uri_t uri;
+@@ -105,6 +217,11 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+          "proxy: CONNECT: serving URL %s", url);
+ 
+ 
++    if (ap_proxy_conn_is_https(r->connection)) {
++        return ap_proxyerror(r, HTTP_NOT_IMPLEMENTED,
++                             "CONNECT over a TLS proxy connection is unsupported");
++    }
++
+     /*
+      * Step One: Determine Who To Connect To
+      *
+@@ -117,6 +234,28 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+                              apr_pstrcat(p, "URI cannot be parsed: ", url,
+                                          NULL));
+     }
++    if (!uri.hostname || !*uri.hostname || !uri.port ||
++        uri.hostname[strspn(uri.hostname,
++                            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
++                            "0123456789-._:")] != '\0') {
++        return ap_proxyerror(r, HTTP_BAD_REQUEST, "Invalid CONNECT authority");
++    }
++
++    /* Check if it is an allowed port before any DNS lookup */
++    if (conf->allowed_connect_ports->nelts == 0) {
++    /* Default setting if not overridden by AllowCONNECT */
++        switch (uri.port) {
++            case APR_URI_HTTPS_DEFAULT_PORT:
++            case APR_URI_SNEWS_DEFAULT_PORT:
++                break;
++            default:
++                /* XXX can we call ap_proxyerror() here to get a nice log message? */
++                return HTTP_FORBIDDEN;
++        }
++    } else if (!allowed_port(conf, uri.port)) {
++        /* XXX can we call ap_proxyerror() here to get a nice log message? */
++        return HTTP_FORBIDDEN;
++    }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+          "proxy: CONNECT: connecting %s to %s:%d", url, uri.hostname, uri.port);
+@@ -150,22 +289,6 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+                              "Connect to remote machine blocked");
+     }
+ 
+-    /* Check if it is an allowed port */
+-    if (conf->allowed_connect_ports->nelts == 0) {
+-    /* Default setting if not overridden by AllowCONNECT */
+-        switch (uri.port) {
+-            case APR_URI_HTTPS_DEFAULT_PORT:
+-            case APR_URI_SNEWS_DEFAULT_PORT:
+-                break;
+-            default:
+-                /* XXX can we call ap_proxyerror() here to get a nice log message? */
+-                return HTTP_FORBIDDEN;
+-        }
+-    } else if(!allowed_port(conf, uri.port)) {
+-        /* XXX can we call ap_proxyerror() here to get a nice log message? */
+-        return HTTP_FORBIDDEN;
+-    }
+-
+     /*
+      * Step Two: Make the Connection
+      *
+@@ -211,172 +334,66 @@ static int proxy_connect_handler(request_rec *r, proxy_worker *worker,
+      * Send the HTTP/1.1 CONNECT request to the remote server
+      */
+ 
+-    /* we are acting as a tunnel - the output filter stack should
+-     * be completely empty, because when we are done here we are done completely.
+-     * We add the NULL filter to the stack to do this...
+-     */
+-    r->output_filters = NULL;
+-    r->connection->output_filters = NULL;
+-
+-
+-    /* If we are connecting through a remote proxy, we need to pass
+-     * the CONNECT request on to it.
+-     */
+-    if (proxyport) {
+-    /* FIXME: Error checking ignored.
+-     */
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-             "proxy: CONNECT: sending the CONNECT request to the remote proxy");
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "CONNECT %s HTTP/1.0" CRLF, r->uri);
+-        apr_socket_send(sock, buffer, &nbytes);
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+-        apr_socket_send(sock, buffer, &nbytes);
+-    }
+-    else {
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-             "proxy: CONNECT: Returning 200 OK Status");
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "HTTP/1.0 200 Connection Established" CRLF);
+-        ap_xlate_proto_to_ascii(buffer, nbytes);
+-        apr_socket_send(client_socket, buffer, &nbytes);
+-        nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                  "Proxy-agent: %s" CRLF CRLF, ap_get_server_banner());
+-        ap_xlate_proto_to_ascii(buffer, nbytes);
+-        apr_socket_send(client_socket, buffer, &nbytes);
+-#if 0
+-        /* This is safer code, but it doesn't work yet.  I'm leaving it
+-         * here so that I can fix it later.
+-         */
+-        r->status = HTTP_OK;
+-        r->header_only = 1;
+-        apr_table_set(r->headers_out, "Proxy-agent: %s", ap_get_server_banner());
+-        ap_rflush(r);
+-#endif
+-    }
+-
+-    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-         "proxy: CONNECT: setting up poll()");
+-
+-    /*
+-     * Step Four: Handle Data Transfer
+-     *
+-     * Handle two way transfer of data over the socket (this is a tunnel).
+-     */
+-
+-/*    r->sent_bodyct = 1;*/
+-
+-    if ((rv = apr_pollset_create(&pollset, 2, r->pool, 0)) != APR_SUCCESS) {
++    if (!client_socket) {
+         apr_socket_close(sock);
+-        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+-            "proxy: CONNECT: error apr_pollset_create()");
+         return HTTP_INTERNAL_SERVER_ERROR;
+     }
+ 
+-    /* Add client side to the poll */
+-    pollfd.p = r->pool;
+-    pollfd.desc_type = APR_POLL_SOCKET;
+-    pollfd.reqevents = APR_POLLIN;
+-    pollfd.desc.s = client_socket;
+-    pollfd.client_data = NULL;
+-    apr_pollset_add(pollset, &pollfd);
+-
+-    /* Add the server side to the poll */
+-    pollfd.desc.s = sock;
+-    apr_pollset_add(pollset, &pollfd);
+-
+-    while (1) { /* Infinite loop until error (one side closes the connection) */
+-        if ((rv = apr_pollset_poll(pollset, -1, &pollcnt, &signalled)) != APR_SUCCESS) {
+-            if (APR_STATUS_IS_EINTR(rv)) { 
+-                continue;
+-            }
++    if (proxyport) {
++        int len = apr_snprintf(buffer, sizeof(buffer),
++                               "CONNECT %s%s%s:%u HTTP/1.0" CRLF
++                               "Proxy-agent: %s" CRLF CRLF,
++                               strchr(uri.hostname, ':') ? "[" : "",
++                               uri.hostname,
++                               strchr(uri.hostname, ':') ? "]" : "",
++                               (unsigned int)uri.port, ap_get_server_banner());
++        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
++            apr_socket_close(sock);
++            return HTTP_BAD_REQUEST;
++        }
++        ap_xlate_proto_to_ascii(buffer, len);
++        if (connect_send_all(sock, buffer, len) != APR_SUCCESS) {
++            apr_socket_close(sock);
++            return HTTP_BAD_GATEWAY;
++        }
++    }
++    else {
++        int len = apr_snprintf(buffer, sizeof(buffer),
++                               "HTTP/1.0 200 Connection Established" CRLF
++                               "Proxy-agent: %s" CRLF CRLF,
++                               ap_get_server_banner());
++        if (len < 0 || (apr_size_t)len >= sizeof(buffer) - 1) {
+             apr_socket_close(sock);
+-            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r, "proxy: CONNECT: error apr_poll()");
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+-#ifdef DEBUGGING
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                     "proxy: CONNECT: woke from select(), i=%d", pollcnt);
+-#endif
+-
+-        for (pi = 0; pi < pollcnt; pi++) {
+-            const apr_pollfd_t *cur = &signalled[pi];
+-
+-            if (cur->desc.s == sock) {
+-                pollevent = cur->rtnevents;
+-                if (pollevent & APR_POLLIN) {
+-#ifdef DEBUGGING
+-                    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                                 "proxy: CONNECT: sock was set");
+-#endif
+-                    nbytes = sizeof(buffer);
+-                    rv = apr_socket_recv(sock, buffer, &nbytes);
+-                    if (rv == APR_SUCCESS) {
+-                        o = 0;
+-                        i = nbytes;
+-                        while(i > 0)
+-                        {
+-                            nbytes = i;
+-    /* This is just plain wrong.  No module should ever write directly
+-     * to the client.  For now, this works, but this is high on my list of
+-     * things to fix.  The correct line is:
+-     * if ((nbytes = ap_rwrite(buffer + o, nbytes, r)) < 0)
+-     * rbb
+-     */
+-                            rv = apr_socket_send(client_socket, buffer + o, &nbytes);
+-                            if (rv != APR_SUCCESS)
+-                                break;
+-                            o += nbytes;
+-                            i -= nbytes;
+-                        }
+-                    }
+-                    else
+-                        break;
+-                }
+-                else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP))
+-                    break;
+-            }
+-            else if (cur->desc.s == client_socket) {
+-                pollevent = cur->rtnevents;
+-                if (pollevent & APR_POLLIN) {
+-#ifdef DEBUGGING
+-                    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                                 "proxy: CONNECT: client was set");
+-#endif
+-                    nbytes = sizeof(buffer);
+-                    rv = apr_socket_recv(client_socket, buffer, &nbytes);
+-                    if (rv == APR_SUCCESS) {
+-                        o = 0;
+-                        i = nbytes;
+-#ifdef DEBUGGING
+-                        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                                     "proxy: CONNECT: read %d from client", i);
+-#endif
+-                        while(i > 0)
+-                        {
+-                            nbytes = i;
+-                            rv = apr_socket_send(sock, buffer + o, &nbytes);
+-                            if (rv != APR_SUCCESS)
+-                                break;
+-                            o += nbytes;
+-                            i -= nbytes;
+-                        }
+-                    }
+-                    else
+-                        break;
+-                }
+-                else if ((pollevent & APR_POLLERR) || (pollevent & APR_POLLHUP)) {
+-                    rv = APR_EOF;
+-                    break;
+-                }
+-            }
+-            else
+-                break;
++
++        /* Once writing raw protocol bytes, only close on failure. */
++        r->output_filters = NULL;
++        r->connection->output_filters = NULL;
++        r->connection->keepalive = AP_CONN_CLOSE;
++        ap_xlate_proto_to_ascii(buffer, len);
++        if (connect_send_all(client_socket, buffer, len) != APR_SUCCESS) {
++            apr_socket_close(sock);
++            r->connection->aborted = 1;
++            return OK;
+         }
+-        if (rv != APR_SUCCESS) {
+-            break;
++    }
++
++    r->output_filters = NULL;
++    r->connection->output_filters = NULL;
++    r->connection->keepalive = AP_CONN_CLOSE;
++
++    {
++        apr_interval_time_t timeout = conf->timeout_set ? conf->timeout : r->server->timeout;
++        if (timeout <= 0) {
++            timeout = apr_time_from_sec(300);
+         }
++        rv = connect_relay(client_socket, sock, p, timeout);
++    }
++    if (!APR_STATUS_IS_EOF(rv)) {
++        r->connection->aborted = 1;
++        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, rv, r,
++                      "proxy: CONNECT: tunnel closed");
+     }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 8e436fd..6eb0cce 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -502,9 +502,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+ 
+         {
+             apr_size_t n = strlen(ctx->buffer);
+-            if (ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
++            if (n > 0 && ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
+                 ctx->buffer[--n] = '\0';
+-            if (ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
++            if (n > 0 && ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
+                 ctx->buffer[--n] = '\0';
+         }
+ 
+@@ -585,7 +585,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+                               ap_escape_html(p, filename), "</a>\n", NULL);
+         }
+         else {
+-            strcat(ctx->buffer, "\n"); /* re-append the newline */
++            if (strlen(ctx->buffer) + 1 < sizeof(ctx->buffer)) {
++                strcat(ctx->buffer, "\n"); /* re-append the newline */
++            }
+             str = ap_escape_html(p, ctx->buffer);
+         }
+ 
+@@ -823,7 +825,6 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+     apr_bucket_brigade *bb = apr_brigade_create(p, c->bucket_alloc);
+     char *buf, *connectname;
+     apr_port_t connectport;
+-    char buffer[MAX_STRING_LEN];
+     char *ftpmessage = NULL;
+     char *path, *strp, *type_suffix, *cwd = NULL;
+     apr_uri_t uri;
+@@ -1287,13 +1288,21 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+                 }
+ 
+                 /* make the connection */
+-                apr_socket_addr_get(&data_addr, APR_REMOTE, sock);
+-                apr_sockaddr_ip_get(&data_ip, data_addr);
+-                apr_sockaddr_info_get(&epsv_addr, data_ip, connect_addr->family, data_port, 0, p);
++                if ((rv = apr_socket_addr_get(&data_addr, APR_REMOTE, sock)) != APR_SUCCESS ||
++                    (rv = apr_sockaddr_ip_get(&data_ip, data_addr)) != APR_SUCCESS ||
++                    (rv = apr_sockaddr_info_get(&epsv_addr, data_ip,
++                                               connect_addr->family,
++                                               data_port, 0, p)) != APR_SUCCESS) {
++                    ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                                  "proxy: FTP: unable to resolve EPSV data address");
++                    return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY,
++                                          "Unable to resolve EPSV data address");
++                }
+                 rv = apr_socket_connect(data_sock, epsv_addr);
+                 if (rv != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+                                  "proxy: FTP: EPSV attempt to connect to %pI failed - Firewall/NAT?", epsv_addr);
++                    apr_socket_close(data_sock);
+                     return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, apr_psprintf(r->pool,
+                                                                            "EPSV attempt to connect to %pI failed - firewall/NAT?", epsv_addr));
+                 }
+@@ -1406,9 +1415,15 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+             proxy_ftp_cleanup(r, backend);
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+-        apr_socket_addr_get(&local_addr, APR_LOCAL, sock);
++        if ((rv = apr_socket_addr_get(&local_addr, APR_LOCAL, sock)) != APR_SUCCESS ||
++            (rv = apr_sockaddr_ip_get(&local_ip, local_addr)) != APR_SUCCESS) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "proxy: FTP: unable to determine local control address");
++            apr_socket_close(local_sock);
++            proxy_ftp_cleanup(r, backend);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+         local_port = local_addr->port;
+-        apr_sockaddr_ip_get(&local_ip, local_addr);
+ 
+         if ((rv = apr_socket_opt_set(local_sock, APR_SO_REUSEADDR, one))
+                 != APR_SUCCESS) {
+@@ -1420,7 +1435,14 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+ #endif                          /* _OSD_POSIX */
+         }
+ 
+-        apr_sockaddr_info_get(&local_addr, local_ip, APR_UNSPEC, local_port, 0, r->pool);
++        if ((rv = apr_sockaddr_info_get(&local_addr, local_ip, APR_UNSPEC,
++                                        local_port, 0, r->pool)) != APR_SUCCESS) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "proxy: FTP: unable to resolve local data address");
++            apr_socket_close(local_sock);
++            proxy_ftp_cleanup(r, backend);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+ 
+         if ((rv = apr_socket_bind(local_sock, local_addr)) != APR_SUCCESS) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+@@ -1440,11 +1462,11 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+ /* FIXME: Sent PORT here */
+ 
+         if (local_ip && (sscanf(local_ip,
+-                                "%d.%d.%d.%d", &h3, &h2, &h1, &h0) == 4)) {
++                                "%u.%u.%u.%u", &h3, &h2, &h1, &h0) == 4)) {
+             p1 = (local_port >> 8);
+             p0 = (local_port & 0xFF);
+ 
+-            rc = proxy_ftp_command(apr_psprintf(p, "PORT %d,%d,%d,%d,%d,%d" CRLF, h3, h2, h1, h0, p1, p0),
++            rc = proxy_ftp_command(apr_psprintf(p, "PORT %u,%u,%u,%u,%u,%u" CRLF, h3, h2, h1, h0, p1, p0),
+                            r, origin, bb, &ftpmessage);
+             /* possible results: 200, 421, 500, 501, 502, 530 */
+             /* 200 Command okay. */
+@@ -1458,7 +1480,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+                                       "Error reading from remote server");
+             }
+             if (rc != 200) {
+-                return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, buffer);
++                return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, ftpmessage);
+             }
+ 
+             /* signal that we must use the EPRT/PORT loop */
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index a258459..02addf9 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -610,7 +610,12 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                 const char *data;
+                 apr_size_t bytes_read, bytes_written;
+ 
+-                apr_bucket_read(e, &data, &bytes_read, APR_BLOCK_READ);
++                status = apr_bucket_read(e, &data, &bytes_read, APR_BLOCK_READ);
++                if (status != APR_SUCCESS) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
++                                 "proxy: read of request body failed");
++                    return HTTP_INTERNAL_SERVER_ERROR;
++                }
+                 status = apr_file_write_full(tmpfile, data, bytes_read, &bytes_written);
+                 if (status != APR_SUCCESS) {
+                     const char *tmpfile_name;
+diff --git a/modules/proxy/mod_proxy_scgi.c b/modules/proxy/mod_proxy_scgi.c
+index d884f99..d75ed91 100644
+--- a/modules/proxy/mod_proxy_scgi.c
++++ b/modules/proxy/mod_proxy_scgi.c
+@@ -321,17 +321,17 @@ static int send_request_body(request_rec *r, proxy_conn_rec *conn)
+     if (ap_should_client_block(r)) {
+         char *buf = apr_palloc(r->pool, AP_IOBUFSIZE);
+         int status;
+-        apr_size_t readlen;
++        long readlen;
+ 
+         readlen = ap_get_client_block(r, buf, AP_IOBUFSIZE);
+         while (readlen > 0) {
+-            status = sendall(conn, buf, readlen, r);
++            status = sendall(conn, buf, (apr_size_t)readlen, r);
+             if (status != OK) {
+                 return HTTP_SERVICE_UNAVAILABLE;
+             }
+             readlen = ap_get_client_block(r, buf, AP_IOBUFSIZE);
+         }
+-        if (readlen == -1) {
++        if (readlen < 0) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                           "proxy: " PROXY_FUNCTION ": receiving request body "
+                           "failed");
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index b2e58f5..06410e7 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -60,6 +60,10 @@ PROXY_DECLARE(int) ap_proxy_hex2c(const char *x)
+     int i, ch;
+ 
+ #if !APR_CHARSET_EBCDIC
++    if (!x || !apr_isxdigit((unsigned char)x[0]) ||
++        !apr_isxdigit((unsigned char)x[1])) {
++        return 0;
++    }
+     ch = x[0];
+     if (apr_isdigit(ch)) {
+         i = ch - '0';
+@@ -98,7 +102,8 @@ PROXY_DECLARE(int) ap_proxy_hex2c(const char *x)
+      */
+     char buf[1];
+ 
+-    if (1 == sscanf(x, "%2x", &i)) {
++    if (x && apr_isxdigit((unsigned char)x[0]) &&
++        apr_isxdigit((unsigned char)x[1]) && 1 == sscanf(x, "%2x", &i)) {
+         buf[0] = i & 0xFF;
+         ap_xlate_proto_from_ascii(buf, 1);
+         return buf[0];
+@@ -160,7 +165,8 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
+                                        enum enctype t, int forcedec,
+                                        int proxyreq)
+ {
+-    int i, j, ch;
++    int i, ch;
++    apr_size_t j;
+     char *y;
+     char *allowed;  /* characters which should not be encoded */
+     char *reserved; /* characters which much not be en/de-coded */
+@@ -199,13 +205,16 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
+         reserved = "";
+     }
+ 
+-    y = apr_palloc(p, 3 * len + 1);
++    if (len < 0 || (apr_size_t)len > ((apr_size_t)-1 - 1) / 3) {
++        return NULL;
++    }
++    y = apr_palloc(p, (apr_size_t)len * 3 + 1);
+ 
+     for (i = 0, j = 0; i < len; i++, j++) {
+ /* always handle '/' first */
+-        ch = x[i];
+-        if (strchr(reserved, ch)) {
+-            y[j] = ch;
++        ch = (unsigned char)x[i];
++        if (ch != 0 && strchr(reserved, ch)) {
++            y[j] = (char)ch;
+             continue;
+         }
+ /*
+@@ -213,10 +222,11 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
+  * unless specifically forced
+  */
+         if ((forcedec || (proxyreq && proxyreq != PROXYREQ_REVERSE)) && ch == '%') {
+-            if (!apr_isxdigit(x[i + 1]) || !apr_isxdigit(x[i + 2])) {
++            if (len - i < 3 || !apr_isxdigit((unsigned char)x[i + 1])
++                || !apr_isxdigit((unsigned char)x[i + 2])) {
+                 return NULL;
+             }
+-            ch = ap_proxy_hex2c(&x[i + 1]);
++            ch = (unsigned char)ap_proxy_hex2c(&x[i + 1]);
+             i += 2;
+             if (ch != 0 && strchr(reserved, ch)) {  /* keep it encoded */
+                 ap_proxy_c2hex(ch, &y[j]);
+@@ -225,12 +235,12 @@ PROXY_DECLARE(char *)ap_proxy_canonenc(apr_pool_t *p, const char *x, int len,
+             }
+         }
+ /* recode it, if necessary */
+-        if (!apr_isalnum(ch) && !strchr(allowed, ch)) {
++        if (ch == 0 || (!apr_isalnum(ch) && !strchr(allowed, ch))) {
+             ap_proxy_c2hex(ch, &y[j]);
+             j += 2;
+         }
+         else {
+-            y[j] = ch;
++            y[j] = (char)ch;
+         }
+     }
+     y[j] = '\0';
+@@ -464,7 +474,10 @@ PROXY_DECLARE(int) ap_proxy_hex2sec(const char *x)
+     unsigned int j;
+ 
+     for (i = 0, j = 0; i < 8; i++) {
+-        ch = x[i];
++        ch = (unsigned char)x[i];
++        if (!apr_isxdigit(ch)) {
++            return -1;
++        }
+         j <<= 4;
+         if (apr_isdigit(ch)) {
+             j |= ch - '0';
+@@ -1229,6 +1242,10 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+         ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
+         l1 = strlen(newpath);
+         if (newdomain) {
++            if ((doffs > poffs && domainp < pathe) ||
++                (poffs > doffs && pathp < domaine)) {
++                return str;
++            }
+             l2 = strlen(newdomain);
+             if (doffs > poffs) {
+                 memcpy(ret, str, poffs);
+@@ -1863,7 +1880,7 @@ PROXY_DECLARE(void) ap_proxy_initialize_worker_share(proxy_server_conf *conf,
+         *worker->s->redirect = '\0';
+     }
+ 
+-    worker->s->status |= (worker->status | PROXY_WORKER_INITIALIZED);
++    PROXY_SHARED_OR(worker->s->status, (worker->status | PROXY_WORKER_INITIALIZED));
+ 
+ }
+ 
+@@ -1956,13 +1973,13 @@ PROXY_DECLARE(int) ap_proxy_retry_worker(const char *proxy_function,
+                                          proxy_worker *worker,
+                                          server_rec *s)
+ {
+-    if (worker->s->status & PROXY_WORKER_IN_ERROR) {
++    if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR) {
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                     "proxy: %s: retrying the worker for (%s)",
+                      proxy_function, worker->hostname);
+-        if (apr_time_now() > worker->s->error_time + worker->retry) {
+-            ++worker->s->retries;
+-            worker->s->status &= ~PROXY_WORKER_IN_ERROR;
++        if (apr_time_now() > PROXY_SHARED_READ(worker->s->error_time) + worker->retry) {
++            PROXY_SHARED_INC(worker->s->retries);
++            PROXY_SHARED_AND(worker->s->status, ~PROXY_WORKER_IN_ERROR);
+             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                          "proxy: %s: worker for (%s) has been marked for retry",
+                          proxy_function, worker->hostname);
+@@ -2045,6 +2062,18 @@ PROXY_DECLARE(int) ap_proxy_release_connection(const char *proxy_function,
+     return OK;
+ }
+ 
++static apr_status_t proxy_forward_auth_cleanup(void *data)
++{
++    char *auth = (char *)data;
++    if (auth) {
++        volatile unsigned char *vp = (volatile unsigned char *)auth;
++        while (*vp) {
++            *vp++ = 0;
++        }
++    }
++    return APR_SUCCESS;
++}
++
+ PROXY_DECLARE(int)
+ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
+                               proxy_server_conf *conf,
+@@ -2108,6 +2137,7 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
+          (r->connection->keepalives &&
+          (r->proxyreq == PROXYREQ_PROXY || r->proxyreq == PROXYREQ_REVERSE) &&
+          (strcasecmp(conn->hostname, uri->hostname) != 0) ) ) {
++        conn->forward = NULL;
+         if (proxyname) {
+             conn->hostname = apr_pstrdup(conn->pool, proxyname);
+             conn->port = proxyport;
+@@ -2120,23 +2150,20 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
+             if (conn->is_ssl) {
+                 const char *proxy_auth;
+ 
+-                forward_info *forward = apr_pcalloc(conn->pool, sizeof(forward_info));
++                forward_info *forward = apr_pcalloc(r->pool, sizeof(forward_info));
+                 conn->forward = forward;
+                 forward->use_http_connect = 1;
+-                forward->target_host = apr_pstrdup(conn->pool, uri->hostname);
++                forward->target_host = apr_pstrdup(r->pool, uri->hostname);
+                 forward->target_port = uri->port;
+-                /* Do we want to pass Proxy-Authorization along?
+-                 * If we haven't used it, then YES
+-                 * If we have used it then MAYBE: RFC2616 says we MAY propagate it.
+-                 * So let's make it configurable by env.
+-                 * The logic here is the same used in mod_proxy_http.
+-                 */
+                 proxy_auth = apr_table_get(r->headers_in, "Proxy-Authorization");
+                 if (proxy_auth != NULL &&
+                     proxy_auth[0] != '\0' &&
+                     r->user == NULL && /* we haven't yet authenticated */
+                     apr_table_get(r->subprocess_env, "Proxy-Chain-Auth")) {
+-                    forward->proxy_auth = apr_pstrdup(conn->pool, proxy_auth);
++                    forward->proxy_auth = apr_pstrdup(r->pool, proxy_auth);
++                    apr_pool_cleanup_register(r->pool, (void *)forward->proxy_auth,
++                                              proxy_forward_auth_cleanup,
++                                              apr_pool_cleanup_null);
+                 }
+             }
+         }
+@@ -2287,90 +2314,123 @@ static int is_socket_connected(apr_socket_t *sock)
+ static apr_status_t send_http_connect(proxy_conn_rec *backend,
+                                       server_rec *s)
+ {
+-    int status;
++    apr_status_t status;
+     apr_size_t nbytes;
+-    apr_size_t left;
+-    int complete = 0;
++    apr_size_t sent;
++    int request_len;
++    int written;
++    int response_code;
+     char buffer[HUGE_STRING_LEN];
+-    char drain_buffer[HUGE_STRING_LEN];
+     forward_info *forward = (forward_info *)backend->forward;
+     int len = 0;
+ 
++    if (forward == NULL || forward->target_host == NULL || backend->sock == NULL) {
++        return APR_EINVAL;
++    }
++
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                  "proxy: CONNECT: sending the CONNECT request for %s:%d "
+                  "to the remote proxy %pI (%s)",
+                  forward->target_host, forward->target_port,
+                  backend->addr, backend->hostname);
+-    /* Create the CONNECT request */
+-    nbytes = apr_snprintf(buffer, sizeof(buffer),
+-                          "CONNECT %s:%d HTTP/1.0" CRLF,
+-                          forward->target_host, forward->target_port);
+-    /* Add proxy authorization from the initial request if necessary */
++    /* Size the complete request first so a long Host/Auth header cannot be
++     * silently truncated into a malformed CONNECT request. */
+     if (forward->proxy_auth != NULL) {
+-        nbytes += apr_snprintf(buffer + nbytes, sizeof(buffer) - nbytes,
+-                               "Proxy-Authorization: %s" CRLF,
+-                               forward->proxy_auth);
+-    }
+-    /* Set a reasonable agent and send everything */
+-    nbytes += apr_snprintf(buffer + nbytes, sizeof(buffer) - nbytes,
+-                           "Proxy-agent: %s" CRLF CRLF,
+-                           ap_get_server_banner());
+-    apr_socket_send(backend->sock, buffer, &nbytes);
+-
+-    /* Receive the whole CONNECT response */
+-    left = sizeof(buffer) - 1;
+-    /* Read until we find the end of the headers or run out of buffer */
+-    do {
+-        nbytes = left;
++        request_len = apr_snprintf(NULL, 0,
++                                   "CONNECT %s:%d HTTP/1.0" CRLF
++                                   "Proxy-Authorization: %s" CRLF
++                                   "Proxy-agent: %s" CRLF CRLF,
++                                   forward->target_host, forward->target_port,
++                                   forward->proxy_auth, ap_get_server_banner());
++        if (request_len < 0 || (apr_size_t)request_len >= sizeof(buffer)) {
++            return APR_ENOSPC;
++        }
++        written = apr_snprintf(buffer, sizeof(buffer),
++                               "CONNECT %s:%d HTTP/1.0" CRLF
++                               "Proxy-Authorization: %s" CRLF
++                               "Proxy-agent: %s" CRLF CRLF,
++                               forward->target_host, forward->target_port,
++                               forward->proxy_auth, ap_get_server_banner());
++    }
++    else {
++        request_len = apr_snprintf(NULL, 0,
++                                   "CONNECT %s:%d HTTP/1.0" CRLF
++                                   "Proxy-agent: %s" CRLF CRLF,
++                                   forward->target_host, forward->target_port,
++                                   ap_get_server_banner());
++        if (request_len < 0 || (apr_size_t)request_len >= sizeof(buffer)) {
++            return APR_ENOSPC;
++        }
++        written = apr_snprintf(buffer, sizeof(buffer),
++                               "CONNECT %s:%d HTTP/1.0" CRLF
++                               "Proxy-agent: %s" CRLF CRLF,
++                               forward->target_host, forward->target_port,
++                               ap_get_server_banner());
++    }
++    if (written != request_len) {
++        return APR_EGENERAL;
++    }
++
++    /* apr_socket_send() may send fewer bytes than requested. */
++    sent = 0;
++    while (sent < (apr_size_t)request_len) {
++        nbytes = (apr_size_t)request_len - sent;
++        status = apr_socket_send(backend->sock, buffer + sent, &nbytes);
++        if (status != APR_SUCCESS) {
++            return status;
++        }
++        if (nbytes == 0) {
++            return APR_EGENERAL;
++        }
++        sent += nbytes;
++    }
++
++    /* Read only through the end of the header block. Reading one byte at a
++     * time avoids losing tunnel bytes that arrive in the same socket read. */
++    status = APR_SUCCESS;
++    while (len < (int)sizeof(buffer) - 1) {
++        nbytes = 1;
+         status = apr_socket_recv(backend->sock, buffer + len, &nbytes);
+-        len += nbytes;
+-        left -= nbytes;
++        if (status != APR_SUCCESS) {
++            return status;
++        }
++        if (nbytes != 1) {
++            return APR_EOF;
++        }
++        ++len;
+         buffer[len] = '\0';
+-        if (strstr(buffer + len - nbytes, "\r\n\r\n") != NULL) {
+-            complete = 1;
++        if (len >= 4 && memcmp(buffer + len - 4, "\r\n\r\n", 4) == 0) {
+             break;
+         }
+-    } while (status == APR_SUCCESS && left > 0);
+-    /* Drain what's left */
+-    if (!complete) {
+-        nbytes = sizeof(drain_buffer) - 1;
+-        while (status == APR_SUCCESS && nbytes) {
+-            status = apr_socket_recv(backend->sock, drain_buffer, &nbytes);
+-            buffer[nbytes] = '\0';
+-            nbytes = sizeof(drain_buffer) - 1;
+-            if (strstr(drain_buffer, "\r\n\r\n") != NULL) {
+-                complete = 1;
+-                break;
+-            }
+-        }
++    }
++    if (len < 4 || memcmp(buffer + len - 4, "\r\n\r\n", 4) != 0) {
++        return APR_ENOSPC;
+     }
+ 
+-    /* Check for HTTP_OK response status */
+-    if (status == APR_SUCCESS) {
+-        int major, minor;
+-        /* Only scan for three character status code */
+-        char code_str[4];
+-
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+-                     "send_http_connect: response from the forward proxy: %s",
+-                     buffer);
+-
+-        /* Extract the returned code */
+-        if (sscanf(buffer, "HTTP/%u.%u %3s", &major, &minor, code_str) == 3) {
+-            status = atoi(code_str);
+-            if (status == HTTP_OK) {
+-                status = APR_SUCCESS;
+-            }
+-            else {
+-                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+-                             "send_http_connect: the forward proxy returned code is '%s'",
+-                             code_str);
+-            status = APR_INCOMPLETE;
+-            }
+-        }
++    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
++                 "send_http_connect: response from the forward proxy: %s",
++                 buffer);
++
++    /* Accept only a syntactically valid HTTP/1.x status line with a
++     * three-digit status code. */
++    if (len < 12 || memcmp(buffer, "HTTP/1.", 7) != 0 ||
++        buffer[7] < '0' || buffer[7] > '9' || buffer[8] != ' ' ||
++        buffer[9] < '0' || buffer[9] > '9' ||
++        buffer[10] < '0' || buffer[10] > '9' ||
++        buffer[11] < '0' || buffer[11] > '9' ||
++        (buffer[12] != ' ' && buffer[12] != '\r')) {
++        return APR_EGENERAL;
++    }
++    response_code = (buffer[9] - '0') * 100 +
++                    (buffer[10] - '0') * 10 + (buffer[11] - '0');
++    if (response_code != HTTP_OK) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                     "send_http_connect: the forward proxy returned code %d",
++                     response_code);
++        return APR_INCOMPLETE;
+     }
+ 
+-    return(status);
++    return APR_SUCCESS;
+ }
+ 
+ 
+@@ -2522,16 +2582,15 @@ PROXY_DECLARE(int) ap_proxy_connect_backend(const char *proxy_function,
+      * no further connections to the worker could be made
+      */
+     if (!connected && PROXY_WORKER_IS_USABLE(worker) &&
+-        !(worker->s->status & PROXY_WORKER_IGNORE_ERRORS)) {
+-        worker->s->error_time = apr_time_now();
+-        worker->s->status |= PROXY_WORKER_IN_ERROR;
++        !(PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IGNORE_ERRORS)) {
++        PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
++        PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+             "ap_proxy_connect_backend disabling worker for (%s)",
+             worker->hostname);
+     }
+-    else {
+-        worker->s->error_time = 0;
+-        worker->s->retries = 0;
++    else if (connected) {
++        PROXY_SHARED_SET(worker->s->retries, 0);
+     }
+     return connected ? OK : DECLINED;
+ }
+@@ -2671,7 +2730,11 @@ ap_proxy_buckets_lifetime_transform(request_rec *r, apr_bucket_brigade *from,
+          e != APR_BRIGADE_SENTINEL(from);
+          e = APR_BUCKET_NEXT(e)) {
+         if (!APR_BUCKET_IS_METADATA(e)) {
+-            apr_bucket_read(e, &data, &bytes, APR_BLOCK_READ);
++            rv = apr_bucket_read(e, &data, &bytes, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                apr_brigade_cleanup(to);
++                return rv;
++            }
+             new = apr_bucket_transient_create(data, bytes, r->connection->bucket_alloc);
+             APR_BRIGADE_INSERT_TAIL(to, new);
+         }

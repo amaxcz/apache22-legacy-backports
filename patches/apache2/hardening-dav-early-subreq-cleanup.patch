@@ -1,0 +1,60 @@
+Description: Release DAV destination lookup subrequests on early errors
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+diff --git a/modules/dav/main/mod_dav.c b/modules/dav/main/mod_dav.c
+index 383978a..6b01532 100644
+--- a/modules/dav/main/mod_dav.c
++++ b/modules/dav/main/mod_dav.c
+@@ -349,6 +349,29 @@ static int dav_error_response(request_rec *r, int status, const char *body)
+     return DONE;
+ }
+ 
++static int dav_handle_err(request_rec *r, dav_error *err,
++                          dav_response *response);
++
++/* Report an error before releasing a URI lookup subrequest, since the
++ * response text may still point into that subrequest's pool. */
++static int dav_error_response_destroy_subreq(request_rec *r,
++                                             request_rec *subreq,
++                                             int status, const char *body)
++{
++    int result = dav_error_response(r, status, body);
++    ap_destroy_sub_req(subreq);
++    return result;
++}
++
++static int dav_handle_err_destroy_subreq(request_rec *r,
++                                         request_rec *subreq,
++                                         dav_error *err)
++{
++    int result = dav_handle_err(r, err, NULL);
++    ap_destroy_sub_req(subreq);
++    return result;
++}
++
+ 
+ /*
+  * Send a "standardized" error response based on the error's namespace & tag
+@@ -2664,15 +2687,16 @@ static int dav_method_copymove(request_rec *r, int is_move)
+         }
+ 
+         /* ### how best to report this... */
+-        return dav_error_response(r, lookup.rnew->status,
+-                                  "Destination URI had an error.");
++        return dav_error_response_destroy_subreq(
++            r, lookup.rnew, lookup.rnew->status,
++            "Destination URI had an error.");
+     }
+ 
+     /* Resolve destination resource */
+     err = dav_get_resource(lookup.rnew, 0 /* label_allowed */,
+                            0 /* use_checked_in */, &resnew);
+     if (err != NULL)
+-        return dav_handle_err(r, err, NULL);
++        return dav_handle_err_destroy_subreq(r, lookup.rnew, err);
+ 
+     /* are the two resources handled by the same repository? */
+     if (resource->hooks != resnew->hooks) {

@@ -1,0 +1,153 @@
+Description: Preserve filter errors and correct compressed brigade handling
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/filters/mod_charset_lite.c b/modules/filters/mod_charset_lite.c
+index 85da931..1bf974c 100644
+--- a/modules/filters/mod_charset_lite.c
++++ b/modules/filters/mod_charset_lite.c
+@@ -794,6 +794,7 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+     apr_size_t space_avail;
+     int done;
+     apr_status_t rv = APR_SUCCESS;
++    apr_status_t xlate_error = APR_SUCCESS;
+ 
+     if (!ctx) {
+         /* this is SetOutputFilter path; grab the preallocated context,
+@@ -971,6 +972,9 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+ 
+         if (rv != APR_SUCCESS) {
+             /* bad input byte or partial char too big to store */
++            if (xlate_error == APR_SUCCESS) {
++                xlate_error = rv;
++            }
+             done = 1;
+         }
+ 
+@@ -998,7 +1002,10 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+             rv = send_eos(f);
+         }
+     }
+-    else {
++    if (rv == APR_SUCCESS && xlate_error != APR_SUCCESS) {
++        rv = xlate_error;
++    }
++    if (rv != APR_SUCCESS) {
+         log_xlate_error(f, rv);
+     }
+ 
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index f33a2ab..01a39f3 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -895,6 +895,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+     deflate_filter_config *c;
+     deflate_dirconf_t *dc;
+     apr_off_t inflate_limit;
++    int keep_input = 0;
+ 
+     /* just get out of the way of things we don't want. */
+     if (mode != AP_MODE_READBYTES) {
+@@ -1021,6 +1022,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+ 
+             if (APR_BUCKET_IS_FLUSH(bkt)) {
+                 apr_bucket *tmp_heap;
++                apr_bucket *processed, *next;
+                 zRC = inflate(&(ctx->stream), Z_SYNC_FLUSH);
+                 if (zRC != Z_OK) {
+                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+@@ -1063,9 +1065,18 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
+                 ctx->stream.avail_out = c->bufferSize;
+ 
+-                /* Move everything to the returning brigade. */
++                /* Discard compressed buckets already consumed by inflate,
++                 * preserve any buckets after this flush for the next read,
++                 * and return the flush after the corresponding plain data.
++                 */
++                for (processed = APR_BRIGADE_FIRST(ctx->bb);
++                     processed != bkt; processed = next) {
++                    next = APR_BUCKET_NEXT(processed);
++                    apr_bucket_delete(processed);
++                }
+                 APR_BUCKET_REMOVE(bkt);
+-                APR_BRIGADE_CONCAT(bb, ctx->bb);
++                APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
++                keep_input = 1;
+                 break;
+             }
+ 
+@@ -1228,7 +1239,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+             }
+ 
+         }
+-        apr_brigade_cleanup(ctx->bb);
++        if (!keep_input) {
++            apr_brigade_cleanup(ctx->bb);
++        }
+     }
+ 
+     /* If we are about to return nothing for a 'blocking' read and we have
+@@ -1408,6 +1421,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+             if (zRC != Z_OK && zRC != Z_STREAM_END) {
+                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+             }
++            if (!check_ratio(r, ctx, dc)) {
++                ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                              "Inflated content ratio exceeds its configured limit");
++                return inflate_out_filter_abort(f, ctx, APR_EINVAL);
++            }
+             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                           "Zlib: Inflated %ld to %ld : URL %s",
+                           ctx->stream.total_in, ctx->stream.total_out, r->uri);
+@@ -1458,6 +1476,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+             if (zRC != Z_OK) {
+                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+             }
++            if (!check_ratio(r, ctx, dc)) {
++                ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                              "Inflated content ratio exceeds its configured limit");
++                return inflate_out_filter_abort(f, ctx, APR_EINVAL);
++            }
+ 
+             /* Remove flush bucket from old brigade anf insert into the new. */
+             APR_BUCKET_REMOVE(e);
+diff --git a/modules/filters/mod_filter.c b/modules/filters/mod_filter.c
+index bba3f2c..cf647d6 100644
+--- a/modules/filters/mod_filter.c
++++ b/modules/filters/mod_filter.c
+@@ -190,6 +190,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
+     const char *str = NULL;
+     char *str1;
+     int match;
++    int match_error;
+     unsigned int proto_flags;
+     request_rec *r = f->r;
+     harness_ctx *ctx = f->ctx;
+@@ -200,6 +201,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
+     /* Check registered providers in order */
+     for (provider = filter->providers; provider; provider = provider->next) {
+         match = 1;
++        match_error = 0;
+         switch (provider->dispatch) {
+         case REQUEST_HEADERS:
+             str = apr_table_get(r->headers_in, provider->value);
+@@ -255,6 +257,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
+                             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                           "filter regex evaluation failed (%d)",
+                                           rc);
++                            match_error = 1;
+                         }
+                         match = 0;
+                     }
+@@ -305,7 +308,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
+             }
+         }
+ 
+-        if (match != provider->not) {
++        if (!match_error && match != provider->not) {
+             /* condition matches this provider */
+ #ifndef NO_PROTOCOL
+             /* check protocol

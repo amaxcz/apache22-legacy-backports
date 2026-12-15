@@ -1,0 +1,23 @@
+Description: Use the IPv4 test listener for ApacheBench checks
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-17
+
+diff --git a/t/ab/base.t b/t/ab/base.t
+index 6e00a097..c0000000 100644
+--- a/t/ab/base.t
++++ b/t/ab/base.t
+@@ -29,10 +29,12 @@ sub run_and_gather_output {
+ my $ab_path = catfile $vars->{bindir}, "ab";
+ 
+ my $http_url = Apache::TestRequest::module2url("core", {scheme => 'http', path => '/'});
++$http_url =~ s{://localhost:}{://127.0.0.1:};
+ my $http_results = run_and_gather_output("$ab_path -q -n 10 $http_url");
+ ok ($http_results->{status} == 0);
+ ok (scalar(@{$http_results->{stderr}}) == 0);
+ 
+ if ($vars->{ssl_module_name}) {
+     my $https_url = Apache::TestRequest::module2url($vars->{ssl_module_name}, {scheme => 'https', path => '/'});
++    $https_url =~ s{://localhost:}{://127.0.0.1:};
+     my $https_results = run_and_gather_output("$ab_path -q -n 10 $https_url");

@@ -1,0 +1,59 @@
+Description: Validate cached LDAP attributes
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/aaa/mod_authnz_ldap.c b/modules/aaa/mod_authnz_ldap.c
+index af078c8..a1a20be 100644
+--- a/modules/aaa/mod_authnz_ldap.c
++++ b/modules/aaa/mod_authnz_ldap.c
+@@ -489,10 +489,11 @@ start_over:
+                 str[j] = apr_toupper(str[j]);
+                 j++;
+             }
+-            apr_table_setn(e, str, vals[i]);
++            if (vals[i])
++                apr_table_setn(e, str, vals[i]);
+ 
+             /* handle remote_user_attribute, if set */
+-            if (sec->remote_user_attribute && 
++            if (vals[i] && sec->remote_user_attribute &&
+                 !strcmp(sec->remote_user_attribute, sec->attributes[i])) {
+                 r->user = (char *)apr_pstrdup(r->pool, vals[i]);
+                 remote_user_attribute_set = 1;
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 161937e..5412b33 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -950,6 +950,7 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
+     LDAPMessage *res, *entry;
+     char *dn;
+     int count;
++    int attr_count = 0;
+     int failures = 0;
+     util_url_node_t *curl;              /* Cached URL node */
+     util_url_node_t curnode;
+@@ -961,6 +962,11 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
+         (util_ldap_state_t *)ap_get_module_config(r->server->module_config,
+         &ldap_module);
+ 
++    if (attrs) {
++        while (attrs[attr_count])
++            ++attr_count;
++    }
++
+     if (!bindpw || !*bindpw) {
+         ldc->reason = "Empty password not allowed";
+         return LDAP_INVALID_CREDENTIALS;
+@@ -998,7 +1004,9 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
+             }
+             else if (search_nodep->bindpw
+                      && search_nodep->bindpw[0] != '\0'
+-                     && bind_password_equal(search_nodep->bindpw, bindpw))
++                     && bind_password_equal(search_nodep->bindpw, bindpw)
++                     && (!attrs || (search_nodep->vals
++                                    && search_nodep->numvals > attr_count)))
+             {
+                 /* ...and entry is valid */
+                 *binddn = apr_pstrdup(r->pool, search_nodep->dn);

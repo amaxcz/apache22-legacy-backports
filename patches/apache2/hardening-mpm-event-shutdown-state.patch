@@ -1,0 +1,139 @@
+Description: Guard MPM settings and event socket lifetimes
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index caa0d8c..4cb3dde 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -276,6 +276,7 @@ static void track_worker_socket(int slot, apr_socket_t *sock)
+ {
+     apr_os_sock_t os_fd;
+     int fd;
++    apr_uint32_t old_fd;
+ 
+     if (apr_os_sock_get(&os_fd, sock) != APR_SUCCESS) {
+         return;
+@@ -293,7 +294,10 @@ static void track_worker_socket(int slot, apr_socket_t *sock)
+         return;
+     }
+ 
+-    apr_atomic_xchg32(&worker_sockets[slot], (apr_uint32_t)fd + 1);
++    old_fd = apr_atomic_xchg32(&worker_sockets[slot], (apr_uint32_t)fd + 1);
++    if (old_fd != 0) {
++        close((int)(old_fd - 1));
++    }
+     /* An abort may have swept this slot before the worker published it. */
+     if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+         release_worker_socket(slot, 1);
+@@ -712,6 +716,7 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
+          * timeout today.  With a normal client, the socket will be readable in
+          * a few milliseconds anyway.
+          */
++        time_now = apr_time_now();
+         cs->expiration_time = ap_server_conf->keep_alive_timeout + time_now;
+         apr_thread_mutex_lock(timeout_mutex);
+         APR_RING_INSERT_TAIL(&timeout_head, cs, conn_state_t, timeout_list);
+diff --git a/server/mpm_common.c b/server/mpm_common.c
+index faf47f0..f5e3b5c 100644
+--- a/server/mpm_common.c
++++ b/server/mpm_common.c
+@@ -44,6 +44,9 @@
+ #include "ap_mpm.h"
+ #include "ap_listen.h"
+ #include "mpm_default.h"
++#include <errno.h>
++#include <limits.h>
++#include <stdlib.h>
+ 
+ #ifdef AP_MPM_WANT_SET_SCOREBOARD
+ #include "scoreboard.h"
+@@ -869,12 +872,21 @@ int ap_max_requests_per_child = 0;
+ const char *ap_mpm_set_max_requests(cmd_parms *cmd, void *dummy,
+                                     const char *arg)
+ {
++    char *end;
++    long value;
+     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
+     if (err != NULL) {
+         return err;
+     }
+ 
+-    ap_max_requests_per_child = atoi(arg);
++    errno = 0;
++    value = strtol(arg, &end, 10);
++    if (errno == ERANGE || end == arg || *end != '\0'
++        || value < 0 || value > INT_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid MaxRequestsPerChild value: ",
++                           arg, NULL);
++    }
++    ap_max_requests_per_child = (int)value;
+ 
+     return NULL;
+ }
+@@ -920,11 +932,21 @@ int ap_graceful_shutdown_timeout = 0;
+ const char * ap_mpm_set_graceful_shutdown(cmd_parms *cmd, void *dummy,
+                                           const char *arg)
+ {
++    char *end;
++    long value;
+     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
+     if (err != NULL) {
+         return err;
+     }
+-    ap_graceful_shutdown_timeout = atoi(arg);
++    errno = 0;
++    value = strtol(arg, &end, 10);
++    if (errno == ERANGE || end == arg || *end != '\0'
++        || value < 0 || value > INT_MAX) {
++        return apr_pstrcat(cmd->pool,
++                           "Invalid GracefulShutdownTimeout value: ",
++                           arg, NULL);
++    }
++    ap_graceful_shutdown_timeout = (int)value;
+     return NULL;
+ }
+ #endif
+@@ -1169,14 +1191,17 @@ apr_uint32_t ap_max_mem_free = APR_ALLOCATOR_MAX_FREE_UNLIMITED;
+ const char *ap_mpm_set_max_mem_free(cmd_parms *cmd, void *dummy,
+                                     const char *arg)
+ {
++    char *end;
+     long value;
+     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
+     if (err != NULL) {
+         return err;
+     }
+ 
+-    value = strtol(arg, NULL, 0);
+-    if (value < 0 || errno == ERANGE)
++    errno = 0;
++    value = strtol(arg, &end, 0);
++    if (errno == ERANGE || end == arg || *end != '\0' || value < 0
++        || (unsigned long)value > APR_UINT32_MAX / 1024U)
+         return apr_pstrcat(cmd->pool, "Invalid MaxMemFree value: ",
+                            arg, NULL);
+ 
+@@ -1193,14 +1218,18 @@ apr_size_t ap_thread_stacksize = 0; /* use system default */
+ const char *ap_mpm_set_thread_stacksize(cmd_parms *cmd, void *dummy,
+                                         const char *arg)
+ {
++    char *end;
+     long value;
+     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
+     if (err != NULL) {
+         return err;
+     }
+ 
+-    value = strtol(arg, NULL, 0);
+-    if (value < 0 || errno == ERANGE)
++    errno = 0;
++    value = strtol(arg, &end, 0);
++    if (errno == ERANGE || end == arg || *end != '\0' || value < 0
++        || (sizeof(apr_size_t) < sizeof(unsigned long)
++            && (unsigned long)value > (apr_size_t)-1))
+         return apr_pstrcat(cmd->pool, "Invalid ThreadStackSize value: ",
+                            arg, NULL);
+ 

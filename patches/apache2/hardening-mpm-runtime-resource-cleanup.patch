@@ -1,0 +1,224 @@
+Description: Bound runtime configuration and thread shutdown
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/os/unix/unixd.c b/os/unix/unixd.c
+index dd887d7..59978d3 100644
+--- a/os/unix/unixd.c
++++ b/os/unix/unixd.c
+@@ -349,6 +349,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                              "Invalid limit value for %s: %s",
+                              cmd->cmd->name, str);
++                *plimit = NULL;
+                 return;
+             }
+             cur = (rlim_t)parsed;
+@@ -357,21 +358,28 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+     else {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                      "Invalid parameters for %s", cmd->cmd->name);
++        *plimit = NULL;
+         return;
+     }
+ 
+     if (arg2 && (str = ap_getword_conf(cmd->pool, &arg2))) {
+-        errno = 0;
+-        parsed = apr_strtoi64(str, &end, 10);
+-        if (errno || end == str || *end || parsed < 0 ||
+-            (sizeof(rlim_t) < sizeof(parsed) &&
+-             (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
+-            ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+-                         "Invalid maximum limit for %s: %s",
+-                         cmd->cmd->name, str);
+-            return;
++        if (!strcasecmp(str, "max")) {
++            max = limit->rlim_max;
++        }
++        else {
++            errno = 0;
++            parsed = apr_strtoi64(str, &end, 10);
++            if (errno || end == str || *end || parsed < 0 ||
++                (sizeof(rlim_t) < sizeof(parsed) &&
++                 (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
++                             "Invalid maximum limit for %s: %s",
++                             cmd->cmd->name, str);
++                *plimit = NULL;
++                return;
++            }
++            max = (rlim_t)parsed;
+         }
+-        max = (rlim_t)parsed;
+     }
+ 
+     /* if we aren't running as root, cannot increase max */
+@@ -420,6 +428,9 @@ static apr_status_t ap_unix_create_privileged_process(
+     if (!unixd_config.suexec_enabled) {
+         return apr_proc_create(newproc, progname, args, env, attr, p);
+     }
++    if (!args || !args[0]) {
++        return APR_EINVAL;
++    }
+ 
+     argv0 = ap_strrchr_c(progname, '/');
+     /* Allow suexec's "/" check to succeed */
+@@ -524,8 +535,12 @@ AP_DECLARE(apr_status_t) unixd_set_proc_mutex_perms(apr_proc_mutex_t *pmutex)
+ #endif
+             union semun ick;
+             struct semid_ds buf;
++            apr_status_t rv;
+ 
+-            apr_os_proc_mutex_get(&ospmutex, pmutex);
++            memset(&buf, 0, sizeof(buf));
++            if ((rv = apr_os_proc_mutex_get(&ospmutex, pmutex)) != APR_SUCCESS) {
++                return rv;
++            }
+             buf.sem_perm.uid = unixd_config.user_id;
+             buf.sem_perm.gid = unixd_config.group_id;
+             buf.sem_perm.mode = 0600;
+diff --git a/server/core.c b/server/core.c
+index d8b5ca7..f7792a0 100644
+--- a/server/core.c
++++ b/server/core.c
+@@ -1457,8 +1457,11 @@ static const char *set_override(cmd_parms *cmd, void *d_, const char *l)
+         }
+         else if (!strcasecmp(k, "Options")) {
+             d->override |= OR_OPTIONS;
+-            if (v)
+-                set_allow_opts(cmd, &(d->override_opts), v);
++            if (v) {
++                const char *err = set_allow_opts(cmd, &(d->override_opts), v);
++                if (err)
++                    return err;
++            }
+             else
+                 d->override_opts = OPT_ALL;
+         }
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 057890a..caa0d8c 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -431,7 +431,7 @@ static void clean_child_exit(int code)
+ 
+ static void just_die(int sig)
+ {
+-    clean_child_exit(0);
++    _exit(0);
+ }
+ 
+ /*****************************************************************
+@@ -976,6 +976,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+             if (pt->type == PT_CSD) {
+                 /* one of the sockets is readable */
+                 cs = (conn_state_t *) pt->baton;
++                apr_thread_mutex_lock(timeout_mutex);
+                 switch (cs->state) {
+                 case CONN_STATE_CHECK_REQUEST_LINE_READABLE:
+                     cs->state = CONN_STATE_READ_REQUEST_LINE;
+@@ -988,7 +989,6 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+                     AP_DEBUG_ASSERT(0);
+                 }
+ 
+-                apr_thread_mutex_lock(timeout_mutex);
+                 APR_RING_REMOVE(cs, timeout_list);
+                 apr_thread_mutex_unlock(timeout_mutex);
+ 
+@@ -1345,8 +1345,9 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
+             if (rv != APR_SUCCESS) {
+                 ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                              "apr_thread_create: unable to create worker thread");
+-                /* let the parent decide how bad this really is */
+-                clean_child_exit(APEXIT_CHILDSICK);
++                /* Other threads may already be using pchild; let the OS
++                 * reclaim this child process without destroying shared pools. */
++                _exit(APEXIT_CHILDSICK);
+             }
+             threads_created++;
+         }
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index 019b226..bee4b96 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -403,7 +403,7 @@ static void clean_child_exit(int code)
+ 
+ static void just_die(int sig)
+ {
+-    clean_child_exit(0);
++    _exit(0);
+ }
+ 
+ /*****************************************************************
+@@ -1083,8 +1083,9 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
+             if (rv != APR_SUCCESS) {
+                 ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                     "apr_thread_create: unable to create worker thread");
+-                /* let the parent decide how bad this really is */
+-                clean_child_exit(APEXIT_CHILDSICK);
++                /* Other threads may already be using pchild; let the OS
++                 * reclaim this child process without destroying shared pools. */
++                _exit(APEXIT_CHILDSICK);
+             }
+             threads_created++;
+         }
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index 37f1474..258b692 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "apr.h"
++#include <limits.h>
+ #include "apr_strings.h"
+ #include "apr_portable.h"
+ #include "apr_lib.h"
+@@ -104,13 +105,30 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
+     else
+         lb_limit = 0;
+ 
++    if (server_limit < 0 || thread_limit < 0 || lb_limit < 0 ||
++        server_limit > INT_MAX || thread_limit > INT_MAX ||
++        (server_limit && thread_limit > INT_MAX / server_limit)) {
++        scoreboard_size = 0;
++        return 0;
++    }
++
+     scoreboard_size = sizeof(global_score);
+     scoreboard_size += sizeof(process_score) * server_limit;
+     scoreboard_size += sizeof(worker_score) * server_limit * thread_limit;
+-    if (lb_limit)
+-        scoreboard_size += sizeof(lb_score) * lb_limit;
++    if (lb_limit) {
++        if ((apr_size_t)lb_limit >
++            (APR_SIZE_MAX - scoreboard_size) / sizeof(lb_score)) {
++            scoreboard_size = 0;
++            return 0;
++        }
++        scoreboard_size += sizeof(lb_score) * (apr_size_t)lb_limit;
++    }
++    if (scoreboard_size > INT_MAX) {
++        scoreboard_size = 0;
++        return 0;
++    }
+ 
+-    return scoreboard_size;
++    return (int)scoreboard_size;
+ }
+ 
+ apr_status_t ap_init_scoreboard(void *shared_score)
+@@ -118,7 +136,11 @@ apr_status_t ap_init_scoreboard(void *shared_score)
+     char *more_storage;
+     int i;
+ 
+-    ap_calc_scoreboard_size();
++    if (ap_calc_scoreboard_size() <= 0) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
++                     "scoreboard size exceeds supported limits");
++        return APR_EINVAL;
++    }
+     ap_scoreboard_image =
+         calloc(1, sizeof(scoreboard) + server_limit * sizeof(worker_score *));
+     if (ap_scoreboard_image == NULL) {

@@ -1,0 +1,14 @@
+Description: Use standard offsetof in APR headers on GCC and Clang
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+--- a/include/apr_general.h
++++ b/include/apr_general.h
+@@ -30,3 +30,4 @@
+ #include "apr_errno.h"
+-
++#include <stddef.h>
++
+ #if APR_HAVE_SIGNAL_H

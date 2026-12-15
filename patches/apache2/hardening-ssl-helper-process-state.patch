@@ -1,0 +1,80 @@
+Description: Reap SSL helper processes and guard TLS state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index 8d9e681..726a005 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -628 +628 @@ static void ssl_init_ctx_verify(server_rec *s,
+-        if (sk_X509_NAME_num(ca_list) == 0) {
++        if (sk_X509_NAME_num(ca_list) <= 0) {
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 87141a2..2aea389 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -963 +963 @@ static int ssl_hook_Access_inner(request_rec *r)
+-            if (sk_SSL_CIPHER_find(cipher_list, cipher) < 0) {
++            if (!cipher || sk_SSL_CIPHER_find(cipher_list, cipher) < 0) {
+@@ -968 +968 @@ static int ssl_hook_Access_inner(request_rec *r)
+-                              SSL_CIPHER_get_name(cipher));
++                              cipher ? SSL_CIPHER_get_name(cipher) : "(none)");
+diff --git a/modules/ssl/ssl_engine_rand.c b/modules/ssl/ssl_engine_rand.c
+index 8c2bdc4..3f55452 100644
+--- a/modules/ssl/ssl_engine_rand.c
++++ b/modules/ssl/ssl_engine_rand.c
+@@ -71,0 +72 @@ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
++                apr_proc_t *proc;
+@@ -79 +80 @@ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
+-                if ((fp = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
++                if ((proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
+@@ -81,2 +82,2 @@ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
+-                nDone += ssl_rand_feedfp(p, fp, pRandSeed->nBytes);
+-                ssl_util_ppclose(s, p, fp);
++                nDone += ssl_rand_feedfp(p, proc->out, pRandSeed->nBytes);
++                ssl_util_ppclose(s, p, proc);
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index a387dbb..cc4da33 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -682 +682 @@ char        *ssl_util_vhostid(apr_pool_t *, server_rec *);
+-apr_file_t  *ssl_util_ppopen(server_rec *, apr_pool_t *, const char *,
++apr_proc_t  *ssl_util_ppopen(server_rec *, apr_pool_t *, const char *,
+@@ -684 +684 @@ apr_file_t  *ssl_util_ppopen(server_rec *, apr_pool_t *, const char *,
+-void         ssl_util_ppclose(server_rec *, apr_pool_t *, apr_file_t *);
++void         ssl_util_ppclose(server_rec *, apr_pool_t *, apr_proc_t *);
+diff --git a/modules/ssl/ssl_util.c b/modules/ssl/ssl_util.c
+index 1a82625..d63c4b2 100644
+--- a/modules/ssl/ssl_util.c
++++ b/modules/ssl/ssl_util.c
+@@ -63 +63 @@ char *ssl_util_vhostid(apr_pool_t *p, server_rec *s)
+-apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
++apr_proc_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
+@@ -72 +72 @@ apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
+-                            APR_FULL_BLOCK) != APR_SUCCESS)
++                            APR_NO_PIPE) != APR_SUCCESS)
+@@ -83 +83 @@ apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
+-    return proc->out;
++    return proc;
+@@ -86 +86 @@ apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
+-void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_file_t *fp)
++void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_proc_t *proc)
+@@ -88 +88,3 @@ void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_file_t *fp)
+-    apr_file_close(fp);
++    apr_file_close(proc->in);
++    apr_file_close(proc->out);
++    (void) apr_proc_wait(proc, NULL, NULL, APR_WAIT);
+@@ -99 +101 @@ char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
+-    apr_file_t *fp;
++    apr_proc_t *proc;
+@@ -104 +106 @@ char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
+-    if ((fp = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
++    if ((proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
+@@ -107 +109 @@ char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
+-    for (k = 0; apr_file_read(fp, &c, &nbytes) == APR_SUCCESS
++    for (k = 0; apr_file_read(proc->out, &c, &nbytes) == APR_SUCCESS
+@@ -114 +116 @@ char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
+-    ssl_util_ppclose(s, p, fp);
++    ssl_util_ppclose(s, p, proc);

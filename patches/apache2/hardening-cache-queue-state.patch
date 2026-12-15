@@ -1,0 +1,33 @@
+Description: Validate cache queue state and release queue resources safely
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/cache/cache_pqueue.c b/modules/cache/cache_pqueue.c
+index 63f820d..ac9fc25 100644
+--- a/modules/cache/cache_pqueue.c
++++ b/modules/cache/cache_pqueue.c
+@@ -210 +210,6 @@ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
+-    q->d[posn] = q->d[--q->size];
++    --q->size;
++    if (posn == q->size) {
++        q->set(d, 0);
++        return APR_SUCCESS;
++    }
++    q->d[posn] = q->d[q->size];
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 5fab2af..b71c2a0 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -467,0 +468 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
++            apr_file_close(dobj->hfd);
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index 8a2eda1..fd2fcb5 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -767 +767,3 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+-                apr_int64_t cl = apr_atoi64(cl_header);
++                apr_int64_t cl;
++                errno = 0;
++                cl = apr_atoi64(cl_header);

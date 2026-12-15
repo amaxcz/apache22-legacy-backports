@@ -1,0 +1,64 @@
+Description: Avoid concurrent writes to the worker process generation in the scoreboard
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 52ec160..edc3b00 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -1623,6 +1623,8 @@ static int make_child(server_rec * s, int slot)
+         ap_max_daemons_limit = slot + 1;
+     }
+ 
++    ap_scoreboard_image->parent[slot].generation = ap_my_generation;
++
+     if (one_process) {
+         set_signals();
+         ap_scoreboard_image->parent[slot].pid = getpid();
+diff --git a/server/mpm/prefork/prefork.c b/server/mpm/prefork/prefork.c
+index d107246..92eec54 100644
+--- a/server/mpm/prefork/prefork.c
++++ b/server/mpm/prefork/prefork.c
+@@ -701,6 +701,8 @@ static int make_child(server_rec *s, int slot)
+         ap_max_daemons_limit = slot + 1;
+     }
+ 
++    ap_scoreboard_image->parent[slot].generation = ap_my_generation;
++
+     if (one_process) {
+         apr_signal(SIGHUP, sig_term);
+         /* Don't catch AP_SIG_GRACEFUL in ONE_PROCESS mode :) */
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index 2cfdc85..69cee5b 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -1361,6 +1361,8 @@ static int make_child(server_rec *s, int slot)
+         ap_max_daemons_limit = slot + 1;
+     }
+ 
++    ap_scoreboard_image->parent[slot].generation = ap_my_generation;
++
+     if (one_process) {
+         set_signals();
+         ap_scoreboard_image->parent[slot].pid = getpid();
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index 976c3ed..a8fe880 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -453,7 +453,13 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
+     if (status == SERVER_READY
+         && old_status == SERVER_STARTING) {
+         ws->thread_num = child_num * thread_limit + thread_num;
+-        ps->generation = ap_my_generation;
++        /* The process generation is shared by all worker threads.  Only the
++         * first thread slot initializes it, avoiding concurrent writes when
++         * several threads leave SERVER_STARTING at the same time.
++         */
++        if (thread_num == 0 && ps->generation != ap_my_generation) {
++            ps->generation = ap_my_generation;
++        }
+     }
+ 
+     if (ap_extended_status) {

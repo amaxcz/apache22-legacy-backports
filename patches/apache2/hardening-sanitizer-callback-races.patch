@@ -1,0 +1,418 @@
+Description: Resolve live sanitizer findings in HTTP callbacks, logging, and worker status
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/include/scoreboard.h b/include/scoreboard.h
+index 48b210a..b7cc240 100644
+--- a/include/scoreboard.h
++++ b/include/scoreboard.h
+@@ -129,6 +129,20 @@ struct worker_score {
+     char vhost[32];	        /* What virtual host is being accessed? */
+ };
+ 
++/* The status byte is updated by request threads while other threads read it
++ * for worker management and server-status reporting.  Use atomic byte access
++ * without changing the shared scoreboard layout.
++ */
++#if defined(__GNUC__) || defined(__clang__)
++#define AP_SCOREBOARD_STATUS_READ(ws) \
++    __sync_val_compare_and_swap(&(ws)->status, 0, 0)
++#define AP_SCOREBOARD_STATUS_WRITE(ws, value) \
++    ((void)__sync_lock_test_and_set(&(ws)->status, (unsigned char)(value)))
++#else
++#define AP_SCOREBOARD_STATUS_READ(ws) ((ws)->status)
++#define AP_SCOREBOARD_STATUS_WRITE(ws, value) ((ws)->status = (value))
++#endif
++
+ typedef struct {
+     int             server_limit;
+     int             thread_limit;
+diff --git a/modules/generators/mod_status.c b/modules/generators/mod_status.c
+index 7dd850e..dffd1f6 100644
+--- a/modules/generators/mod_status.c
++++ b/modules/generators/mod_status.c
+@@ -345,7 +345,7 @@ static int status_handler(request_rec *r)
+                 continue;
+             }
+             ap_copy_scoreboard_worker(ws_record, i, j);
+-            res = ws_record->status;
++            res = AP_SCOREBOARD_STATUS_READ(ws_record);
+             if (res < 0 || res >= (int)sizeof(status_flags)) {
+                 stat_buffer[indx] = '?';
+                 continue;
+@@ -596,8 +596,8 @@ static int status_handler(request_rec *r)
+                 }
+ 
+                 if (ws_record->access_count == 0 &&
+-                    (ws_record->status == SERVER_READY ||
+-                     ws_record->status == SERVER_DEAD)) {
++                    (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_READY ||
++                     AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_DEAD)) {
+                     continue;
+                 }
+ 
+@@ -628,7 +628,7 @@ static int status_handler(request_rec *r)
+                 }
+ 
+                 if (no_table_report) {
+-                    if (ws_record->status == SERVER_DEAD)
++                    if (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_DEAD)
+                         ap_rprintf(r,
+                                    "<b>Server %d-%d</b> (-): %d|%lu|%lu [",
+                                    i, (int)worker_generation,
+@@ -641,7 +641,7 @@ static int status_handler(request_rec *r)
+                                    worker_pid,
+                                    (int)conn_lres, my_lres, lres);
+ 
+-                    switch (ws_record->status) {
++                    switch (AP_SCOREBOARD_STATUS_READ(ws_record)) {
+                     case SERVER_READY:
+                         ap_rputs("Ready", r);
+                         break;
+@@ -712,7 +712,7 @@ static int status_handler(request_rec *r)
+                                               ws_record->vhost));
+                 }
+                 else { /* !no_table_report */
+-                    if (ws_record->status == SERVER_DEAD)
++                    if (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_DEAD)
+                         ap_rprintf(r,
+                                    "<tr><td><b>%d-%d</b></td><td>-</td><td>%d/%lu/%lu",
+                                    i, (int)worker_generation,
+@@ -727,7 +727,7 @@ static int status_handler(request_rec *r)
+                                    (int)conn_lres,
+                                    my_lres, lres);
+ 
+-                    switch (ws_record->status) {
++                    switch (AP_SCOREBOARD_STATUS_READ(ws_record)) {
+                     case SERVER_READY:
+                         ap_rputs("</td><td>_", r);
+                         break;
+@@ -786,7 +786,7 @@ static int status_handler(request_rec *r)
+                                (float)conn_bytes / KBYTE, (float) my_bytes / MBYTE,
+                                (float)bytes / MBYTE);
+ 
+-                    if (ws_record->status == SERVER_BUSY_READ)
++                    if (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_BUSY_READ)
+                         ap_rprintf(r,
+                                    "</td><td>?</td><td nowrap>?</td><td nowrap>..reading.. </td></tr>\n\n");
+                     else
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index 56b98cb..09ff596 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -793,9 +793,10 @@ typedef struct header_struct {
+  * is used in calls to apr_table_do(), so don't change its interface.
+  * It returns true unless there was a write error of some kind.
+  */
+-static int form_header_field(header_struct *h,
++static int form_header_field(void *baton,
+                              const char *fieldname, const char *fieldval)
+ {
++    header_struct *h = (header_struct *)baton;
+ #if APR_CHARSET_EBCDIC
+     char *headfield;
+     apr_size_t len;
+@@ -1245,8 +1246,7 @@ AP_DECLARE_NONSTD(int) ap_send_http_trace(request_rec *r)
+ #endif
+     h.pool = r->pool;
+     h.bb = bb;
+-    apr_table_do((int (*) (void *, const char *, const char *))
+-                 form_header_field, (void *) &h, r->headers_in, NULL);
++    apr_table_do(form_header_field, (void *) &h, r->headers_in, NULL);
+     apr_brigade_puts(bb, NULL, NULL, CRLF_ASCII);
+ 
+     /* If configured to accept a body, echo the body */
+@@ -1486,8 +1486,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
+     h.bb = b2;
+ 
+     if (r->status == HTTP_NOT_MODIFIED) {
+-        apr_table_do((int (*)(void *, const char *, const char *)) form_header_field,
+-                     (void *) &h, r->headers_out,
++        apr_table_do(form_header_field, (void *) &h, r->headers_out,
+                      "Connection",
+                      "Keep-Alive",
+                      "ETag",
+diff --git a/modules/loggers/mod_log_config.c b/modules/loggers/mod_log_config.c
+index 19233e6..fe7d134 100644
+--- a/modules/loggers/mod_log_config.c
++++ b/modules/loggers/mod_log_config.c
+@@ -587,7 +587,7 @@ typedef struct {
+ 
+ #define TIME_CACHE_SIZE 4
+ #define TIME_CACHE_MASK 3
+-static cached_request_time request_time_cache[TIME_CACHE_SIZE];
++static __thread cached_request_time request_time_cache[TIME_CACHE_SIZE];
+ 
+ static const char *log_request_time(request_rec *r, char *a)
+ {
+@@ -618,9 +618,8 @@ static const char *log_request_time(request_rec *r, char *a)
+         return log_request_time_custom(r, a, &xt);
+     }
+     else {                      /* CLF format */
+-        /* This code uses the same technique as ap_explode_recent_localtime():
+-         * optimistic caching with logic to detect and correct race conditions.
+-         * See the comments in server/util_time.c for more information.
++        /* Keep the cache per-thread: requests on different worker threads
++         * must not race while reading and replacing the same cache entry.
+          */
+         cached_request_time* cached_time = apr_palloc(r->pool,
+                                                       sizeof(*cached_time));
+@@ -636,7 +635,7 @@ static const char *log_request_time(request_rec *r, char *a)
+             (t_seconds != cached_time->t_validate)) {
+ 
+             /* Invalid or old snapshot, so compute the proper time string
+-             * and store it in the cache
++             * and store it in this thread's cache.
+              */
+             char sign;
+             int timz;
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 4cb3dde..73920dc 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -1323,7 +1323,7 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
+         /* ap_threads_per_child does not include the listener thread */
+         for (i = 0; i < ap_threads_per_child; i++) {
+             int status =
+-                ap_scoreboard_image->servers[child_num_arg][i].status;
++                AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_num_arg][i]);
+ 
+             if (status != SERVER_GRACEFUL && status != SERVER_DEAD) {
+                 continue;
+@@ -1756,7 +1756,7 @@ static void perform_idle_server_maintenance(void)
+         ps = &ap_scoreboard_image->parent[i];
+         for (j = 0; j < ap_threads_per_child; j++) {
+             ws = &ap_scoreboard_image->servers[i][j];
+-            status = ws->status;
++            status = AP_SCOREBOARD_STATUS_READ(ws);
+ 
+             /* XXX any_dying_threads is probably no longer needed    GLA */
+             any_dying_threads = any_dying_threads ||
+diff --git a/server/mpm/mpmt_os2/mpmt_os2_child.c b/server/mpm/mpmt_os2/mpmt_os2_child.c
+index a7c7dfd..05b57f4 100644
+--- a/server/mpm/mpmt_os2/mpmt_os2_child.c
++++ b/server/mpm/mpmt_os2/mpmt_os2_child.c
+@@ -260,7 +260,7 @@ void ap_mpm_child_main(apr_pool_t *pconf)
+ 
+         /* tell our worker threads to exit */
+         for (c=0; c<HARD_THREAD_LIMIT; c++) {
+-            if (ap_scoreboard_image->servers[child_slot][c].status != SERVER_DEAD) {
++            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][c]) != SERVER_DEAD) {
+                 DosWriteQueue(workq, WORKTYPE_EXIT, 0, NULL, 0);
+             }
+         }
+@@ -269,7 +269,7 @@ void ap_mpm_child_main(apr_pool_t *pconf)
+             someleft = 0;
+ 
+             for (c=0; c<HARD_THREAD_LIMIT; c++) {
+-                if (ap_scoreboard_image->servers[child_slot][c].status != SERVER_DEAD) {
++                if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][c]) != SERVER_DEAD) {
+                     someleft = 1;
+                     DosSleep(1000);
+                     break;
+@@ -280,7 +280,7 @@ void ap_mpm_child_main(apr_pool_t *pconf)
+         DosPurgeQueue(workq);
+ 
+         for (c=0; c<HARD_THREAD_LIMIT; c++) {
+-            if (ap_scoreboard_image->servers[child_slot][c].status != SERVER_DEAD) {
++            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][c]) != SERVER_DEAD) {
+                 DosKillThread(ap_scoreboard_image->servers[child_slot][c].tid);
+             }
+         }
+@@ -297,8 +297,8 @@ void add_worker()
+ 
+     /* Find a free thread slot */
+     for (thread_slot=0; thread_slot < HARD_THREAD_LIMIT; thread_slot++) {
+-        if (ap_scoreboard_image->servers[child_slot][thread_slot].status == SERVER_DEAD) {
+-            ap_scoreboard_image->servers[child_slot][thread_slot].status = SERVER_STARTING;
++        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][thread_slot]) == SERVER_DEAD) {
++            AP_SCOREBOARD_STATUS_WRITE(&ap_scoreboard_image->servers[child_slot][thread_slot], SERVER_STARTING);
+             ap_scoreboard_image->servers[child_slot][thread_slot].tid =
+                 _beginthread(worker_main, NULL, 128*1024, (void *)thread_slot);
+             break;
+@@ -325,7 +325,7 @@ ULONG APIENTRY thread_exception_handler(EXCEPTIONREPORTRECORD *pReportRec,
+                      "caught exception in worker thread, initiating child shutdown pid=%d", getpid());
+         for (c=0; c<HARD_THREAD_LIMIT; c++) {
+             if (ap_scoreboard_image->servers[child_slot][c].tid == _gettid()) {
+-                ap_scoreboard_image->servers[child_slot][c].status = SERVER_DEAD;
++                AP_SCOREBOARD_STATUS_WRITE(&ap_scoreboard_image->servers[child_slot][c], SERVER_DEAD);
+                 break;
+             }
+         }
+@@ -427,7 +427,7 @@ static void server_maintenance(void *vpArg)
+ 
+     do {
+         for (num_idle=0, threadnum=0; threadnum < HARD_THREAD_LIMIT; threadnum++) {
+-            num_idle += ap_scoreboard_image->servers[child_slot][threadnum].status == SERVER_READY;
++            num_idle += AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][threadnum]) == SERVER_READY;
+         }
+ 
+         DosQueryQueue(workq, &num_pending);
+diff --git a/server/mpm/netware/mpm_netware.c b/server/mpm/netware/mpm_netware.c
+index a8d0952..2a03a71 100644
+--- a/server/mpm/netware/mpm_netware.c
++++ b/server/mpm/netware/mpm_netware.c
+@@ -386,7 +386,7 @@ void worker_main(void *arg)
+         */
+ 
+         for (;;) {
+-            if (shutdown_pending || restart_pending || (ap_scoreboard_image->servers[0][my_worker_num].status == WORKER_IDLE_KILL)) {
++            if (shutdown_pending || restart_pending || (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][my_worker_num]) == WORKER_IDLE_KILL)) {
+                 DBPRINT1 ("\nThread slot %d is shutting down\n", my_worker_num);
+                 clean_child_exit(0, my_worker_num, ptrans, bucket_alloc);
+             }
+@@ -579,7 +579,7 @@ static void startup_workers(int number_to_start)
+     int i;
+ 
+     for (i = 0; number_to_start && i < ap_threads_limit; ++i) {
+-        if (ap_scoreboard_image->servers[0][i].status != WORKER_DEAD) {
++        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][i]) != WORKER_DEAD) {
+             continue;
+         }
+         if (make_child(ap_server_conf, i) < 0) {
+@@ -627,7 +627,7 @@ static void perform_idle_server_maintenance(apr_pool_t *p)
+         if (i >= ap_max_workers_limit && free_length == idle_spawn_rate)
+             break;
+         ws = &ap_scoreboard_image->servers[0][i];
+-        status = ws->status;
++        status = AP_SCOREBOARD_STATUS_READ(ws);
+         if (status == WORKER_DEAD) {
+             /* try to keep children numbers as low as possible */
+             if (free_length < idle_spawn_rate) {
+@@ -738,7 +738,7 @@ static void display_settings ()
+     }
+ 
+     for (i = 0; i < ap_threads_limit; ++i) {
+-        status = (ap_scoreboard_image->servers[0][i]).status;
++        status = AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][i]);
+         status_array[status]++;
+     }
+ 
+diff --git a/server/mpm/prefork/prefork.c b/server/mpm/prefork/prefork.c
+index 0cc0b01..ea00359 100644
+--- a/server/mpm/prefork/prefork.c
++++ b/server/mpm/prefork/prefork.c
+@@ -307,7 +307,7 @@ int reap_children(int *exitcode, apr_exit_why_e *status)
+     int n, pid;
+ 
+     for (n = 0; n < ap_max_daemons_limit; ++n) {
+-        if (ap_scoreboard_image->servers[n][0].status != SERVER_DEAD &&
++        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[n][0]) != SERVER_DEAD &&
+                 kill((pid = ap_scoreboard_image->parent[n].pid), 0) == -1) {
+             ap_update_child_status_from_indexes(n, 0, SERVER_DEAD, NULL);
+             /* just mark it as having a successful exit status */
+@@ -799,7 +799,7 @@ static void startup_children(int number_to_start)
+     int i;
+ 
+     for (i = 0; number_to_start && i < ap_daemons_limit; ++i) {
+-        if (ap_scoreboard_image->servers[i][0].status != SERVER_DEAD) {
++        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[i][0]) != SERVER_DEAD) {
+             continue;
+         }
+         if (make_child(ap_server_conf, i) < 0) {
+@@ -845,7 +845,7 @@ static void perform_idle_server_maintenance(apr_pool_t *p)
+         if (i >= ap_max_daemons_limit && free_length == idle_spawn_rate)
+             break;
+         ws = &ap_scoreboard_image->servers[i][0];
+-        status = ws->status;
++        status = AP_SCOREBOARD_STATUS_READ(ws);
+         if (status == SERVER_DEAD) {
+             /* try to keep children numbers as low as possible */
+             if (free_length < idle_spawn_rate) {
+@@ -1173,7 +1173,7 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
+         /* Send SIGUSR1 to the active children */
+         active_children = 0;
+         for (index = 0; index < ap_daemons_limit; ++index) {
+-            if (ap_scoreboard_image->servers[index][0].status != SERVER_DEAD) {
++            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[index][0]) != SERVER_DEAD) {
+                 /* Ask each child to close its listeners. */
+                 ap_mpm_safe_kill(MPM_CHILD_PID(index), AP_SIG_GRACEFUL);
+                 active_children++;
+@@ -1259,8 +1259,8 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
+          * file-based (no shared memory)
+          */
+         for (index = 0; index < ap_daemons_limit; ++index) {
+-            if (ap_scoreboard_image->servers[index][0].status != SERVER_DEAD) {
+-                ap_scoreboard_image->servers[index][0].status = SERVER_GRACEFUL;
++            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[index][0]) != SERVER_DEAD) {
++                AP_SCOREBOARD_STATUS_WRITE(&ap_scoreboard_image->servers[index][0], SERVER_GRACEFUL);
+                 /* Ask each child to close its listeners.
+                  *
+                  * NOTE: we use the scoreboard, because if we send SIGUSR1
+diff --git a/server/mpm/winnt/child.c b/server/mpm/winnt/child.c
+index 82cec95..5222c9a 100644
+--- a/server/mpm/winnt/child.c
++++ b/server/mpm/winnt/child.c
+@@ -944,7 +944,7 @@ void child_main(apr_pool_t *pconf)
+     while (1) {
+         for (i = 0; i < ap_threads_per_child; i++) {
+             int *score_idx;
+-            int status = ap_scoreboard_image->servers[0][i].status;
++            int status = AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][i]);
+             if (status != SERVER_GRACEFUL && status != SERVER_DEAD) {
+                 continue;
+             }
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index 7114951..a5c699b 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -1070,7 +1070,7 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
+     while (1) {
+         /* ap_threads_per_child does not include the listener thread */
+         for (i = 0; i < ap_threads_per_child; i++) {
+-            int status = ap_scoreboard_image->servers[child_num_arg][i].status;
++            int status = AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_num_arg][i]);
+ 
+             if (status != SERVER_GRACEFUL && status != SERVER_DEAD) {
+                 continue;
+@@ -1516,7 +1516,7 @@ static void perform_idle_server_maintenance(void)
+         ps = &ap_scoreboard_image->parent[i];
+         for (j = 0; j < ap_threads_per_child; j++) {
+             ws = &ap_scoreboard_image->servers[i][j];
+-            status = ws->status;
++            status = AP_SCOREBOARD_STATUS_READ(ws);
+ 
+             /* XXX any_dying_threads is probably no longer needed    GLA */
+             any_dying_threads = any_dying_threads ||
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index bfe15b7..c419d4b 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -16,6 +16,7 @@
+ 
+ #include "apr.h"
+ #include <limits.h>
++#include <stddef.h>
+ #include "apr_strings.h"
+ #include "apr_portable.h"
+ #include "apr_lib.h"
+@@ -467,8 +468,8 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
+     }
+ 
+     ws = &ap_scoreboard_image->servers[child_num][thread_num];
+-    old_status = ws->status;
+-    ws->status = status;
++    old_status = AP_SCOREBOARD_STATUS_READ(ws);
++    AP_SCOREBOARD_STATUS_WRITE(ws, status);
+ 
+     ps = &ap_scoreboard_image->parent[child_num];
+ 
+@@ -567,7 +568,15 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
+     if (dest == NULL || ws == NULL) {
+         return;
+     }
+-    memcpy(dest, ws, sizeof *ws);
++    /* Copy the changing status byte separately so the atomic accessor is
++     * used for both reads and writes to it.
++     */
++    memcpy(dest, ws, offsetof(worker_score, status));
++    dest->status = AP_SCOREBOARD_STATUS_READ(ws);
++    memcpy((char *)dest + offsetof(worker_score, status) + sizeof(ws->status),
++           (const char *)ws + offsetof(worker_score, status)
++               + sizeof(ws->status),
++           sizeof(*ws) - offsetof(worker_score, status) - sizeof(ws->status));
+ 
+     /* For extra safety, NUL-terminate the strings returned, though it
+      * should be true those last bytes are always zero anyway. */

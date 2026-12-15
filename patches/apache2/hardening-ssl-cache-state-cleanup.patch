@@ -1,0 +1,594 @@
+Description: Correct TLS cache and initialization lifetimes
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 06a5b92..8187f30 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -1373,23 +1373,50 @@ DH *ssl_callback_TmpDH(SSL *ssl, int export, int keylen)
+  */
+ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
+ {
+-    /* Get Apache context back through OpenSSL context */
+-    SSL *ssl = X509_STORE_CTX_get_ex_data(ctx,
+-                                          SSL_get_ex_data_X509_STORE_CTX_idx());
+-    conn_rec *conn      = (conn_rec *)SSL_get_app_data(ssl);
+-    request_rec *r      = (request_rec *)SSL_get_app_data2(ssl);
+-    server_rec *s       = r ? r->server : mySrvFromConn(conn);
++    SSL *ssl;
++    conn_rec *conn;
++    request_rec *r;
++    server_rec *s;
++    SSLSrvConfigRec *sc;
++    SSLDirConfigRec *dc;
++    SSLConnRec *sslconn;
++    modssl_ctx_t *mctx;
++    int errnum;
++    int errdepth;
++    int depth = UNSET;
++    int verify = SSL_CVERIFY_UNSET;
+ 
+-    SSLSrvConfigRec *sc = mySrvConfig(s);
+-    SSLDirConfigRec *dc = r ? myDirConfig(r) : NULL;
+-    SSLConnRec *sslconn = myConnConfig(conn);
+-    modssl_ctx_t *mctx  = myCtxConfig(sslconn, sc);
++    if (!ctx) {
++        return FALSE;
++    }
++    ssl = X509_STORE_CTX_get_ex_data(ctx,
++                                     SSL_get_ex_data_X509_STORE_CTX_idx());
++    if (!ssl) {
++        return FALSE;
++    }
++    conn = (conn_rec *)SSL_get_app_data(ssl);
++    r = (request_rec *)SSL_get_app_data2(ssl);
++    if (!conn) {
++        return FALSE;
++    }
++    s = r ? r->server : mySrvFromConn(conn);
++    if (!s) {
++        return FALSE;
++    }
++    sc = mySrvConfig(s);
++    dc = r ? myDirConfig(r) : NULL;
++    sslconn = myConnConfig(conn);
++    if (!sc || !sslconn) {
++        return FALSE;
++    }
++    mctx = myCtxConfig(sslconn, sc);
++    if (!mctx) {
++        return FALSE;
++    }
+ 
+     /* Get verify ingredients */
+-    int errnum   = X509_STORE_CTX_get_error(ctx);
+-    int errdepth = X509_STORE_CTX_get_error_depth(ctx);
+-    int depth = UNSET;
+-    int verify = SSL_CVERIFY_UNSET;
++    errnum = X509_STORE_CTX_get_error(ctx);
++    errdepth = X509_STORE_CTX_get_error_depth(ctx);
+ 
+     if (!sslconn->is_proxy &&
+         (!sslconn->client_cert_expected ||
+@@ -1533,13 +1560,12 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
+ 
+ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
+ {
+-    SSL *ssl = X509_STORE_CTX_get_ex_data(ctx,
+-                                          SSL_get_ex_data_X509_STORE_CTX_idx());
+-    request_rec *r      = (request_rec *)SSL_get_app_data2(ssl);
+-    server_rec *s       = r ? r->server : mySrvFromConn(c);
+-    SSLSrvConfigRec *sc = mySrvConfig(s);
+-    SSLConnRec *sslconn = myConnConfig(c);
+-    modssl_ctx_t *mctx  = myCtxConfig(sslconn, sc);
++    SSL *ssl;
++    request_rec *r;
++    server_rec *s;
++    SSLSrvConfigRec *sc;
++    SSLConnRec *sslconn;
++    modssl_ctx_t *mctx;
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+     X509_OBJECT obj;
+     X509_OBJECT *obj_p = &obj;
+@@ -1552,6 +1578,32 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
+     EVP_PKEY *pubkey;
+     int i, n, rc;
+ 
++    if (!ctx) {
++        return FALSE;
++    }
++    ssl = X509_STORE_CTX_get_ex_data(ctx,
++                                     SSL_get_ex_data_X509_STORE_CTX_idx());
++    if (!ssl) {
++        return FALSE;
++    }
++    r = (request_rec *)SSL_get_app_data2(ssl);
++    if (!c) {
++        return FALSE;
++    }
++    s = r ? r->server : mySrvFromConn(c);
++    if (!s) {
++        return FALSE;
++    }
++    sc = mySrvConfig(s);
++    sslconn = myConnConfig(c);
++    if (!sc || !sslconn) {
++        return FALSE;
++    }
++    mctx = myCtxConfig(sslconn, sc);
++    if (!mctx) {
++        return FALSE;
++    }
++
+     /*
+      * Unless a revocation store for CRLs was created we
+      * cannot do any CRL-based verification, of course.
+@@ -1696,10 +1748,19 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
+          * Check date of CRL to make sure it's not expired
+          */
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+-        i = X509_cmp_current_time(X509_CRL_get_nextUpdate(crl));
++        {
++            const ASN1_TIME *next_update = X509_CRL_get_nextUpdate(crl);
+ #else
+-        i = X509_cmp_current_time(X509_CRL_get0_nextUpdate(crl));
++        {
++            const ASN1_TIME *next_update = X509_CRL_get0_nextUpdate(crl);
+ #endif
++            if (!next_update) {
++                i = 0;
++            }
++            else {
++                i = X509_cmp_current_time(next_update);
++            }
++        }
+ 
+         if (i == 0) {
+             ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s,
+@@ -1782,7 +1843,7 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
+                     ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
+                                  "Certificate with serial %ld (0x%lX) "
+                                  "revoked per CRL from issuer %s",
+-                                 serial, serial, cp);
++                                 serial, serial, cp ? cp : "(unavailable)");
+                     modssl_free(cp);
+                 }
+ 
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 1c8c7fb..804a2cd 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -78,12 +78,19 @@ static char *asn1_table_vhost_key(SSLModConfigRec *mc, apr_pool_t *p,
+ {
+     /* 'p' pool used here is cleared on restarts (or sooner) */
+     char *key = apr_psprintf(p, "%s:%s", id, an);
+-    void *keyptr = apr_hash_get(mc->tVHostKeys, key,
+-                                APR_HASH_KEY_STRING);
++    void *keyptr;
++
++    if (!key) {
++        return NULL;
++    }
++    keyptr = apr_hash_get(mc->tVHostKeys, key, APR_HASH_KEY_STRING);
+ 
+     if (!keyptr) {
+         /* make a copy out of s->process->pool */
+         keyptr = apr_pstrdup(mc->pPool, key);
++        if (!keyptr) {
++            return NULL;
++        }
+         apr_hash_set(mc->tVHostKeys, keyptr,
+                      APR_HASH_KEY_STRING, keyptr);
+     }
+@@ -139,8 +146,12 @@ static void pphrase_array_clear(apr_array_header_t *arr)
+     arr->nelts = 0;
+ }
+ 
+-static void ssl_pphrase_die(apr_array_header_t *arr)
++static void ssl_pphrase_die(apr_array_header_t *arr, char **current)
+ {
++    if (current != NULL && *current != NULL) {
++        OPENSSL_cleanse(*current, strlen(*current));
++        *current = NULL;
++    }
+     if (arr != NULL) {
+         pphrase_array_clear(arr);
+     }
+@@ -160,6 +171,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+     long int length;
+     X509 *pX509Cert;
+     BOOL bReadable;
++    BOOL passphrase_entered;
+     apr_array_header_t *aPassPhrase;
+     int nPassPhrase;
+     int nPassPhraseCur;
+@@ -182,6 +194,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+     aPassPhrase       = apr_array_make(p, 2, sizeof(char *));
+     nPassPhrase       = 0;
+     nPassPhraseDialog = 0;
++    cpPassPhraseCur   = NULL;
+ 
+     /*
+      * Walk through all configured servers
+@@ -205,7 +218,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                          "Server should be SSL-aware but has no certificate "
+                          "configured [Hint: SSLCertificateFile] (%s:%d)",
+                          pServ->defn_name, pServ->defn_line_number);
+-            ssl_pphrase_die(aPassPhrase);
++            ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+         }
+         algoCert = SSL_ALGO_UNKNOWN;
+         algoKey  = SSL_ALGO_UNKNOWN;
+@@ -216,13 +229,13 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                              "Init: Can't open server certificate file %s",
+                              szPath);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+             if ((pX509Cert = SSL_read_X509(szPath, NULL, NULL)) == NULL) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                         "Init: Unable to read server certificate from file %s", szPath);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+ 
+             /*
+@@ -236,7 +249,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                              "Init: Multiple %s server certificates not "
+                              "allowed", an);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+             algoCert |= at;
+ 
+@@ -248,6 +261,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+              * configuration structures).
+              */
+             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
++            if (!cp) {
++                X509_free(pX509Cert);
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                             "Init: unable to allocate certificate cache key");
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
++            }
+             ucp = NULL;
+             length = i2d_X509(pX509Cert, &ucp);
+             asn1 = ssl_asn1_table_set(mc->pPool, mc->tPublicCert,
+@@ -258,7 +277,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                              "Init: unable to retain server certificate");
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+ 
+             /*
+@@ -320,7 +339,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                      ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                                   "Init: Can't open server private key file "
+                                   "%s",szPath);
+-                     ssl_pphrase_die(aPassPhrase);
++                     ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+                 }
+ 
+                 /*
+@@ -367,7 +386,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                     }
+                 }
+ 
+-                cpPassPhraseCur = NULL;
++                passphrase_entered = FALSE;
+                 ssl_pphrase_server_rec = s; /* to make up for sslc flaw */
+ 
+                 /* Ensure that the error stack is empty; some SSL
+@@ -377,6 +396,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+ 
+                 bReadable = ((pPrivateKey = SSL_read_PrivateKey(szPath, NULL,
+                             ssl_pphrase_Handle_CB, s)) != NULL ? TRUE : FALSE);
++                passphrase_entered = (cpPassPhraseCur != NULL);
++                if (!bReadable && cpPassPhraseCur) {
++                    OPENSSL_cleanse(cpPassPhraseCur,
++                                    strlen(cpPassPhraseCur));
++                    cpPassPhraseCur = NULL;
++                }
+ 
+                 /*
+                  * when the private key file now was readable,
+@@ -408,7 +433,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+ #else
+                 if (sc->server->pphrase_dialog_type == SSL_PPTYPE_PIPE
+ #endif
+-                    && cpPassPhraseCur != NULL
++                    && passphrase_entered
+                     && nPassPhraseRetry < BUILTIN_DIALOG_RETRIES ) {
+                     apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
+                             "(%d more retr%s permitted).\n",
+@@ -426,14 +451,14 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                                  "Init: SSLPassPhraseDialog builtin is not "
+                                  "supported on Win32 (key file "
+                                  "%s)", szPath);
+-                    ssl_pphrase_die(aPassPhrase);
++                    ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+                 }
+ #endif /* WIN32 */
+ 
+                 /*
+                  * Ok, anything else now means a fatal error.
+                  */
+-                if (cpPassPhraseCur == NULL) {
++                if (!passphrase_entered) {
+                     if (nPassPhraseDialogCur && pkey_mtime &&
+                         !(isterm = isatty(fileno(stdout)))) /* XXX: apr_isatty() */
+                     {
+@@ -464,7 +489,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                         apr_file_printf(writetty, "**Stopped\n");
+                     }
+                 }
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+ 
+             if (pPrivateKey == NULL) {
+@@ -473,7 +498,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                             "file %s [Hint: Perhaps it is in a separate file? "
+                             "  See SSLCertificateKeyFile]", szPath);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+ 
+             /*
+@@ -487,7 +512,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                              "Init: Multiple %s server private keys not "
+                              "allowed", an);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+             algoKey |= at;
+ 
+@@ -521,6 +546,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 cpp = (char **)apr_array_push(aPassPhrase);
+                 *cpp = cpPassPhraseCur;
+                 nPassPhrase++;
++                cpPassPhraseCur = NULL;
+             }
+ 
+             /*
+@@ -530,6 +556,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+              * RSA structure which do not survive DSO reloads!)
+              */
+             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
++            if (!cp) {
++                EVP_PKEY_free(pPrivateKey);
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
++                             "Init: unable to allocate private key cache key");
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
++            }
+             ucp = NULL;
+             length = i2d_PrivateKey(pPrivateKey, &ucp);
+             asn1 = ssl_asn1_table_set(mc->pPool, mc->tPrivateKey,
+@@ -543,10 +575,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
+                              "Init: unable to retain server private key");
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, pServ);
+-                ssl_pphrase_die(aPassPhrase);
++                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+             }
+             asn1->source_mtime = nPassPhraseDialogCur ? pkey_mtime : 0;
+-            asn1->source_path = apr_pstrdup(mc->pPool, szPath);
++            if (!asn1->source_path || strcmp(asn1->source_path, szPath) != 0) {
++                asn1->source_path = apr_pstrdup(mc->pPool, szPath);
++            }
+ 
+             /*
+              * Free the private key structure
+@@ -828,6 +862,10 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+     /*
+      * Ok, we now have the pass phrase, so give it back
+      */
++    if (*cppPassPhraseCur) {
++        OPENSSL_cleanse(*cppPassPhraseCur, strlen(*cppPassPhraseCur));
++        *cppPassPhraseCur = NULL;
++    }
+     *cppPassPhraseCur = apr_pstrdup(p, buf);
+ 
+     /*
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index 1adc150..b56e211 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -352,6 +352,7 @@ typedef struct {
+ typedef struct {
+     long int       nData;
+     unsigned char *cpData;
++    apr_pool_t    *data_pool;
+     apr_time_t     source_mtime;
+     const char    *source_path;
+ } ssl_asn1_t;
+diff --git a/modules/ssl/ssl_scache_dbm.c b/modules/ssl/ssl_scache_dbm.c
+index 74c84c2..8aa53a6 100644
+--- a/modules/ssl/ssl_scache_dbm.c
++++ b/modules/ssl/ssl_scache_dbm.c
+@@ -520,10 +520,19 @@ static void ssl_scache_dbm_expire(server_rec *s)
+             break;
+         }
+         for (i = 0; i < keyidx; i++) {
+-            apr_dbm_delete(dbm, keylist[i]);
++            rv = apr_dbm_delete(dbm, keylist[i]);
++            if (rv != APR_SUCCESS) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                             "Cannot delete expired SSL session from DBM cache");
++                break;
++            }
+             nDeleted++;
+         }
+         apr_dbm_close(dbm);
++        if (rv != APR_SUCCESS) {
++            apr_pool_destroy(p);
++            break;
++        }
+ 
+         /* destroy temporary pool */
+         apr_pool_destroy(p);
+diff --git a/modules/ssl/ssl_scache_shmcb.c b/modules/ssl/ssl_scache_shmcb.c
+index a861c64..a2afcae 100644
+--- a/modules/ssl/ssl_scache_shmcb.c
++++ b/modules/ssl/ssl_scache_shmcb.c
+@@ -468,6 +468,10 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
+     time_t idx_expiry, min_expiry = 0, max_expiry = 0, average_expiry = 0;
+     time_t now = time(NULL);
+     double expiry_total = 0;
++    unsigned int index_num, subcache_num, subcache_data_size;
++    unsigned long stat_stores, stat_expiries, stat_scrolled;
++    unsigned long stat_retrieves_hit, stat_retrieves_miss;
++    unsigned long stat_removes_hit, stat_removes_miss;
+     int index_pct, cache_pct;
+ 
+     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "inside shmcb_status");
+@@ -488,8 +492,11 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
+         ssl_mutex_off(s);
+         return;
+     }
++    index_num = header->index_num;
++    subcache_num = header->subcache_num;
++    subcache_data_size = header->subcache_data_size;
+     /* Iterate over the subcaches */
+-    for (loop = 0; loop < header->subcache_num; loop++) {
++    for (loop = 0; loop < subcache_num; loop++) {
+         SHMCBSubcache *subcache = SHMCB_SUBCACHE(header, loop);
+         shmcb_subcache_expire(s, header, subcache);
+         total += subcache->idx_used;
+@@ -506,17 +513,24 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
+                 min_expiry = ((idx_expiry < min_expiry) ? idx_expiry : min_expiry);
+         }
+     }
++    stat_stores = header->stat_stores;
++    stat_expiries = header->stat_expiries;
++    stat_scrolled = header->stat_scrolled;
++    stat_retrieves_hit = header->stat_retrieves_hit;
++    stat_retrieves_miss = header->stat_retrieves_miss;
++    stat_removes_hit = header->stat_removes_hit;
++    stat_removes_miss = header->stat_removes_miss;
+     ssl_mutex_off(s);
+-    index_pct = ((apr_uint64_t)100 * total) / ((apr_uint64_t)header->index_num *
+-                                 header->subcache_num);
+-    cache_pct = ((apr_uint64_t)100 * cache_total) / ((apr_uint64_t)header->subcache_data_size *
+-                                       header->subcache_num);
++    index_pct = ((apr_uint64_t)100 * total) /
++                ((apr_uint64_t)index_num * subcache_num);
++    cache_pct = ((apr_uint64_t)100 * cache_total) /
++                ((apr_uint64_t)subcache_data_size * subcache_num);
+     /* Generate HTML */
+     ap_rprintf(r, "cache type: <b>SHMCB</b>, shared memory: <b>%d</b> "
+                "bytes, current sessions: <b>%d</b><br>",
+                mc->nSessionCacheDataSize, total);
+     ap_rprintf(r, "subcaches: <b>%d</b>, indexes per subcache: <b>%d</b><br>",
+-               header->subcache_num, header->index_num);
++               subcache_num, index_num);
+     if (non_empty_subcaches) {
+         average_expiry = (time_t)(expiry_total / (double)non_empty_subcaches);
+         ap_rprintf(r, "time left on oldest entries' SSL sessions: ");
+@@ -532,17 +546,17 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
+     ap_rprintf(r, "index usage: <b>%d%%</b>, cache usage: <b>%d%%</b><br>",
+                index_pct, cache_pct);
+     ap_rprintf(r, "total sessions stored since starting: <b>%lu</b><br>",
+-               header->stat_stores);
++               stat_stores);
+     ap_rprintf(r, "total sessions expired since starting: <b>%lu</b><br>",
+-               header->stat_expiries);
++               stat_expiries);
+     ap_rprintf(r, "total (pre-expiry) sessions scrolled out of the cache: "
+-               "<b>%lu</b><br>", header->stat_scrolled);
++               "<b>%lu</b><br>", stat_scrolled);
+     ap_rprintf(r, "total retrieves since starting: <b>%lu</b> hit, "
+-               "<b>%lu</b> miss<br>", header->stat_retrieves_hit,
+-               header->stat_retrieves_miss);
++               "<b>%lu</b> miss<br>", stat_retrieves_hit,
++               stat_retrieves_miss);
+     ap_rprintf(r, "total removes since starting: <b>%lu</b> hit, "
+-               "<b>%lu</b> miss<br>", header->stat_removes_hit,
+-               header->stat_removes_miss);
++               "<b>%lu</b> miss<br>", stat_removes_hit,
++               stat_removes_miss);
+     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "leaving shmcb_status");
+ }
+ 
+diff --git a/modules/ssl/ssl_util.c b/modules/ssl/ssl_util.c
+index 0011891..fdbb1ad 100644
+--- a/modules/ssl/ssl_util.c
++++ b/modules/ssl/ssl_util.c
+@@ -200,10 +200,17 @@ ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
+                                const char *key,
+                                const unsigned char *data, long length)
+ {
+-    apr_ssize_t klen = strlen(key);
+-    ssl_asn1_t *asn1 = apr_hash_get(table, key, klen);
++    apr_ssize_t klen;
++    ssl_asn1_t *asn1;
++    apr_pool_t *data_pool = NULL;
+     unsigned char *copy;
+ 
++    if (!pool || !table || !key || !*key) {
++        return NULL;
++    }
++    klen = strlen(key);
++    asn1 = apr_hash_get(table, key, klen);
++
+     if (!data || length <= 0) {
+         return NULL;
+     }
+@@ -212,23 +219,32 @@ ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
+         return asn1;
+     }
+ 
+-    copy = apr_palloc(pool, (apr_size_t)length);
++    if (apr_pool_create(&data_pool, pool) != APR_SUCCESS || !data_pool) {
++        return NULL;
++    }
++    copy = apr_palloc(data_pool, (apr_size_t)length);
+     if (!copy) {
++        apr_pool_destroy(data_pool);
+         return NULL;
+     }
+     memcpy(copy, data, length);
+     if (!asn1) {
+         asn1 = apr_pcalloc(pool, sizeof(*asn1));
+         if (!asn1) {
+-            OPENSSL_cleanse(copy, length);
++            OPENSSL_cleanse(copy, (size_t)length);
++            apr_pool_destroy(data_pool);
+             return NULL;
+         }
+     }
+     else {
+         OPENSSL_cleanse(asn1->cpData, asn1->nData);
++        if (asn1->data_pool) {
++            apr_pool_destroy(asn1->data_pool);
++        }
+     }
+     asn1->nData = length;
+     asn1->cpData = copy;
++    asn1->data_pool = data_pool;
+     apr_hash_set(table, key, klen, asn1);
+     return asn1;
+ }
+@@ -251,6 +267,12 @@ void ssl_asn1_table_unset(apr_hash_t *table, const char *key)
+     if (asn1->cpData) {
+         OPENSSL_cleanse(asn1->cpData, asn1->nData);
+     }
++    if (asn1->data_pool) {
++        apr_pool_destroy(asn1->data_pool);
++        asn1->data_pool = NULL;
++    }
++    asn1->cpData = NULL;
++    asn1->nData = 0;
+ 
+     apr_hash_set(table, key, klen, NULL);
+ }

@@ -1,0 +1,167 @@
+Description: Validate proxy metadata and host addresses
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index 2c52970..85c7762 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -17,6 +17,9 @@
+ #include "ajp_header.h"
+ #include "ajp.h"
+ #include "util_script.h"
++#include <errno.h>
++#include <limits.h>
++#include <stdlib.h>
+ 
+ static const char *response_trans_headers[] = {
+     "Content-Type",
+@@ -394,9 +397,18 @@ static apr_status_t ajp_marshal_into_msgb(ajp_msg_t *msg,
+         if ((envvar = ap_proxy_ssl_val(r->pool, r->server, r->connection, r,
+                                        AJP13_SSL_KEY_SIZE_INDICATOR))
+             && envvar[0]) {
++            char *end;
++            long key_size;
++
++            errno = 0;
++            key_size = strtol(envvar, &end, 10);
++            if (errno == ERANGE || end == envvar || *end != '\0'
++                || key_size < 0 || key_size > USHRT_MAX) {
++                return APR_EGENERAL;
++            }
+ 
+             if (ajp_msg_append_uint8(msg, SC_A_SSL_KEY_SIZE)
+-                || ajp_msg_append_uint16(msg, (unsigned short) atoi(envvar))) {
++                || ajp_msg_append_uint16(msg, (unsigned short) key_size)) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                              "Error ajp_marshal_into_msgb - "
+                              "Error appending the SSL key size");
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index 8fe59e6..3d992f7 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -1193,7 +1193,8 @@ static proxy_worker *find_best_byrequests(proxy_balancer *balancer,
+                 /* Take into calculation only the workers that are
+                  * not in error state or not disabled.
+                  */
+-                if (PROXY_WORKER_IS_USABLE(worker)) {
++                if (PROXY_WORKER_IS_USABLE(worker)
++                    && worker->s->lbfactor > 0) {
+                     worker->s->lbstatus += worker->s->lbfactor;
+                     total_factor += worker->s->lbfactor;
+                     if (!mycandidate || worker->s->lbstatus > mycandidate->s->lbstatus)
+@@ -1275,7 +1276,8 @@ static proxy_worker *find_best_bytraffic(proxy_balancer *balancer,
+                 /* Take into calculation only the workers that are
+                  * not in error state or not disabled.
+                  */
+-                if (PROXY_WORKER_IS_USABLE(worker)) {
++                if (PROXY_WORKER_IS_USABLE(worker)
++                    && worker->s->lbfactor > 0) {
+                     mytraffic = (PROXY_SHARED_READ(worker->s->transferred)/worker->s->lbfactor) +
+                                 (PROXY_SHARED_READ(worker->s->read)/worker->s->lbfactor);
+                     if (!mycandidate || mytraffic < curmin) {
+@@ -1348,7 +1350,8 @@ static proxy_worker *find_best_bybusyness(proxy_balancer *balancer,
+                 /* Take into calculation only the workers that are
+                  * not in error state or not disabled.
+                  */
+-                if (PROXY_WORKER_IS_USABLE(worker)) {
++                if (PROXY_WORKER_IS_USABLE(worker)
++                    && worker->s->lbfactor > 0) {
+ 
+                     worker->s->lbstatus += worker->s->lbfactor;
+                     total_factor += worker->s->lbfactor;
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 4494af8..5e80a38 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -1695,14 +1695,24 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+         tms.tm_sec  = atoi(time_val.ss);
+ #ifdef HAVE_TIMEGM /* Does system have timegm()? */
+         mtime = timegm(&tms);
+-        mtime *= APR_USEC_PER_SEC;
++        if (mtime == (apr_time_t)-1) {
++            mtime = 0L;
++        }
++        else {
++            mtime *= APR_USEC_PER_SEC;
++        }
+ #elif HAVE_GMTOFF /* does struct tm have a member tm_gmtoff? */
+                 /* mktime will subtract the local timezone, which is not what we want.
+          * Add it again because the MDTM string is GMT
+          */
+         mtime = mktime(&tms);
+-        mtime += tms.tm_gmtoff;
+-        mtime *= APR_USEC_PER_SEC;
++        if (mtime == (apr_time_t)-1) {
++            mtime = 0L;
++        }
++        else {
++            mtime += tms.tm_gmtoff;
++            mtime *= APR_USEC_PER_SEC;
++        }
+ #else
+         mtime = 0L;
+ #endif
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index 8bead12..5193a1c 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -917,17 +917,29 @@ PROXY_DECLARE(int) ap_proxy_checkproxyblock(request_rec *r, proxy_server_conf *c
+ {
+     int j;
+     apr_sockaddr_t * src_uri_addr = uri_addr;
++    if (!conf || !uri_addr) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
++    if (!conf->noproxies) {
++        return OK;
++    }
+     /* XXX FIXME: conf->noproxies->elts is part of an opaque structure */
+     for (j = 0; j < conf->noproxies->nelts; j++) {
+         struct noproxy_entry *npent = (struct noproxy_entry *) conf->noproxies->elts;
+         struct apr_sockaddr_t *conf_addr = npent[j].addr;
+         uri_addr = src_uri_addr;
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                     "proxy: checking remote machine [%s] against [%s]", uri_addr->hostname, npent[j].name);
+-        if ((npent[j].name && ap_strstr_c(uri_addr->hostname, npent[j].name))
+-            || npent[j].name[0] == '*') {
++        if (uri_addr->hostname && npent[j].name) {
++            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                         "proxy: checking remote machine [%s] against [%s]", uri_addr->hostname, npent[j].name);
++        }
++        if (npent[j].name &&
++            (npent[j].name[0] == '*'
++             || (uri_addr->hostname &&
++                 ap_strstr_c(uri_addr->hostname, npent[j].name)))) {
+             ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,
+-                         "proxy: connect to remote machine %s blocked: name %s matched", uri_addr->hostname, npent[j].name);
++                         "proxy: connect to remote machine %s blocked: name %s matched",
++                         uri_addr->hostname ? uri_addr->hostname : "unknown",
++                         npent[j].name);
+             return HTTP_FORBIDDEN;
+         }
+         while (conf_addr) {
+@@ -935,13 +947,18 @@ PROXY_DECLARE(int) ap_proxy_checkproxyblock(request_rec *r, proxy_server_conf *c
+             while (uri_addr) {
+                 char *conf_ip;
+                 char *uri_ip;
+-                apr_sockaddr_ip_get(&conf_ip, conf_addr);
+-                apr_sockaddr_ip_get(&uri_ip, uri_addr);
++                if (apr_sockaddr_ip_get(&conf_ip, conf_addr) != APR_SUCCESS
++                    || apr_sockaddr_ip_get(&uri_ip, uri_addr) != APR_SUCCESS) {
++                    uri_addr = uri_addr->next;
++                    continue;
++                }
+                 ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                              "proxy: ProxyBlock comparing %s and %s", conf_ip, uri_ip);
+                 if (!apr_strnatcasecmp(conf_ip, uri_ip)) {
+                     ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,
+-                                 "proxy: connect to remote machine %s blocked: IP %s matched", uri_addr->hostname, conf_ip);
++                                 "proxy: connect to remote machine %s blocked: IP %s matched",
++                                 uri_addr->hostname ? uri_addr->hostname : "unknown",
++                                 conf_ip);
+                     return HTTP_FORBIDDEN;
+                 }
+                 uri_addr = uri_addr->next;

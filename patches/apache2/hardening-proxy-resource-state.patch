@@ -1,0 +1,310 @@
+Description: Balance proxy worker state and validate proxy request paths
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/proxy/mod_proxy.c b/modules/proxy/mod_proxy.c
+index db8971f..5ea5d6e 100644
+--- a/modules/proxy/mod_proxy.c
++++ b/modules/proxy/mod_proxy.c
+@@ -1156,8 +1156,19 @@ static int proxy_handler(request_rec *r)
+         /* Try again if the worker is unusable and the service is
+          * unavailable.
+          */
+-    } while (!PROXY_WORKER_IS_USABLE(worker) &&
+-             max_attempts > attempts++);
++        if (!PROXY_WORKER_IS_USABLE(worker) && max_attempts > attempts++) {
++            /* Release this attempt's balancer accounting before selecting
++             * another worker. The final cleanup below handles only the last
++             * worker, so skipping this hook would leave earlier workers busy.
++             */
++            if (balancer) {
++                proxy_run_post_request(worker, balancer, r, conf);
++            }
++            worker = NULL;
++            continue;
++        }
++        break;
++    } while (1);
+ 
+     if (DECLINED == access_status) {
+         ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 5e80a38..5590879 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -303,6 +303,7 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
+ 
+ typedef struct {
+     apr_bucket_brigade *in;
++    ap_regex_t *ls_regex;
+     char buffer[MAX_STRING_LEN];
+     enum {
+         HEADER, BODY, FOOTER
+@@ -335,6 +336,10 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+         ctx->in = apr_brigade_create(p, c->bucket_alloc);
+         ctx->buffer[0] = 0;
+         ctx->state = HEADER;
++        ctx->ls_regex = ap_pregcomp(p, LS_REG_PATTERN, AP_REG_EXTENDED);
++        if (ctx->ls_regex == NULL) {
++            return APR_ENOMEM;
++        }
+     }
+ 
+     /* combine the stored and the new */
+@@ -467,13 +472,8 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+         int found = 0;
+         int eos = 0;
+ 
+-        ap_regex_t *re = NULL;
+         ap_regmatch_t re_result[LS_REG_MATCH];
+ 
+-        /* Compile the output format of "ls -s1" as a fallback for non-unix ftp listings */
+-        re = ap_pregcomp(p, LS_REG_PATTERN, AP_REG_EXTENDED);
+-        ap_assert(re != NULL);
+-
+         /* get a complete line */
+         /* if the buffer overruns - throw data away */
+         while (!found && !APR_BRIGADE_EMPTY(ctx->in)) {
+@@ -596,7 +596,8 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+             }
+         }
+         /* Try a fallback for listings in the format of "ls -s1" */
+-        else if (0 == ap_regexec(re, ctx->buffer, LS_REG_MATCH, re_result, 0)) {
++        else if (0 == ap_regexec(ctx->ls_regex, ctx->buffer, LS_REG_MATCH,
++                                 re_result, 0)) {
+ 
+             filename = apr_pstrndup(p, &ctx->buffer[re_result[2].rm_so], re_result[2].rm_eo - re_result[2].rm_so);
+ 
+@@ -988,32 +989,37 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+        "proxy: FTP: connecting %s to %s:%d", url, connectname, connectport);
+ 
+     if (worker->is_address_reusable) {
+-        if (!worker->cp->addr) {
+-            if ((err = PROXY_THREAD_LOCK(worker)) != APR_SUCCESS) {
+-                ap_log_error(APLOG_MARK, APLOG_ERR, err, r->server,
+-                             "proxy: FTP: lock");
+-                return HTTP_INTERNAL_SERVER_ERROR;
+-            }
++        if ((err = PROXY_THREAD_LOCK(worker)) != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, err, r->server,
++                         "proxy: FTP: lock");
++            return HTTP_INTERNAL_SERVER_ERROR;
+         }
+         connect_addr = worker->cp->addr;
+         address_pool = worker->cp->pool;
++        if (connect_addr == NULL) {
++            err = apr_sockaddr_info_get(&connect_addr, connectname,
++                                        APR_UNSPEC, connectport, 0,
++                                        address_pool);
++            if (err == APR_SUCCESS) {
++                worker->cp->addr = connect_addr;
++            }
++        }
++        if ((uerr = PROXY_THREAD_UNLOCK(worker)) != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, uerr, r->server,
++                         "proxy: FTP: unlock");
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+-    else
++    else {
+         address_pool = r->pool;
++    }
+ 
+     /* do a DNS lookup for the destination host */
+-    if (!connect_addr)
++    if (!worker->is_address_reusable && !connect_addr)
+         err = apr_sockaddr_info_get(&(connect_addr),
+                                     connectname, APR_UNSPEC,
+                                     connectport, 0,
+                                     address_pool);
+-    if (worker->is_address_reusable && !worker->cp->addr) {
+-        worker->cp->addr = connect_addr;
+-        if ((uerr = PROXY_THREAD_UNLOCK(worker)) != APR_SUCCESS) {
+-            ap_log_error(APLOG_MARK, APLOG_ERR, uerr, r->server,
+-                         "proxy: FTP: unlock");
+-        }
+-    }
+     /*
+      * get all the possible IP addresses for the destname and loop through
+      * them until we get a successful connection
+@@ -1218,7 +1224,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+ 
+         len = decodeenc(path); /* Note! This decodes a %2f -> "/" */
+         if (!ftp_check_string(path))
+-            return HTTP_BAD_REQUEST;
++            return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
++                                  "Invalid FTP path");
+ 
+         if (strchr(path, '/')) { /* are there now any '/' characters? */
+             return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
+@@ -1560,7 +1567,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+     /* set request; "path" holds last path component */
+     len = decodeenc(path);
+     if (!ftp_check_string(path))
+-        return HTTP_BAD_REQUEST;
++        return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
++                              "Invalid FTP path");
+ 
+     if (strchr(path, '/')) { /* are there now any '/' characters? */
+        return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index bc29028..a0a2f84 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -489,6 +489,7 @@ static int stream_reqbody_cl(apr_pool_t *p,
+                          "proxy: failed to determine request body length");
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
++
+         bytes_streamed += bytes;
+ 
+         /* If this brigade contains EOS, either stop or remove it. */
+@@ -616,7 +617,15 @@ static int spool_reqbody_cl(apr_pool_t *p,
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+ 
+-        if (bytes_spooled + bytes > MAX_MEM_SPOOL) {
++        if (bytes < 0 || bytes_spooled < 0 ||
++            bytes > APR_INT64_MAX - bytes_spooled) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++                         "proxy: request body length overflow");
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++
++        if (bytes > MAX_MEM_SPOOL ||
++            bytes_spooled > MAX_MEM_SPOOL - bytes) {
+             /* can't spool any more in memory; write latest brigade to disk */
+             if (tmpfile == NULL) {
+                 const char *temp_dir;
+@@ -669,6 +678,12 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+                 AP_DEBUG_ASSERT(bytes_read == bytes_written);
++                if ((apr_uint64_t)bytes_written >
++                    (apr_uint64_t)APR_INT64_MAX - (apr_uint64_t)fsize) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++                                 "proxy: spooled request body length overflow");
++                    return HTTP_INTERNAL_SERVER_ERROR;
++                }
+                 fsize += bytes_written;
+             }
+             apr_brigade_cleanup(input_brigade);
+@@ -1373,9 +1388,12 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
+             ++value;            /* Skip to start of value   */
+ 
+         /* should strip trailing whitespace as well */
+-        for (end = &value[strlen(value)-1]; end > value && apr_isspace(*end); --
+-end)
+-            *end = '\0';
++        if (*value) {
++            for (end = value + strlen(value) - 1;
++                 end > value && apr_isspace(*end); --end) {
++                *end = '\0';
++            }
++        }
+ 
+         /* make sure we add so as not to destroy duplicated headers
+          * Modify headers requiring canonicalisation and/or affected
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index 55481b6..3088acf 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -1176,6 +1176,40 @@ PROXY_DECLARE(const char *) ap_proxy_location_reverse_map(request_rec *r,
+  * other matches we'll refrain and use apr_strmatch to find path=/domain=
+  * and stick to plain strings for the config values.
+  */
++static const char *proxy_cookie_attr_last(
++        const apr_strmatch_pattern *pattern, size_t marker_len,
++        const char *str, size_t len)
++{
++    const char *cursor = str;
++    const char *limit = str + len;
++    const char *last = NULL;
++    int first = 1;
++
++    while (cursor < limit) {
++        const char *semi = memchr(cursor, ';', limit - cursor);
++        const char *end = semi ? semi : limit;
++        const char *start = cursor;
++        const char *match;
++
++        while (start < end && (*start == ' ' || *start == '\t')) {
++            ++start;
++        }
++        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
++            --end;
++        }
++        if (!first && start < end &&
++            (match = apr_strmatch(pattern, start, end - start)) == start) {
++            last = match + marker_len;
++        }
++        first = 0;
++        if (semi == NULL) {
++            break;
++        }
++        cursor = semi + 1;
++    }
++    return last;
++}
++
+ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+                               proxy_dir_conf *conf, const char *str)
+ {
+@@ -1206,8 +1240,8 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+     * Find the match and replacement, but save replacing until we've done
+     * both path and domain so we know the new strlen
+     */
+-    if ((pathp = apr_strmatch(conf->cookie_path_str, str, len)) != NULL) {
+-        pathp += 5;
++    pathp = proxy_cookie_attr_last(conf->cookie_path_str, 5, str, len);
++    if (pathp != NULL) {
+         poffs = pathp - str;
+         pathe = ap_strchr_c(pathp, ';');
+         l1 = pathe ? (pathe - pathp) : strlen(pathp);
+@@ -1234,8 +1268,8 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+         }
+     }
+ 
+-    if ((domainp = apr_strmatch(conf->cookie_domain_str, str, len)) != NULL) {
+-        domainp += 7;
++    domainp = proxy_cookie_attr_last(conf->cookie_domain_str, 7, str, len);
++    if (domainp != NULL) {
+         doffs = domainp - str;
+         domaine = ap_strchr_c(domainp, ';');
+         l1 = domaine ? (domaine - domainp) : strlen(domainp);
+@@ -2250,23 +2284,21 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
+                                     conn->port, 0,
+                                     conn->pool);
+     }
+-    else if (!worker->cp->addr) {
++    else if (worker->is_address_reusable) {
+         if ((err = PROXY_THREAD_LOCK(worker)) != APR_SUCCESS) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, err, r->server,
+                          "proxy: lock");
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+ 
+-        /*
+-         * Worker can have the single constant backend adress.
+-         * The single DNS lookup is used once per worker.
+-         * If dynamic change is needed then set the addr to NULL
+-         * inside dynamic config to force the lookup.
+-         */
+-        err = apr_sockaddr_info_get(&(worker->cp->addr),
+-                                    conn->hostname, APR_UNSPEC,
+-                                    conn->port, 0,
+-                                    worker->cp->pool);
++        /* Worker can have one constant backend address. Resolve it once,
++         * with both the test and publication protected by the same lock. */
++        if (worker->cp->addr == NULL) {
++            err = apr_sockaddr_info_get(&(worker->cp->addr),
++                                        conn->hostname, APR_UNSPEC,
++                                        conn->port, 0,
++                                        worker->cp->pool);
++        }
+         conn->addr = worker->cp->addr;
+         if ((uerr = PROXY_THREAD_UNLOCK(worker)) != APR_SUCCESS) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, uerr, r->server,

@@ -1,0 +1,64 @@
+Description: Handle deferred brigade, event connection, and config file errors
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/server/core_filters.c b/server/core_filters.c
+index 914d085..99dc515 100644
+--- a/server/core_filters.c
++++ b/server/core_filters.c
+@@ -925,8 +925,20 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
+                      * to the input brigade's lifetime
+                      */
+                     apr_bucket_brigade *tmp_more = more;
++                    apr_status_t save_rv;
+                     more = NULL;
+-                    ap_save_brigade(f, &more, &tmp_more, input_pool);
++                    save_rv = ap_save_brigade(f, &more, &tmp_more,
++                                              input_pool);
++                    if (save_rv != APR_SUCCESS) {
++                        if (tmp_more) {
++                            apr_brigade_cleanup(tmp_more);
++                        }
++                        if (more) {
++                            apr_brigade_cleanup(more);
++                            more = NULL;
++                        }
++                        rv = save_rv;
++                    }
+                 }
+             }
+             apr_pool_clear(ctx->deferred_write_pool);
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 6dcc825..ddadf2c 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -634,6 +634,11 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
+         cs->bucket_alloc = apr_bucket_alloc_create(p);
+         c = ap_run_create_connection(p, ap_server_conf, sock,
+                                      conn_id, sbh, cs->bucket_alloc);
++        if (c == NULL) {
++            apr_pool_clear(p);
++            ap_push_pool(worker_queue_info, p);
++            return 0;
++        }
+         cs->c = c;
+         c->cs = cs;
+         cs->p = p;
+diff --git a/server/util.c b/server/util.c
+index d959cb3..0184585 100644
+--- a/server/util.c
++++ b/server/util.c
+@@ -941,8 +941,10 @@ AP_DECLARE(apr_status_t) ap_pcfg_openfile(ap_configfile_t **ret_cfg,
+         return status;
+ 
+     status = apr_file_info_get(&finfo, APR_FINFO_TYPE, file);
+-    if (status != APR_SUCCESS)
++    if (status != APR_SUCCESS) {
++        apr_file_close(file);
+         return status;
++    }
+ 
+     if (finfo.filetype != APR_REG &&
+ #if defined(WIN32) || defined(OS2) || defined(NETWARE)

@@ -1,0 +1,160 @@
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-15
+
+Description: Propagate HTTP filter errors and keep SSL cleanup, request handling, and support-tool error paths consistent.
+
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index 9d1dd8c..aa2f423 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -1502,7 +1502,10 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
+ 
+     terminate_header(b2);
+ 
+-    ap_pass_brigade(f->next, b2);
++    rv = ap_pass_brigade(f->next, b2);
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
+     ctx->headers_sent = 1;
+ 
+     if (r->header_only || r->status == HTTP_NO_CONTENT) {
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index 22eab35..ec00e37 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -45,7 +45,7 @@ static apr_status_t ssl_asn1_tables_cleanup(void *data)
+     apr_hash_index_t *hi;
+     void *value;
+ 
+-    for (hi = apr_hash_first(mc->pPool, mc->tPrivateKey); hi;
++    for (hi = apr_hash_first(NULL, mc->tPrivateKey); hi;
+          hi = apr_hash_next(hi)) {
+         apr_hash_this(hi, NULL, NULL, &value);
+         if (value) {
+@@ -57,7 +57,7 @@ static apr_status_t ssl_asn1_tables_cleanup(void *data)
+             free(asn1);
+         }
+     }
+-    for (hi = apr_hash_first(mc->pPool, mc->tPublicCert); hi;
++    for (hi = apr_hash_first(NULL, mc->tPublicCert); hi;
+          hi = apr_hash_next(hi)) {
+         apr_hash_this(hi, NULL, NULL, &value);
+         if (value) {
+diff --git a/server/log.c b/server/log.c
+index 42a7729..f388773 100644
+--- a/server/log.c
++++ b/server/log.c
+@@ -289,7 +289,10 @@ static int log_child(apr_pool_t *p, const char *progname,
+         char **args;
+         const char *pname;
+ 
+-        apr_tokenize_to_argv(progname, &args, p);
++        rc = apr_tokenize_to_argv(progname, &args, p);
++        if (rc != APR_SUCCESS || !args[0]) {
++            return rc != APR_SUCCESS ? rc : APR_EINVAL;
++        }
+         pname = apr_pstrdup(p, args[0]);
+         procnew = (apr_proc_t *)apr_pcalloc(p, sizeof(*procnew));
+ 
+@@ -922,11 +925,16 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+         if ((status = apr_file_open_stderr(&errfile, pl->p)) == APR_SUCCESS)
+             status = apr_procattr_child_err_set(procattr, errfile, NULL);
+ 
+-        apr_tokenize_to_argv(pl->program, &args, pl->p);
+-        pname = apr_pstrdup(pl->p, args[0]);
+-        procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
+-        status = apr_proc_create(procnew, pname, (const char * const *) args,
+-                                 NULL, procattr, pl->p);
++        status = apr_tokenize_to_argv(pl->program, &args, pl->p);
++        if (status == APR_SUCCESS && args[0]) {
++            pname = apr_pstrdup(pl->p, args[0]);
++            procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
++            status = apr_proc_create(procnew, pname, (const char * const *) args,
++                                     NULL, procattr, pl->p);
++        }
++        else if (status == APR_SUCCESS) {
++            status = APR_EINVAL;
++        }
+ 
+         if (status == APR_SUCCESS) {
+             pl->pid = procnew;
+diff --git a/server/request.c b/server/request.c
+index b6ce950..b7d360e 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1044,11 +1044,23 @@ AP_DECLARE(int) ap_directory_walk(request_rec *r)
+              */
+             if ((thisinfo.valid & APR_FINFO_NAME)
+                 && strcmp(seg_name, thisinfo.name)) {
++                apr_size_t path_len = strlen(r->filename);
++                apr_size_t seg_capacity;
++                apr_size_t name_len = strlen(thisinfo.name);
++                if (filename_len > path_len) {
++                    return r->status = HTTP_FORBIDDEN;
++                }
++                seg_capacity = path_len - filename_len;
++                if (name_len > seg_capacity) {
++                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                                  "filesystem path component exceeds request path buffer");
++                    return r->status = HTTP_FORBIDDEN;
++                }
+                 /* TODO: provide users an option that an internal/external
+                  * redirect is required here?  We need to walk the URI and
+                  * filename in tandem to properly correlate these.
+                  */
+-                strcpy(seg_name, thisinfo.name);
++                memcpy(seg_name, thisinfo.name, name_len + 1);
+                 filename_len = strlen(r->filename);
+             }
+ 
+diff --git a/support/htdigest.c b/support/htdigest.c
+index 5333805..3b2d402 100644
+--- a/support/htdigest.c
++++ b/support/htdigest.c
+@@ -224,7 +224,8 @@ int main(int argc, const char * const argv[])
+     target = argv[create ? 2 : 1];
+     realm = argv[create ? 3 : 2];
+     user = argv[create ? 4 : 3];
+-    if (strlen(user) >= MAX_STRING_LEN || strlen(realm) >= MAX_STRING_LEN
++    if (!*user || !*realm || strlen(user) >= MAX_STRING_LEN
++        || strlen(realm) >= MAX_STRING_LEN
+         || strpbrk(user, ":\r\n") || strpbrk(realm, ":\r\n")) {
+         apr_file_printf(errfile, "Invalid username or realm.\n");
+         return 1;
+diff --git a/support/logresolve.c b/support/logresolve.c
+index 1b54ecc..6c5ba8c 100644
+--- a/support/logresolve.c
++++ b/support/logresolve.c
+@@ -202,11 +202,15 @@ static void cgethost (struct in_addr ipnum, char *string, int check)
+                 hostdata = gethostbyname(name);
+                 if (hostdata != NULL) {
+                     char **hptr;
+-
+-                    for (hptr = hostdata->h_addr_list; *hptr != NULL; hptr++)
++                    if (hostdata->h_addrtype != AF_INET ||
++                        hostdata->h_length != (int)sizeof(struct in_addr)) {
++                        hostdata = NULL;
++                    }
++                    for (hptr = hostdata ? hostdata->h_addr_list : NULL;
++                         hptr && *hptr != NULL; hptr++)
+                         if (((struct in_addr *) (*hptr))->s_addr == ipnum.s_addr)
+                             break;
+-                    if (*hptr == NULL)
++                    if (!hptr || *hptr == NULL)
+                         hostdata = NULL;
+                 }
+                 if (hostdata == NULL) {
+@@ -394,7 +398,11 @@ int main (int argc, char *argv[])
+             exit(1);
+         }
+         stats(fp);
+-        fclose(fp);
++        if (fclose(fp) != 0) {
++            fprintf(stderr, "logresolve: error closing statistics file '%s'\n",
++                    statfile);
++            exit(1);
++        }
+     }
+ 
+     for (i = 0; i < BUCKETS; ++i) {

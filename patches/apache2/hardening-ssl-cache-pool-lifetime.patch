@@ -1,0 +1,77 @@
+Description: Release SSL ASN.1 cache storage with server process pool
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index efa8f64..65f9431 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -57,4 +57,4 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+-    /* The ASN.1 key/certificate cache is process-lifetime state.  Do not
+-     * attach its cleanup to pconf: that pool is cleared on graceful restart,
+-     * which would discard encrypted-key reuse, and callbacks in this DSO may
+-     * not outlive mod_ssl's unload.  The OS reclaims these blocks at exit.
++    /* The ASN.1 key/certificate cache is process-lifetime state.  Its data
++     * belongs to this process pool, not pconf: the latter is cleared on
++     * graceful restart, while process-pool teardown reclaims the cache without
++     * registering a cleanup callback in this unloadable DSO.
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 663a47e..533bef8 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -253 +253,2 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+-            asn1 = ssl_asn1_table_set(mc->tPublicCert, cp, ucp, length);
++            asn1 = ssl_asn1_table_set(mc->pPool, mc->tPublicCert,
++                                      cp, ucp, length);
+@@ -530 +531,2 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+-            asn1 = ssl_asn1_table_set(mc->tPrivateKey, cp, ucp, length);
++            asn1 = ssl_asn1_table_set(mc->pPool, mc->tPrivateKey,
++                                      cp, ucp, length);
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index cc4da33..ec5f08d 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -705 +705,2 @@ void         ssl_dh_FreeParams(void);
+-ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
++ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
++                               const char *key,
+@@ -711,2 +712 @@ ssl_asn1_t *ssl_asn1_table_get(apr_hash_t *table,
+-void ssl_asn1_table_unset(apr_hash_t *table,
+-                          const char *key);
++void ssl_asn1_table_unset(apr_hash_t *table, const char *key);
+diff --git a/modules/ssl/ssl_util.c b/modules/ssl/ssl_util.c
+index d63c4b2..0011891 100644
+--- a/modules/ssl/ssl_util.c
++++ b/modules/ssl/ssl_util.c
+@@ -196,5 +196,2 @@ char *ssl_util_algotypestr(ssl_algo_t t)
+- * certain key and cert data needs to survive restarts,
+- * which are stored in the user data table of s->process->pool.
+- * to prevent "leaking" of this data, we use malloc/free
+- * rather than apr_palloc and these wrappers to help make sure
+- * we do not leak the malloc-ed data.
++ * Key and certificate data must survive graceful restarts, so both the
++ * hash entries and their contents are allocated from the server process pool.
+@@ -202 +199,2 @@ char *ssl_util_algotypestr(ssl_algo_t t)
+-ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
++ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
++                               const char *key,
+@@ -217 +215 @@ ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+-    copy = malloc(length);
++    copy = apr_palloc(pool, (apr_size_t)length);
+@@ -223 +221 @@ ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+-        asn1 = calloc(1, sizeof(*asn1));
++        asn1 = apr_pcalloc(pool, sizeof(*asn1));
+@@ -226 +223,0 @@ ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+-            free(copy);
+@@ -232 +228,0 @@ ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+-        free(asn1->cpData);
+@@ -246,2 +242 @@ ssl_asn1_t *ssl_asn1_table_get(apr_hash_t *table,
+-void ssl_asn1_table_unset(apr_hash_t *table,
+-                          const char *key)
++void ssl_asn1_table_unset(apr_hash_t *table, const char *key)
+@@ -258 +252,0 @@ void ssl_asn1_table_unset(apr_hash_t *table,
+-        free(asn1->cpData);
+@@ -260 +253,0 @@ void ssl_asn1_table_unset(apr_hash_t *table,
+-    free(asn1);

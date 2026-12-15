@@ -1,0 +1,73 @@
+Description: Protect APR allocator free-list state during allocation
+ Keep max_index and free-list checks under the allocator mutex so
+ concurrent Event/Worker pool allocations cannot race with frees.
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+--- a/memory/unix/apr_pools.c
++++ b/memory/unix/apr_pools.c
+@@ -235,15 +235,13 @@
+         return NULL;
+     }
+ 
+-    /* First see if there are any nodes in the area we know
+-     * our node will fit into.
+-     */
++#if APR_HAS_THREADS
++    if (allocator->mutex)
++        apr_thread_mutex_lock(allocator->mutex);
++#endif /* APR_HAS_THREADS */
++
++    /* Check the indexes and free lists under the allocator mutex. */
+     if (index <= allocator->max_index) {
+-#if APR_HAS_THREADS
+-        if (allocator->mutex)
+-            apr_thread_mutex_lock(allocator->mutex);
+-#endif /* APR_HAS_THREADS */
+-
+         /* Walk the free list to see if there are
+          * any nodes on it of the requested size
+          *
+@@ -293,21 +291,12 @@
+             return node;
+         }
+ 
+-#if APR_HAS_THREADS
+-        if (allocator->mutex)
+-            apr_thread_mutex_unlock(allocator->mutex);
+-#endif /* APR_HAS_THREADS */
+     }
+ 
+     /* If we found nothing, seek the sink (at index 0), if
+      * it is not empty.
+      */
+-    else if (allocator->free[0]) {
+-#if APR_HAS_THREADS
+-        if (allocator->mutex)
+-            apr_thread_mutex_lock(allocator->mutex);
+-#endif /* APR_HAS_THREADS */
+-
++    if (allocator->free[0]) {
+         /* Walk the free list to see if there are
+          * any nodes on it of the requested size
+          */
+@@ -333,11 +322,12 @@
+             return node;
+         }
+ 
+-#if APR_HAS_THREADS
+-        if (allocator->mutex)
+-            apr_thread_mutex_unlock(allocator->mutex);
+-#endif /* APR_HAS_THREADS */
+-    }
++    }
++
++#if APR_HAS_THREADS
++    if (allocator->mutex)
++        apr_thread_mutex_unlock(allocator->mutex);
++#endif /* APR_HAS_THREADS */
+ 
+     /* If we haven't got a suitable node, malloc a new one
+      * and initialize it.

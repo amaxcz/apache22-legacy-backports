@@ -1,0 +1,101 @@
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-15
+
+Description: Validate numeric deflate settings and reject values outside their supported range.
+
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 3a8f9af..b6e466e 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -48,6 +48,29 @@
+ #define APR_WANT_STRFUNC
+ #include "apr_want.h"
+ 
++static int parse_deflate_int(const char *arg, int *result)
++{
++    unsigned int value = 0;
++    const unsigned char *p = (const unsigned char *)arg;
++
++    if (!p || !*p) {
++        return 0;
++    }
++    for (; *p; ++p) {
++        unsigned int digit;
++        if (*p < '0' || *p > '9') {
++            return 0;
++        }
++        digit = *p - '0';
++        if (value > ((unsigned int)INT_MAX - digit) / 10) {
++            return 0;
++        }
++        value = value * 10 + digit;
++    }
++    *result = (int)value;
++    return 1;
++}
++
+ #include "zlib.h"
+ 
+ static const char deflateFilterName[] = "DEFLATE";
+@@ -219,7 +242,8 @@ static const char *deflate_set_window_size(cmd_parms *cmd, void *dummy,
+                                                     &deflate_module);
+     int i;
+ 
+-    i = atoi(arg);
++    if (!parse_deflate_int(arg, &i))
++        return "DeflateWindowSize must be between 1 and 15";
+ 
+     if (i < 1 || i > 15)
+         return "DeflateWindowSize must be between 1 and 15";
+@@ -234,7 +258,10 @@ static const char *deflate_set_buffer_size(cmd_parms *cmd, void *dummy,
+ {
+     deflate_filter_config *c = ap_get_module_config(cmd->server->module_config,
+                                                     &deflate_module);
+-    int n = atoi(arg);
++    int n;
++
++    if (!parse_deflate_int(arg, &n))
++        return "DeflateBufferSize should be positive";
+ 
+     if (n <= 0) {
+         return "DeflateBufferSize should be positive";
+@@ -276,7 +303,8 @@ static const char *deflate_set_memlevel(cmd_parms *cmd, void *dummy,
+                                                     &deflate_module);
+     int i;
+ 
+-    i = atoi(arg);
++    if (!parse_deflate_int(arg, &i))
++        return "DeflateMemLevel must be between 1 and 9";
+ 
+     if (i < 1 || i > 9)
+         return "DeflateMemLevel must be between 1 and 9";
+@@ -293,7 +321,8 @@ static const char *deflate_set_compressionlevel(cmd_parms *cmd, void *dummy,
+                                                     &deflate_module);
+     int i;
+ 
+-    i = atoi(arg);
++    if (!parse_deflate_int(arg, &i))
++        return "Compression Level must be between 1 and 9";
+ 
+     if (i < 1 || i > 9)
+         return "Compression Level must be between 1 and 9";
+@@ -327,7 +356,8 @@ static const char *deflate_set_inflate_ratio_limit(cmd_parms *cmd,
+     deflate_dirconf_t *dc = (deflate_dirconf_t*) dirconf;
+     int i;
+ 
+-    i = atoi(arg);
++    if (!parse_deflate_int(arg, &i))
++        return "DeflateInflateRatioLimit must be positive";
+     if (i <= 0)
+         return "DeflateInflateRatioLimit must be positive";
+ 
+@@ -343,7 +373,8 @@ static const char *deflate_set_inflate_ratio_burst(cmd_parms *cmd,
+     deflate_dirconf_t *dc = (deflate_dirconf_t*) dirconf;
+     int i;
+ 
+-    i = atoi(arg);
++    if (!parse_deflate_int(arg, &i))
++        return "DeflateInflateRatioBurst must be positive";
+     if (i <= 0)
+         return "DeflateInflateRatioBurst must be positive";
+ 

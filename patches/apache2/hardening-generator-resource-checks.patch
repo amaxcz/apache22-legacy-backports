@@ -1,0 +1,126 @@
+Description: Check generator I/O and cgid process lifetimes
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 0b2bd2b..3f1da6f 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -1223,6 +1223,7 @@ static char *find_title(request_rec *r)
+     apr_file_t *thefile = NULL;
+     int x, y, p;
+     apr_size_t n;
++    apr_status_t rv;
+ 
+     if (r->status != HTTP_OK) {
+         return NULL;
+@@ -1237,8 +1238,8 @@ static char *find_title(request_rec *r)
+             return NULL;
+         }
+         n = sizeof(char) * (MAX_STRING_LEN - 1);
+-        apr_file_read(thefile, titlebuf, &n);
+-        if (n <= 0) {
++        rv = apr_file_read(thefile, titlebuf, &n);
++        if ((rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) || n == 0) {
+             apr_file_close(thefile);
+             return NULL;
+         }
+@@ -1762,11 +1763,16 @@ static void output_directories(struct ent **ar, int n,
+                 if (ar[x]->lm != -1) {
+                     char time_str[MAX_STRING_LEN];
+                     apr_time_exp_t ts;
+-                    apr_time_exp_lt(&ts, ar[x]->lm);
+-                    apr_strftime(time_str, &rv, MAX_STRING_LEN,
+-                                 "</td><td align=\"right\">%d-%b-%Y %H:%M  ",
+-                                 &ts);
+-                    ap_rputs(time_str, r);
++                    if (apr_time_exp_lt(&ts, ar[x]->lm) == APR_SUCCESS &&
++                        apr_strftime(time_str, &rv, MAX_STRING_LEN,
++                                     "</td><td align=\"right\">%d-%b-%Y %H:%M  ",
++                                     &ts) == APR_SUCCESS &&
++                        rv < MAX_STRING_LEN) {
++                        ap_rputs(time_str, r);
++                    }
++                    else {
++                        ap_rputs("</td><td>&nbsp;", r);
++                    }
+                 }
+                 else {
+                     ap_rputs("</td><td>&nbsp;", r);
+@@ -1850,10 +1856,15 @@ static void output_directories(struct ent **ar, int n,
+                 if (ar[x]->lm != -1) {
+                     char time_str[MAX_STRING_LEN];
+                     apr_time_exp_t ts;
+-                    apr_time_exp_lt(&ts, ar[x]->lm);
+-                    apr_strftime(time_str, &rv, MAX_STRING_LEN,
+-                                "%d-%b-%Y %H:%M  ", &ts);
+-                    ap_rputs(time_str, r);
++                    if (apr_time_exp_lt(&ts, ar[x]->lm) == APR_SUCCESS &&
++                        apr_strftime(time_str, &rv, MAX_STRING_LEN,
++                                     "%d-%b-%Y %H:%M  ", &ts) == APR_SUCCESS &&
++                        rv < MAX_STRING_LEN) {
++                        ap_rputs(time_str, r);
++                    }
++                    else {
++                        ap_rputs("                   ", r);
++                    }
+                 }
+                 else {
+                     /*Length="22-Feb-1998 23:42  " (see 4 lines above) */
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index 8d53164..f30ea79 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -258,7 +258,9 @@ static int log_script(request_rec *r, cgi_server_conf * conf, int ret,
+                        r->pool) != APR_SUCCESS)) {
+         /* Soak up script output */
+         discard_script_output(bb);
++        apr_file_pipe_timeout_set(script_err, r->server->timeout);
+         log_script_err(r, script_err);
++        apr_file_close(script_err);
+         return ret;
+     }
+ 
+@@ -313,6 +315,7 @@ static int log_script(request_rec *r, cgi_server_conf * conf, int ret,
+         apr_file_puts("\n", f);
+     }
+ 
++    apr_file_pipe_timeout_set(script_err, r->server->timeout);
+     if (apr_file_gets(argsbuffer, HUGE_STRING_LEN, script_err) == APR_SUCCESS) {
+         apr_file_puts("%stderr\n", f);
+         apr_file_puts(argsbuffer, f);
+@@ -1008,7 +1011,6 @@ static int cgi_handler(request_rec *r)
+              */
+             if (ret == HTTP_NOT_MODIFIED) {
+                 r->status = ret;
+-                apr_file_close(script_err);
+                 return OK;
+             }
+ 
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index d7a03b8..c3187fe 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -301,7 +301,10 @@ static void cgid_maint(int reason, void *data, apr_wait_t status)
+             /* we get here when pcgi is cleaned up; pcgi gets cleaned
+              * up when pconf gets cleaned up
+              */
+-            kill(proc->pid, SIGHUP); /* send signal to daemon telling it to die */
++            if (proc->pid > 0) {
++                kill(proc->pid, SIGHUP); /* ask the current daemon to exit */
++                proc->pid = -1;
++            }
+ 
+             /* Remove the cgi socket, we must do it here in order to try and
+              * guarantee the same permissions as when the socket was created.
+@@ -923,6 +926,8 @@ static int cgid_start(apr_pool_t *p, server_rec *main_server,
+ {
+ 
+     daemon_should_exit = 0; /* clear setting from previous generation */
++    /* A failed fork must not leave the previous generation's pid here. */
++    procnew->pid = -1;
+     if ((daemon_pid = fork()) < 0) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
+                      "mod_cgid: Couldn't spawn cgid daemon process");

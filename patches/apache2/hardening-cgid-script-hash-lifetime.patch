@@ -1,0 +1,101 @@
+Description: Release cgid process-tracking keys after CGI cleanup
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index c98132b..071d10c 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -195,6 +195,12 @@ typedef struct {
+     int loglevel; /* to stuff in server_rec */
+ } cgid_req_t;
+ 
++typedef struct {
++    apr_pool_t *pool;
++    unsigned long conn_id;
++    pid_t pid;
++} cgid_script_info;
++
+ /* This routine is called to create the argument list to be passed
+  * to the CGI script.  When suexec is enabled, the suexec path, user, and
+  * group are the first three arguments to be passed; if not, all three
+@@ -775,14 +781,22 @@ static int cgid_server(void *data)
+         }
+ 
+         if (cgid_req.req_type == GETPID_REQ) {
++            cgid_script_info *script;
+             pid_t pid;
+ 
+-            pid = (pid_t)((long)apr_hash_get(script_hash, &cgid_req.conn_id, sizeof(cgid_req.conn_id)));
++            script = apr_hash_get(script_hash, &cgid_req.conn_id,
++                                  sizeof(cgid_req.conn_id));
++            pid = script ? script->pid : 0;
+             if ((stat = sock_write(sd2, &pid, sizeof(pid))) != APR_SUCCESS) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, stat,
+                              main_server,
+                              "Error writing pid %" APR_PID_T_FMT " to handler", pid);
+             }
++            else if (script) {
++                apr_hash_set(script_hash, &script->conn_id,
++                             sizeof(script->conn_id), NULL);
++                apr_pool_destroy(script->pool);
++            }
+             close(sd2);
+             continue;
+         }
+@@ -868,27 +882,35 @@ static int cgid_server(void *data)
+                              apr_filepath_name_get(r->filename));
+             }
+             else {
+-                /* We don't want to leak storage for the key, so only allocate
+-                 * a key if the key doesn't exist yet in the hash; there are
+-                 * only a limited number of possible keys (one for each
+-                 * possible thread in the server), so we can allocate a copy
+-                 * of the key the first time a thread has a cgid request.
+-                 * Note that apr_hash_set() only uses the storage passed in
+-                 * for the key if it is adding the key to the hash for the
+-                 * first time; new key storage isn't needed for replacing the
+-                 * existing value of a key.
+-                 */
+-                void *key;
+-
+-                if (apr_hash_get(script_hash, &cgid_req.conn_id, sizeof(cgid_req.conn_id))) {
+-                    key = &cgid_req.conn_id;
++                apr_pool_t *script_pool = NULL;
++                cgid_script_info *script;
++                cgid_script_info *old_script;
++
++                if (apr_pool_create(&script_pool, pcgi) != APR_SUCCESS ||
++                    !(script = apr_pcalloc(script_pool, sizeof(*script)))) {
++                    if (script_pool) {
++                        apr_pool_destroy(script_pool);
++                    }
++                    kill(procnew->pid, SIGTERM);
++                    ap_log_error(APLOG_MARK, APLOG_ERR, APR_ENOMEM,
++                                 main_server,
++                                 "Unable to track CGI process for connection %lu",
++                                 cgid_req.conn_id);
+                 }
+                 else {
+-                    key = apr_pcalloc(pcgi, sizeof(cgid_req.conn_id));
+-                    memcpy(key, &cgid_req.conn_id, sizeof(cgid_req.conn_id));
++                    script->pool = script_pool;
++                    script->conn_id = cgid_req.conn_id;
++                    script->pid = procnew->pid;
++                    old_script = apr_hash_get(script_hash, &cgid_req.conn_id,
++                                              sizeof(cgid_req.conn_id));
++                    if (old_script) {
++                        apr_hash_set(script_hash, &old_script->conn_id,
++                                     sizeof(old_script->conn_id), NULL);
++                        apr_pool_destroy(old_script->pool);
++                    }
++                    apr_hash_set(script_hash, &script->conn_id,
++                                 sizeof(script->conn_id), script);
+                 }
+-                apr_hash_set(script_hash, key, sizeof(cgid_req.conn_id),
+-                             (void *)((long)procnew->pid));
+             }
+         }
+     }

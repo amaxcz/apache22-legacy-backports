@@ -1,0 +1,39 @@
+Description: Accept nonempty one-character header names in unsafe HTTP parsing mode
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/server/protocol.c b/server/protocol.c
+index d21f886..406d98f 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -1110,8 +1110,12 @@ AP_DECLARE(void) ap_get_mime_headers_core(request_rec *r, apr_bucket_brigade *bb
+                     return;
+                 }
+ 
+-                /* last character of field-name */
+-                tmp_field = value - (value > last_field ? 1 : 0);
++                if (value == last_field) {
++                    r->status = HTTP_BAD_REQUEST;
++                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                                  "Request header field name was empty");
++                    return;
++                }
+ 
+                 *value++ = '\0'; /* NUL-terminate at colon */
+ 
+@@ -1135,13 +1139,6 @@ AP_DECLARE(void) ap_get_mime_headers_core(request_rec *r, apr_bucket_brigade *bb
+                     return;
+                 }
+ 
+-                if (tmp_field == last_field) {
+-                    r->status = HTTP_BAD_REQUEST;
+-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+-                                  "Request header field name was empty");
+-                    return;
+-                }
+-
+             }
+             else /* Using strict RFC7230 parsing */
+             {

@@ -1,0 +1,96 @@
+Description: Validate core request data and I/O results
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/server/core_filters.c b/server/core_filters.c
+index 0d639fd..914d085 100644
+--- a/server/core_filters.c
++++ b/server/core_filters.c
+@@ -637,6 +637,9 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
+                     eblock = APR_BLOCK_READ;
+                     break;
+                 }
++                if (rv != APR_SUCCESS) {
++                    return rv;
++                }
+                 eblock = APR_NONBLOCK_READ;
+                 if (n) {
+                     if (!fd) {
+diff --git a/server/request.c b/server/request.c
+index 1898d43..9948d96 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1261,6 +1261,10 @@ AP_DECLARE(int) ap_location_walk(request_rec *r)
+ 
+ 
+     entry_uri = r->uri;
++    if (!entry_uri) {
++        r->status = HTTP_INTERNAL_SERVER_ERROR;
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     if (sconf->merge_slashes == AP_CORE_CONFIG_OFF &&
+         ap_strstr_c(entry_uri, "//")) {
+         char *normalized_uri = apr_pstrdup(r->pool, entry_uri);
+@@ -1698,6 +1702,11 @@ AP_DECLARE(request_rec *) ap_sub_req_method_uri(const char *method,
+     rnew->method = method;
+     rnew->method_number = ap_method_number_of(method);
+ 
++    if (!new_uri || (!r->uri && new_uri[0] != '/')) {
++        rnew->status = HTTP_INTERNAL_SERVER_ERROR;
++        return rnew;
++    }
++
+     if (new_uri[0] == '/') {
+         ap_parse_uri(rnew, new_uri);
+     }
+diff --git a/server/util_script.c b/server/util_script.c
+index 36a3a60..14a6f5e 100644
+--- a/server/util_script.c
++++ b/server/util_script.c
+@@ -719,9 +719,10 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
+ {
+     struct vastrs *strs = (struct vastrs*) pvastrs;
+     const char *p;
++    apr_size_t remaining;
+     int t;
+ 
+-    if (!strs->curpos || !*strs->curpos) {
++    if (len <= 0 || !strs->curpos || !*strs->curpos) {
+         w[0] = '\0';
+         return 0;
+     }
+@@ -730,10 +731,12 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
+         ++p;
+     else
+         p = ap_strchr_c(strs->curpos, '\0');
+-    t = p - strs->curpos;
+-    if (t > len)
+-        t = len;
+-    strncpy (w, strs->curpos, t);
++    remaining = (apr_size_t)(p - strs->curpos);
++    if (remaining > (apr_size_t)len) {
++        remaining = (apr_size_t)len;
++    }
++    t = (int)remaining;
++    memcpy(w, strs->curpos, remaining);
+     w[t] = '\0';
+     if (!strs->curpos[t]) {
+         ++strs->arg;
+diff --git a/server/vhost.c b/server/vhost.c
+index ebf3131..d0c2ac2 100644
+--- a/server/vhost.c
++++ b/server/vhost.c
+@@ -820,6 +820,11 @@ static int fix_hostname(request_rec *r, const char *host_header,
+ 
+     src = host_header ? host_header : r->hostname;
+ 
++    if (!src) {
++        r->status = HTTP_BAD_REQUEST;
++        return is_v6literal;
++    }
++
+     /* According to RFC 2616, Host header field CAN be blank */
+     if (!*src) {
+         return is_v6literal;

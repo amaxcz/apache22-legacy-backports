@@ -1,0 +1,17 @@
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-15
+
+Description: Propagate downstream brigade failures from the HTTP response header filter.
+
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index aa2f423..060bbce 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -1386,6 +1386,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
+     header_filter_ctx *ctx = f->ctx;
+     ap_bucket_error *eb = NULL;
+     apr_bucket *eos = NULL;
++    apr_status_t rv;
+ 
+     AP_DEBUG_ASSERT(!r->main);
+ 

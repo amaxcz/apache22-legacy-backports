@@ -1,0 +1,26 @@
+Description: Accept URL paths after a strictly parsed ProxyRemote port
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+diff --git a/modules/proxy/mod_proxy.c b/modules/proxy/mod_proxy.c
+index 30d8153..5efda20 100644
+--- a/modules/proxy/mod_proxy.c
++++ b/modules/proxy/mod_proxy.c
+@@ -1335,8 +1335,14 @@ static const char *
+     }
+     q = strchr(p + 3, ':');
+     if (q != NULL) {
++        if (apr_isspace(q[1]) || q[1] == '+' || q[1] == '-') {
++            if (regex)
++                return "ProxyRemoteMatch: Bad syntax for a remote proxy server (bad port number)";
++            else
++                return "ProxyRemote: Bad syntax for a remote proxy server (bad port number)";
++        }
+         parsed_port = apr_strtoi64(q + 1, &port_end, 10);
+-        if (port_end == q + 1 || *port_end != '\0'
++        if (port_end == q + 1 || (*port_end != '\0' && *port_end != '/')
+             || parsed_port < 1 || parsed_port > 65535) {
+             if (regex)
+                 return "ProxyRemoteMatch: Bad syntax for a remote proxy server (bad port number)";

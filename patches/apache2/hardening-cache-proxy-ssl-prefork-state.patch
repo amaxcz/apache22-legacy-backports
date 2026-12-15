@@ -1,0 +1,275 @@
+Description: Correct cache, FTP proxy, SSL variable, and prefork shutdown state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/cache/cache_hash.c b/modules/cache/cache_hash.c
+index 202cf9f..6d71f94 100644
+--- a/modules/cache/cache_hash.c
++++ b/modules/cache/cache_hash.c
+@@ -101,6 +101,19 @@ void cache_hash_free(cache_hash_t *ht)
+ {
+     if (ht) {
+         if (ht->array) {
++            int i;
++
++            /* The table owns its collision-chain nodes, but only borrows
++             * each entry's key and value. */
++            for (i = 0; i <= ht->max; i++) {
++                cache_hash_entry_t *he = ht->array[i];
++
++                while (he) {
++                    cache_hash_entry_t *next = he->next;
++                    free(he);
++                    he = next;
++                }
++            }
+             free (ht->array);
+         }
+         free (ht);
+diff --git a/modules/cache/cache_hash.h b/modules/cache/cache_hash.h
+index 13a5eb4..96d4efe 100644
+--- a/modules/cache/cache_hash.h
++++ b/modules/cache/cache_hash.h
+@@ -65,10 +65,9 @@ cache_hash_t* cache_hash_make(apr_size_t size);
+  * Create a hash table.
+  * @param *ht Pointer to the hash table to be freed.
+  * @return void
+- * @remark The caller should ensure that all objects have been removed
+- *         from the cache prior to calling cache_hash_free(). Objects 
+- *         not removed from the cache prior to calling cache_hash_free()
+- *         will be unaccessable.
++ * @remark Frees hash entries and internal storage. The keys and values are
++ *         borrowed and are not freed; callers remain responsible for their
++ *         lifetime and cleanup.
+  */
+ void cache_hash_free(cache_hash_t *ht);
+ 
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index 3a6e173..8a2eda1 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -680,6 +680,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+     apr_bucket *e;
+     char *cur;
+     int eos = 0;
++    int cacheable = 1;
+ 
+     if (mobj->type == CACHE_TYPE_FILE) {
+         apr_file_t *file = NULL;
+@@ -807,27 +808,40 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                         if (cache_insert(sconf->cache_cache, obj) != APR_SUCCESS) {
+                             /* Only the current request still owns a reference. */
+                             apr_atomic_dec32(&obj->refcount);
++                            cacheable = 0;
+                         }
+                     }
++                    else {
++                        cacheable = 0;
++                    }
+                 }
+                 else if (tobj) {
+                     /* Different object with the same key found in the cache. Doing nothing
+                      * here will cause the object refcount to drop to 0 in decrement_refcount
+                      * and the object will be cleaned up.
+                      */
+-
++                    cacheable = 0;
+                 } else {
+                     /* Object has been ejected from the cache, add it back to the cache */
+                     mobj->m_len = obj->count;
+                     if (cache_insert(sconf->cache_cache, obj) == APR_SUCCESS) {
+                         apr_atomic_inc32(&obj->refcount);
+                     }
++                    else {
++                        cacheable = 0;
++                    }
+                 }
+ 
+                 if (sconf->lock) {
+                     apr_thread_mutex_unlock(sconf->lock);
+                 }
+             }
++            if (!cacheable) {
++                ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                             "mem_cache: Failed to update cached object size for %s; discarding it",
++                             obj->key);
++                return APR_EGENERAL;
++            }
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached url: %s", obj->key);
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 3010049..c4946de 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -1328,6 +1328,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+                                                data_port, 0, p)) != APR_SUCCESS) {
+                     ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                                   "proxy: FTP: unable to resolve EPSV data address");
++                    apr_socket_close(data_sock);
+                     return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY,
+                                           "Unable to resolve EPSV data address");
+                 }
+@@ -1430,6 +1431,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+                 if (rv != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+                                  "proxy: FTP: PASV attempt to connect to %pI failed - Firewall/NAT?", pasv_addr);
++                    apr_socket_close(data_sock);
+                     return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, apr_psprintf(r->pool,
+                                                                            "PASV attempt to connect to %pI failed - firewall/NAT?", pasv_addr));
+                 }
+@@ -1518,10 +1520,12 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+             /* 502 Command not implemented. */
+             /* 530 Not logged in. */
+             if (rc == -1 || rc == 421) {
++                apr_socket_close(local_sock);
+                 return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY,
+                                       "Error reading from remote server");
+             }
+             if (rc != 200) {
++                apr_socket_close(local_sock);
+                 return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, ftpmessage);
+             }
+ 
+@@ -1535,6 +1539,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+  *   EPRT |1|132.235.1.2|6275|
+  *   EPRT |2|1080::8:800:200C:417A|5282|
+  */
++            apr_socket_close(local_sock);
+             return ftp_proxyerror(r, backend, HTTP_NOT_IMPLEMENTED,
+                                   "Connect to IPV6 ftp server using EPRT not supported. Enable EPSV.");
+         }
+@@ -1846,11 +1851,15 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+                 continue;
+             }
+             else if (rv == APR_SUCCESS) {
++                apr_socket_close(local_sock);
++                local_sock = NULL;
+                 break;
+             }
+             else {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                             "proxy: FTP: failed to accept data connection");
++                apr_socket_close(local_sock);
++                local_sock = NULL;
+                 proxy_ftp_cleanup(r, backend);
+                 return HTTP_BAD_GATEWAY;
+             }
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index 31a62f6..d2695ea 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -511,14 +511,26 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
+     BIO* bio;
+     int n;
+ 
+-    if ((bio = BIO_new(BIO_s_mem())) == NULL)
++    if (tm == NULL || tm->data == NULL ||
++        (bio = BIO_new(BIO_s_mem())) == NULL) {
++        return NULL;
++    }
++    if (ASN1_UTCTIME_print(bio, tm) != 1) {
++        BIO_free(bio);
+         return NULL;
+-    ASN1_UTCTIME_print(bio, tm);
++    }
+     n = BIO_pending(bio);
++    if (n <= 0) {
++        BIO_free(bio);
++        return NULL;
++    }
+     result = apr_pcalloc(p, n+1);
+     n = BIO_read(bio, result, n);
+-    result[n] = NUL;
+     BIO_free(bio);
++    if (n <= 0) {
++        return NULL;
++    }
++    result[n] = NUL;
+     return result;
+ }
+ 
+@@ -535,7 +547,8 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
+     /* Fail if the time isn't a valid ASN.1 UTCTIME; RFC3280 mandates
+      * that the seconds digits are present even though ASN.1
+      * doesn't. */
+-    if (tm->length < 11 || !ASN1_UTCTIME_check(tm)) {
++    if (tm == NULL || tm->data == NULL || tm->length < 11 ||
++        !ASN1_UTCTIME_check(tm)) {
+         return apr_pstrdup(p, "0");
+     }
+ 
+@@ -565,14 +578,24 @@ static char *ssl_var_lookup_ssl_cert_serial(apr_pool_t *p, X509 *xs)
+     BIO *bio;
+     int n;
+ 
+-    if ((bio = BIO_new(BIO_s_mem())) == NULL)
++    if (xs == NULL || (bio = BIO_new(BIO_s_mem())) == NULL)
++        return NULL;
++    if (i2a_ASN1_INTEGER(bio, X509_get_serialNumber(xs)) <= 0) {
++        BIO_free(bio);
+         return NULL;
+-    i2a_ASN1_INTEGER(bio, X509_get_serialNumber(xs));
++    }
+     n = BIO_pending(bio);
++    if (n <= 0) {
++        BIO_free(bio);
++        return NULL;
++    }
+     result = apr_pcalloc(p, n+1);
+     n = BIO_read(bio, result, n);
+-    result[n] = NUL;
+     BIO_free(bio);
++    if (n <= 0) {
++        return NULL;
++    }
++    result[n] = NUL;
+     return result;
+ }
+ 
+diff --git a/server/mpm/prefork/prefork.c b/server/mpm/prefork/prefork.c
+index 92eec54..0cc0b01 100644
+--- a/server/mpm/prefork/prefork.c
++++ b/server/mpm/prefork/prefork.c
+@@ -337,6 +337,23 @@ static void stop_listening(int sig)
+     die_now = 1;
+ }
+ 
++static void set_child_signal(int signum, void (*handler)(int))
++{
++#ifndef NO_USE_SIGACTION
++    struct sigaction sa;
++
++    sigemptyset(&sa.sa_mask);
++    sa.sa_flags = 0;
++    sa.sa_handler = handler;
++    if (sigaction(signum, &sa, NULL) < 0) {
++        ap_log_error(APLOG_MARK, APLOG_WARNING, errno, ap_server_conf,
++                     "sigaction(%d) in child", signum);
++    }
++#else
++    apr_signal(signum, handler);
++#endif
++}
++
+ /* volatile just in case */
+ static int volatile shutdown_pending;
+ static int volatile restart_pending;
+@@ -761,12 +778,12 @@ static int make_child(server_rec *s, int slot)
+         /* Disable the parent's signal handlers and set up proper handling in
+          * the child.
+          */
+-        apr_signal(SIGHUP, just_die);
+-        apr_signal(SIGTERM, just_die);
++        set_child_signal(SIGHUP, just_die);
++        set_child_signal(SIGTERM, just_die);
+         /* The child process just closes listeners on AP_SIG_GRACEFUL.
+          * The pod is used for signalling the graceful restart.
+          */
+-        apr_signal(AP_SIG_GRACEFUL, stop_listening);
++        set_child_signal(AP_SIG_GRACEFUL, stop_listening);
+         child_main(slot);
+     }
+ 

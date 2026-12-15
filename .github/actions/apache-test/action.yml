@@ -1,0 +1,102 @@
+name: Run pinned Apache-Test suite
+description: Run the Apache httpd-tests e271a7b suite against a supplied Apache build
+inputs:
+  prefix:
+    description: Installed Apache prefix containing bin/httpd and bin/apxs
+    required: true
+  mode:
+    description: asan, tsan, fullstack, valgrind, massif, or heaptrack
+    required: true
+  artifact-name:
+    description: Name for retained Apache-Test logs
+    required: true
+  openssl-cli:
+    description: OpenSSL CLI matching the OpenSSL linked into the Apache build
+    required: false
+    default: /opt/san-static/openssl/bin/openssl
+runs:
+  using: composite
+  steps:
+    - name: Install Apache-Test and Perl test dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          build-essential ca-certificates cpanminus git libevent-dev libexpat1-dev libfcgi-dev \
+          libssl-dev zlib1g-dev
+        cpanm --notest \
+          'Apache::Test@1.43' HTTP::DAV DateTime IO::Socket::IP IO::Socket::SSL \
+          LWP::Protocol::https AnyEvent AnyEvent::WebSocket::Client \
+          LWP::Protocol::AnyEvent::http FCGI
+
+    - name: Checkout pinned Apache httpd-tests revision
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: apache/httpd-tests
+        ref: e271a7b5beabc6810d8b8173540c1318e11bb02b
+        path: httpd-tests
+        persist-credentials: false
+
+    - name: Run Apache-Test against the selected build
+      id: apache-test
+      shell: bash
+      run: |
+        set -euo pipefail
+        timeout --signal=TERM --kill-after=30s 45m \
+          env APACHE_TEST_OPENSSL_CMD="${{ inputs.openssl-cli }}" \
+          bash repo/scripts/run_httpd_tests.sh \
+          "$GITHUB_WORKSPACE/httpd-tests" \
+          "${{ inputs.prefix }}" \
+          "/tmp/apache-test-artifacts/${{ inputs.artifact-name }}" \
+          "${{ inputs.mode }}"
+
+    - name: Summarize Apache-Test result
+      if: always()
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        APACHE_PREFIX: ${{ inputs.prefix }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        HARNESS_OUTCOME: ${{ steps.apache-test.outcome }}
+      run: |
+        log="/tmp/apache-test-artifacts/$ARTIFACT_NAME/apache-test/run.log"
+        {
+          echo '## Apache-Test run'
+          echo "- Harness revision: \`e271a7b5beabc6810d8b8173540c1318e11bb02b\` plus project compatibility patches"
+          echo "- Instrumentation: \`$MODE\`"
+          echo "- Apache prefix: \`$APACHE_PREFIX\`"
+          echo "- Harness outcome: \`${HARNESS_OUTCOME:-not reached}\`"
+          if [ -f "$log" ]; then
+            tap=$(grep -E '^(Files=[0-9]+,[[:space:]]*Tests=[0-9]+|Result: (PASS|FAIL))' "$log" || true)
+            if [ -n "$tap" ]; then
+              printf '%s\n' "$tap" | sed 's/^/- TAP: /'
+            else
+              echo '- TAP summary: missing or malformed'
+            fi
+            skip_count=$(grep -Ec '(^|[[:space:]])skipped:' "$log" || true)
+            echo "- Skipped file entries: \`${skip_count:-0}\`"
+            echo "- Detailed logs and server config: artifact \`apache-test-$ARTIFACT_NAME\`"
+          else
+            echo '- TAP summary: unavailable; harness did not produce run.log'
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload Apache-Test logs and profiler output
+      id: upload-logs
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: apache-test-${{ inputs.artifact-name }}
+        path: /tmp/apache-test-artifacts/${{ inputs.artifact-name }}/apache-test/
+        if-no-files-found: warn
+        retention-days: 14
+
+    - name: Record Apache-Test artifact upload
+      if: always()
+      shell: bash
+      env:
+        UPLOAD_OUTCOME: ${{ steps.upload-logs.outcome }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+      run: |
+        echo "- Apache-Test artifact upload (${ARTIFACT_NAME}): \`${UPLOAD_OUTCOME:-not reached}\`" >> "$GITHUB_STEP_SUMMARY"

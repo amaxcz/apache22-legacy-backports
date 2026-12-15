@@ -1,0 +1,109 @@
+Description: Parse imagemap coordinates safely and bound polygon vertices
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/mappers/mod_imagemap.c b/modules/mappers/mod_imagemap.c
+index 4f365fb..9d55931 100644
+--- a/modules/mappers/mod_imagemap.c
++++ b/modules/mappers/mod_imagemap.c
+@@ -53,8 +53,9 @@
+ #include "apr.h"
+ #include "apr_strings.h"
+ #include "apr_lib.h"
++#include <errno.h>
++#include <float.h>
+ 
+-#define APR_WANT_STDIO          /* for sscanf() */
+ #define APR_WANT_STRFUNC
+ #include "apr_want.h"
+ 
+@@ -175,13 +176,13 @@ static int pointincircle(const double point[2], double coords[MAXVERTS][2])
+ #define fmin(a,b) (((a)>(b))?(b):(a))
+ #define fmax(a,b) (((a)>(b))?(a):(b))
+ 
+-static int pointinpoly(const double point[2], double pgon[MAXVERTS][2])
++static int pointinpoly(const double point[2], double pgon[MAXVERTS + 1][2])
+ {
+     int i, numverts, crossings = 0;
+     double x = point[X], y = point[Y];
+ 
+-    for (numverts = 0; pgon[numverts][X] != -1 && numverts < MAXVERTS;
+-        numverts++) {
++    for (numverts = 0; numverts < MAXVERTS && pgon[numverts][X] != -1;
++         numverts++) {
+         /* just counting the vertexes */
+     }
+ 
+@@ -267,7 +268,8 @@ static double get_y_coord(const char *args)
+         start_of_y++;           /* start looking at the character after
+                                    the comma */
+ 
+-        while (*start_of_y && !apr_isdigit(*start_of_y)) {
++        while (*start_of_y && !apr_isdigit(*start_of_y) &&
++               *start_of_y != ',') {
+             start_of_y++;       /* jump to the first digit, but not
+                                    past the end */
+         }
+@@ -733,28 +735,42 @@ static int imap_handler_internal(request_rec *r)
+         }
+ 
+         vertex = 0;
+-        while (vertex < MAXVERTS &&
+-               sscanf(string_pos, "%lf%*[, ]%lf",
+-                      &pointarray[vertex][X], &pointarray[vertex][Y]) == 2) {
+-            /* Now skip what we just read... we can't use ANSIism %n */
+-            while (apr_isspace(*string_pos)) {      /* past whitespace */
+-                string_pos++;
++        while (vertex < MAXVERTS) {
++            char *x_end, *y_end;
++            char *coord = string_pos;
++            double x_coord, y_coord;
++
++            while (*coord && (apr_isspace(*coord) || *coord == ',')) {
++                ++coord;
++            }
++            errno = 0;
++            x_coord = strtod(coord, &x_end);
++            if (x_end == coord || errno == ERANGE ||
++                x_coord != x_coord || x_coord > DBL_MAX ||
++                x_coord < -DBL_MAX) {
++                break;
+             }
+-            while (apr_isdigit(*string_pos)) {      /* and the 1st number */
+-                string_pos++;
++            coord = x_end;
++            if (!*coord || (!apr_isspace(*coord) && *coord != ',')) {
++                break;
+             }
+-            string_pos++;       /* skip the ',' */
+-            while (apr_isspace(*string_pos)) {      /* past any more whitespace */
+-                string_pos++;
++            while (*coord && (apr_isspace(*coord) || *coord == ',')) {
++                ++coord;
+             }
+-            while (apr_isdigit(*string_pos)) {      /* 2nd number */
+-                string_pos++;
++
++            errno = 0;
++            y_coord = strtod(coord, &y_end);
++            if (y_end == coord || errno == ERANGE ||
++                y_coord != y_coord || y_coord > DBL_MAX ||
++                y_coord < -DBL_MAX) {
++                break;
+             }
+-            vertex++;
+-        }                       /* so long as there are more vertices to
+-                                   read, and we have room, read them in.
+-                                   We start where we left off of the last
+-                                   sscanf, not at the beginning. */
++
++            pointarray[vertex][X] = x_coord;
++            pointarray[vertex][Y] = y_coord;
++            ++vertex;
++            string_pos = y_end;
++        }
+ 
+         pointarray[vertex][X] = -1;     /* signals the end of vertices */
+ 

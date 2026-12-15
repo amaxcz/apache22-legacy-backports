@@ -1,0 +1,74 @@
+Description: Keep mod_ssl ASN.1 cleanup within the DSO lifetime
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index ec00e37..fcc72ae 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -38,6 +38,9 @@
+ */
+ 
+ #define SSL_MOD_CONFIG_KEY "ssl_module"
++#define SSL_MOD_CONFIG_CLEANUP_KEY "ssl_module_asn1_cleanup"
++
++static char ssl_asn1_cleanup_registered;
+ 
+ static apr_status_t ssl_asn1_tables_cleanup(void *data)
+ {
+@@ -69,17 +72,43 @@ static apr_status_t ssl_asn1_tables_cleanup(void *data)
+             free(asn1);
+         }
+     }
++
++    /* The global config survives a restart, so leave its hash tables reusable. */
++    apr_hash_clear(mc->tPrivateKey);
++    apr_hash_clear(mc->tPublicCert);
+     return APR_SUCCESS;
+ }
+ 
++static void ssl_register_asn1_cleanup(apr_pool_t *pconf,
++                                      SSLModConfigRec *mc)
++{
++    void *registered = NULL;
++
++    /* Keep this DSO callback on the config pool, which is cleared before the
++     * module is unloaded.  A process-pool cleanup would outlive mod_ssl.so.
++     */
++    apr_pool_userdata_get(&registered, SSL_MOD_CONFIG_CLEANUP_KEY, pconf);
++    if (registered) {
++        return;
++    }
++
++    apr_pool_cleanup_register(pconf, mc, ssl_asn1_tables_cleanup,
++                              apr_pool_cleanup_null);
++    apr_pool_userdata_setn(&ssl_asn1_cleanup_registered,
++                           SSL_MOD_CONFIG_CLEANUP_KEY,
++                           NULL, pconf);
++}
++
+ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+ {
+     apr_pool_t *pool = s->process->pool;
++    apr_pool_t *pconf = s->process->pconf;
+     SSLModConfigRec *mc;
+     void *vmc;
+ 
+     apr_pool_userdata_get(&vmc, SSL_MOD_CONFIG_KEY, pool);
+     if (vmc) {
++        ssl_register_asn1_cleanup(pconf, vmc);
+         return vmc; /* reused for lifetime of the server */
+     }
+ 
+@@ -115,8 +144,7 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+     apr_pool_userdata_set(mc, SSL_MOD_CONFIG_KEY,
+                           apr_pool_cleanup_null,
+                           pool);
+-    apr_pool_cleanup_register(pool, mc, ssl_asn1_tables_cleanup,
+-                              apr_pool_cleanup_null);
++    ssl_register_asn1_cleanup(pconf, mc);
+ 
+     return mc;
+ }

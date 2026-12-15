@@ -1,0 +1,494 @@
+Description: Clean up Unix process state and support utility resources
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/os/unix/unixd.c b/os/unix/unixd.c
+index 59978d3..ec61042 100644
+--- a/os/unix/unixd.c
++++ b/os/unix/unixd.c
+@@ -324,6 +324,8 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+     /* If your platform doesn't define rlim_t then typedef it in ap_config.h */
+     rlim_t cur = 0;
+     rlim_t max = 0;
++    int cur_set = 0;
++    int max_set = 0;
+     char *end;
+     apr_int64_t parsed;
+ 
+@@ -339,6 +341,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+     if ((str = ap_getword_conf(cmd->pool, &arg))) {
+         if (!strcasecmp(str, "max")) {
+             cur = limit->rlim_max;
++            cur_set = 1;
+         }
+         else {
+             errno = 0;
+@@ -353,6 +356,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+                 return;
+             }
+             cur = (rlim_t)parsed;
++            cur_set = 1;
+         }
+     }
+     else {
+@@ -365,6 +369,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+     if (arg2 && (str = ap_getword_conf(cmd->pool, &arg2))) {
+         if (!strcasecmp(str, "max")) {
+             max = limit->rlim_max;
++            max_set = 1;
+         }
+         else {
+             errno = 0;
+@@ -379,22 +384,38 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+                 return;
+             }
+             max = (rlim_t)parsed;
++            max_set = 1;
+         }
+     }
+ 
+-    /* if we aren't running as root, cannot increase max */
++    if (max_set && cur_set && cur > max) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
++                     "Soft limit exceeds maximum for %s", cmd->cmd->name);
++        *plimit = NULL;
++        return;
++    }
++
++    /* Non-root callers may lower the hard limit but cannot raise it. */
+     if (geteuid()) {
+-        limit->rlim_cur = cur;
+-        if (max) {
+-            ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+-                         "Must be uid 0 to raise maximum %s", cmd->cmd->name);
++        if (cur_set) {
++            limit->rlim_cur = cur;
++        }
++        if (max_set) {
++            if (max > limit->rlim_max) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
++                             "Must be uid 0 to raise maximum %s",
++                             cmd->cmd->name);
++            }
++            else {
++                limit->rlim_max = max;
++            }
+         }
+     }
+     else {
+-        if (cur) {
++        if (cur_set) {
+             limit->rlim_cur = cur;
+         }
+-        if (max) {
++        if (max_set) {
+             limit->rlim_max = max;
+         }
+     }
+@@ -419,7 +440,7 @@ static apr_status_t ap_unix_create_privileged_process(
+                               apr_procattr_t *attr, ap_unix_identity_t *ugid,
+                               apr_pool_t *p)
+ {
+-    int i = 0;
++    apr_size_t i = 0;
+     const char **newargs;
+     char *newprogname;
+     char *execuser, *execgroup;
+@@ -454,19 +475,25 @@ static apr_status_t ap_unix_create_privileged_process(
+         return APR_ENOMEM;
+     }
+ 
+-    i = 0;
+-    if (args) {
+-        while (args[i]) {
+-            i++;
+-            }
++    while (args && args[i]) {
++        if (i >= APR_SIZE_MAX / sizeof(char *) - 4) {
++            return APR_ENOMEM;
++        }
++        ++i;
+     }
+-    /* allocate space for 4 new args, the input args, and a null terminator */
++    /* allocate space for the identity arguments and the null terminator */
+     newargs = apr_palloc(p, sizeof(char *) * (i + 4));
++    if (!newargs) {
++        return APR_ENOMEM;
++    }
+     newprogname = SUEXEC_BIN;
+     newargs[0] = SUEXEC_BIN;
+     newargs[1] = execuser;
+     newargs[2] = execgroup;
+     newargs[3] = apr_pstrdup(p, argv0);
++    if (!newargs[3]) {
++        return APR_ENOMEM;
++    }
+ 
+     /*
+     ** using a shell to execute suexec makes no sense thus
+diff --git a/support/ab.c b/support/ab.c
+index 9df82a9..58df08b 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -232,6 +232,13 @@ typedef STACK_OF(X509) X509_STACK_TYPE;
+ #define STATE_CONNECTED   2     /* we know TCP connect completed */
+ #define STATE_READ        3
+ 
++#ifdef USE_SSL
++#define SSL_RETRY_NONE      0
++#define SSL_RETRY_HANDSHAKE 1
++#define SSL_RETRY_WRITE     2
++#define SSL_RETRY_READ      3
++#endif
++
+ #define CBUFFSIZE (2048)
+ 
+ struct connection {
+@@ -257,6 +264,8 @@ struct connection {
+     int socknum;
+ #ifdef USE_SSL
+     SSL *ssl;
++    int ssl_retry;
++    apr_int16_t ssl_wait_events;
+ #endif
+ };
+ 
+@@ -364,6 +373,32 @@ apr_pool_t *cntxt;
+ 
+ apr_pollset_t *readbits;
+ 
++#ifdef USE_SSL
++static apr_status_t ssl_update_poll(struct connection *c,
++                                    apr_int16_t events, int retry)
++{
++    apr_pollfd_t pollfd;
++    apr_status_t rv;
++
++    memset(&pollfd, 0, sizeof(pollfd));
++    pollfd.desc_type = APR_POLL_SOCKET;
++    pollfd.desc.s = c->aprsock;
++    pollfd.client_data = c;
++    pollfd.reqevents = events;
++
++    rv = apr_pollset_remove(readbits, &pollfd);
++    if (rv != APR_SUCCESS && rv != APR_NOTFOUND) {
++        return rv;
++    }
++    rv = apr_pollset_add(readbits, &pollfd);
++    if (rv == APR_SUCCESS) {
++        c->ssl_retry = retry;
++        c->ssl_wait_events = events;
++    }
++    return rv;
++}
++#endif
++
+ apr_sockaddr_t *destsa;
+ 
+ #ifdef NOT_ASCII
+@@ -492,11 +527,11 @@ static void ssl_print_cert_info(BIO *bio, X509 *cert)
+ 
+     BIO_printf(bio, "Certificate version: %ld\n", X509_get_version(cert)+1);
+     BIO_printf(bio,"Valid from: ");
+-    ASN1_UTCTIME_print(bio, X509_get_notBefore(cert));
++    ASN1_TIME_print(bio, X509_get0_notBefore(cert));
+     BIO_printf(bio,"\n");
+ 
+     BIO_printf(bio,"Valid to  : ");
+-    ASN1_UTCTIME_print(bio, X509_get_notAfter(cert));
++    ASN1_TIME_print(bio, X509_get0_notAfter(cert));
+     BIO_printf(bio,"\n");
+ 
+     {
+@@ -553,13 +588,14 @@ static void ssl_proceed_handshake(struct connection *c)
+ 
+     while (do_next) {
+         int ret, ecode;
+-        apr_pollfd_t new_pollfd = { 0 };
+ 
+         ret = SSL_do_handshake(c->ssl);
+         ecode = SSL_get_error(c->ssl, ret);
+ 
+         switch (ecode) {
+         case SSL_ERROR_NONE:
++            c->ssl_retry = SSL_RETRY_NONE;
++            c->ssl_wait_events = 0;
+             if (verbosity >= 2)
+                 ssl_print_info(c);
+             if (ssl_info == NULL) {
+@@ -598,19 +634,17 @@ static void ssl_proceed_handshake(struct connection *c)
+             do_next = 0;
+             break;
+         case SSL_ERROR_WANT_READ:
+-            new_pollfd.desc_type = APR_POLL_SOCKET;
+-            new_pollfd.reqevents = APR_POLLIN;
+-            new_pollfd.desc.s = c->aprsock;
+-            new_pollfd.client_data = c;
+-            apr_pollset_add(readbits, &new_pollfd);
++            if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_HANDSHAKE)
++                != APR_SUCCESS) {
++                close_connection(c);
++            }
+             do_next = 0;
+             break;
+         case SSL_ERROR_WANT_WRITE:
+-            new_pollfd.desc_type = APR_POLL_SOCKET;
+-            new_pollfd.reqevents = APR_POLLOUT;
+-            new_pollfd.desc.s = c->aprsock;
+-            new_pollfd.client_data = c;
+-            apr_pollset_add(readbits, &new_pollfd);
++            if (ssl_update_poll(c, APR_POLLOUT, SSL_RETRY_HANDSHAKE)
++                != APR_SUCCESS) {
++                close_connection(c);
++            }
+             do_next = 0;
+             break;
+         case SSL_ERROR_WANT_CONNECT:
+@@ -666,22 +700,14 @@ static void write_request(struct connection * c)
+             if (e_ssl <= 0) {
+                 int ssl_error = SSL_get_error(c->ssl, e_ssl);
+                 if (ssl_error == SSL_ERROR_WANT_WRITE) {
+-                    apr_pollfd_t pollfd = { 0 };
+-                    pollfd.desc_type = APR_POLL_SOCKET;
+-                    pollfd.reqevents = APR_POLLOUT;
+-                    pollfd.desc.s = c->aprsock;
+-                    pollfd.client_data = c;
+-                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
++                    if (ssl_update_poll(c, APR_POLLOUT, SSL_RETRY_WRITE)
++                        != APR_SUCCESS)
+                         close_connection(c);
+                     return;
+                 }
+                 if (ssl_error == SSL_ERROR_WANT_READ) {
+-                    apr_pollfd_t pollfd = { 0 };
+-                    pollfd.desc_type = APR_POLL_SOCKET;
+-                    pollfd.reqevents = APR_POLLIN;
+-                    pollfd.desc.s = c->aprsock;
+-                    pollfd.client_data = c;
+-                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
++                    if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_WRITE)
++                        != APR_SUCCESS)
+                         close_connection(c);
+                     return;
+                 }
+@@ -691,6 +717,8 @@ static void write_request(struct connection * c)
+                 return;
+             }
+             l = (apr_size_t)e_ssl;
++            c->ssl_retry = SSL_RETRY_NONE;
++            c->ssl_wait_events = 0;
+             e = APR_SUCCESS;
+         }
+         else
+@@ -710,14 +738,21 @@ static void write_request(struct connection * c)
+ 
+     c->state = STATE_READ;
+     c->endwrite = lasttime = apr_time_now();
++#ifdef USE_SSL
++    if (c->ssl) {
++        if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_NONE) != APR_SUCCESS) {
++            close_connection(c);
++            return;
++        }
++    }
++    else
++#endif
+     {
+         apr_pollfd_t remove_pollfd = { 0 };
++        apr_pollfd_t new_pollfd = { 0 };
+         remove_pollfd.desc_type = APR_POLL_SOCKET;
+         remove_pollfd.desc.s = c->aprsock;
+         apr_pollset_remove(readbits, &remove_pollfd);
+-    }
+-    {
+-        apr_pollfd_t new_pollfd = { 0 };
+         new_pollfd.desc_type = APR_POLL_SOCKET;
+         new_pollfd.reqevents = APR_POLLIN;
+         new_pollfd.desc.s = c->aprsock;
+@@ -1364,6 +1399,10 @@ static void close_connection(struct connection * c)
+         apr_socket_close(c->aprsock);
+     }
+     c->state = STATE_UNCONNECTED;
++#ifdef USE_SSL
++    c->ssl_retry = SSL_RETRY_NONE;
++    c->ssl_wait_events = 0;
++#endif
+ 
+     /* connect again */
+     start_connect(c);
+@@ -1388,14 +1427,22 @@ static int read_connection(struct connection * c)
+         if (status <= 0) {
+             int scode = SSL_get_error(c->ssl, status);
+ 
++            if (scode == SSL_ERROR_WANT_READ || scode == SSL_ERROR_WANT_WRITE) {
++                apr_int16_t events = (scode == SSL_ERROR_WANT_READ)
++                    ? APR_POLLIN : APR_POLLOUT;
++                if (ssl_update_poll(c, events, SSL_RETRY_READ) != APR_SUCCESS) {
++                    close_connection(c);
++                    return 1;
++                }
++                return 0;
++            }
+             if (scode == SSL_ERROR_ZERO_RETURN) {
+                 /* connection closed cleanly: */
+                 good++;
+                 close_connection(c);
+                 return 1;
+             }
+-            else if (scode != SSL_ERROR_WANT_WRITE
+-                     && scode != SSL_ERROR_WANT_READ) {
++            else {
+                 /* some fatal error: */
+                 c->read = 0;
+                 BIO_printf(bio_err, "SSL read failed - closing connection\n");
+@@ -1828,6 +1875,22 @@ static void test(void)
+             rv = next_fd->rtnevents;
+ 
+ #ifdef USE_SSL
++            if (c->ssl_retry != SSL_RETRY_NONE &&
++                (rv & c->ssl_wait_events)) {
++                int retry = c->ssl_retry;
++                c->ssl_retry = SSL_RETRY_NONE;
++                c->ssl_wait_events = 0;
++                if (retry == SSL_RETRY_HANDSHAKE) {
++                    ssl_proceed_handshake(c);
++                }
++                else if (retry == SSL_RETRY_WRITE) {
++                    write_request(c);
++                }
++                else if (retry == SSL_RETRY_READ && read_connection(c)) {
++                    continue;
++                }
++                continue;
++            }
+             if (c->state == STATE_CONNECTED && c->ssl && SSL_in_init(c->ssl)) {
+                 ssl_proceed_handshake(c);
+                 continue;
+@@ -1920,7 +1983,11 @@ static void test(void)
+              * connection is in STATE_READ or STATE_CONNECTING we'll add the
+              * socket back in as APR_POLLIN.
+              */
+-                if (c->state == STATE_READ) {
++                if (c->state == STATE_READ
++#ifdef USE_SSL
++                    && (!c->ssl || c->ssl_retry == SSL_RETRY_NONE)
++#endif
++                   ) {
+                     apr_pollfd_t new_pollfd = { 0 };
+                     new_pollfd.desc_type = APR_POLL_SOCKET;
+                     new_pollfd.reqevents = APR_POLLIN;
+diff --git a/support/htdigest.c b/support/htdigest.c
+index 37824de..ebe4618 100644
+--- a/support/htdigest.c
++++ b/support/htdigest.c
+@@ -57,6 +57,27 @@
+ #include <conio.h>
+ #endif
+ 
++#ifdef __linux__
++static mode_t apr_perms_to_mode(apr_fileperms_t perms)
++{
++    mode_t mode = 0;
++
++    if (perms & APR_FPROT_UREAD)  mode |= S_IRUSR;
++    if (perms & APR_FPROT_UWRITE) mode |= S_IWUSR;
++    if (perms & APR_FPROT_UEXECUTE) mode |= S_IXUSR;
++    if (perms & APR_FPROT_GREAD)  mode |= S_IRGRP;
++    if (perms & APR_FPROT_GWRITE) mode |= S_IWGRP;
++    if (perms & APR_FPROT_GEXECUTE) mode |= S_IXGRP;
++    if (perms & APR_FPROT_WREAD)  mode |= S_IROTH;
++    if (perms & APR_FPROT_WWRITE) mode |= S_IWOTH;
++    if (perms & APR_FPROT_WEXECUTE) mode |= S_IXOTH;
++    if (perms & APR_FPROT_USETID) mode |= S_ISUID;
++    if (perms & APR_FPROT_GSETID) mode |= S_ISGID;
++    if (perms & APR_FPROT_WSTICKY) mode |= S_ISVTX;
++    return mode;
++}
++#endif
++
+ 
+ #define MAX_STRING_LEN 256
+ 
+@@ -310,7 +331,7 @@ int main(int argc, const char * const argv[])
+ #ifdef __linux__
+         apr_os_file_t fd;
+         rv = apr_os_file_get(&fd, temp);
+-        if (rv == APR_SUCCESS && fchmod(fd, permissions) != 0) {
++        if (rv == APR_SUCCESS && fchmod(fd, apr_perms_to_mode(permissions)) != 0) {
+             rv = APR_FROM_OS_ERROR(errno);
+         }
+ #else
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index 96de855..fe95548 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -49,6 +49,27 @@
+ #include <signal.h>
+ #ifdef __linux__
+ #include <unistd.h>
++#include <sys/stat.h>
++#include <errno.h>
++
++static mode_t apr_perms_to_mode(apr_fileperms_t perms)
++{
++    mode_t mode = 0;
++
++    if (perms & APR_FPROT_UREAD)  mode |= S_IRUSR;
++    if (perms & APR_FPROT_UWRITE) mode |= S_IWUSR;
++    if (perms & APR_FPROT_UEXECUTE) mode |= S_IXUSR;
++    if (perms & APR_FPROT_GREAD)  mode |= S_IRGRP;
++    if (perms & APR_FPROT_GWRITE) mode |= S_IWGRP;
++    if (perms & APR_FPROT_GEXECUTE) mode |= S_IXGRP;
++    if (perms & APR_FPROT_WREAD)  mode |= S_IROTH;
++    if (perms & APR_FPROT_WWRITE) mode |= S_IWOTH;
++    if (perms & APR_FPROT_WEXECUTE) mode |= S_IXOTH;
++    if (perms & APR_FPROT_USETID) mode |= S_ISUID;
++    if (perms & APR_FPROT_GSETID) mode |= S_ISGID;
++    if (perms & APR_FPROT_WSTICKY) mode |= S_ISVTX;
++    return mode;
++}
+ #endif
+ 
+ #if APR_HAVE_STDIO_H
+@@ -714,15 +735,36 @@ int main(int argc, const char * const argv[])
+             exit(ERR_FILEPERM);
+         }
+     }
++#else
++    if (existing_file &&
++        apr_file_perms_set(temp_path, original.protection) != APR_SUCCESS) {
++        apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
++                        argv[0]);
++        apr_file_close(ftemp);
++        exit(ERR_FILEPERM);
++    }
+ #endif
+     if (apr_file_sync(ftemp) != APR_SUCCESS) {
+         apr_file_printf(errfile, "%s: unable to sync temporary password file" NL,
+                         argv[0]);
+         exit(ERR_FILEPERM);
+     }
+-    if (apr_file_close(ftemp) != APR_SUCCESS ||
+-        (existing_file && apr_file_perms_set(temp_path, original.protection)
+-                          != APR_SUCCESS)) {
++#ifdef __linux__
++    if (existing_file) {
++        apr_os_file_t fd;
++        rv = apr_os_file_get(&fd, ftemp);
++        if (rv == APR_SUCCESS && fchmod(fd, apr_perms_to_mode(original.protection)) != 0) {
++            rv = APR_FROM_OS_ERROR(errno);
++        }
++        if (rv != APR_SUCCESS) {
++            apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
++                            argv[0]);
++            apr_file_close(ftemp);
++            exit(ERR_FILEPERM);
++        }
++    }
++#endif
++    if (apr_file_close(ftemp) != APR_SUCCESS) {
+         apr_file_printf(errfile, "%s: unable to finalize temporary file" NL,
+                         argv[0]);
+         exit(ERR_FILEPERM);

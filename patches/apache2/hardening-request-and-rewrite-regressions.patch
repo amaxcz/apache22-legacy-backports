@@ -1,0 +1,4113 @@
+Description: Fix request parsing, authentication, cache, proxy, TLS, and utility defects
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/include/ap_regex.h b/include/ap_regex.h
+index e6ae569..2a606b0 100644
+--- a/include/ap_regex.h
++++ b/include/ap_regex.h
+@@ -69,6 +69,7 @@ extern "C" {
+ #define AP_REG_NEWLINE  0x02 /** don't match newlines against '.' etc */
+ #define AP_REG_NOTBOL   0x04 /** ^ will not match against start-of-string */
+ #define AP_REG_NOTEOL   0x08 /** $ will not match against end-of-string */
++#define AP_REG_DOTALL   0x10 /** '.' matches newline characters */
+ 
+ #define AP_REG_EXTENDED (0)  /** unused */
+ #define AP_REG_NOSUB    (0)  /** unused */
+@@ -100,7 +101,7 @@ typedef struct {
+  * Compile a regular expression.
+  * @param preg Returned compiled regex
+  * @param regex The regular expression string
+- * @param cflags Bitwise OR of AP_REG_* flags (ICASE and NEWLINE supported,
++ * @param cflags Bitwise OR of AP_REG_* flags (ICASE, NEWLINE, and DOTALL supported,
+  *                                             other flags are ignored)
+  * @return Zero on success or non-zero on error
+  */
+diff --git a/include/scoreboard.h b/include/scoreboard.h
+index b884073..48b210a 100644
+--- a/include/scoreboard.h
++++ b/include/scoreboard.h
+@@ -176,7 +176,7 @@ AP_DECLARE(void) ap_increment_counts(ap_sb_handle_t *sbh, request_rec *r);
+ 
+ int ap_create_scoreboard(apr_pool_t *p, ap_scoreboard_e t);
+ apr_status_t ap_reopen_scoreboard(apr_pool_t *p, apr_shm_t **shm, int detached);
+-void ap_init_scoreboard(void *shared_score);
++apr_status_t ap_init_scoreboard(void *shared_score);
+ AP_DECLARE(int) ap_calc_scoreboard_size(void);
+ apr_status_t ap_cleanup_scoreboard(void *d);
+ 
+diff --git a/modules/aaa/mod_auth_digest.c b/modules/aaa/mod_auth_digest.c
+index 29fa352..028c7d6 100644
+--- a/modules/aaa/mod_auth_digest.c
++++ b/modules/aaa/mod_auth_digest.c
+@@ -51,6 +51,8 @@
+ 
+ #include "apr_sha1.h"
+ #include "apr_base64.h"
++#include <errno.h>
++#include <limits.h>
+ #include "apr_lib.h"
+ #include "apr_time.h"
+ #include "apr_errno.h"
+@@ -431,8 +433,13 @@ static int initialize_module(apr_pool_t *p, apr_pool_t *plog,
+      * last child dies. Therefore we can never clean up the old stuff,
+      * creating a creeping memory leak.
+      */
+-    initialize_tables(s, p);
+-    apr_pool_cleanup_register(p, NULL, cleanup_tables, apr_pool_cleanup_null);
++    if (!client_shm) {
++        initialize_tables(s, s->process->pool);
++        if (client_shm) {
++            apr_pool_cleanup_register(s->process->pool, NULL, cleanup_tables,
++                                      apr_pool_cleanup_null);
++        }
++    }
+ #endif  /* APR_HAS_SHARED_MEMORY */
+     return OK;
+ }
+@@ -674,23 +681,33 @@ static const char *set_shmem_size(cmd_parms *cmd, void *config,
+                                   const char *size_str)
+ {
+     char *endptr;
+-    long  size, min;
++    long size, min;
++    apr_int64_t parsed, multiplier = 1;
+ 
+-    size = strtol(size_str, &endptr, 10);
+-    while (apr_isspace(*endptr)) endptr++;
+-    if (*endptr == '\0' || *endptr == 'b' || *endptr == 'B') {
+-        ;
++    errno = 0;
++    parsed = apr_strtoi64(size_str, &endptr, 10);
++    if (errno || endptr == size_str || parsed <= 0) {
++        return apr_pstrcat(cmd->pool, "Invalid size in AuthDigestShmemSize: ",
++                          size_str, NULL);
++    }
++    while (apr_isspace(*endptr)) ++endptr;
++    if (*endptr == 'b' || *endptr == 'B') {
++        ++endptr;
+     }
+     else if (*endptr == 'k' || *endptr == 'K') {
+-        size *= 1024;
++        multiplier = 1024;
++        ++endptr;
+     }
+     else if (*endptr == 'm' || *endptr == 'M') {
+-        size *= 1048576;
++        multiplier = 1048576;
++        ++endptr;
+     }
+-    else {
++    while (apr_isspace(*endptr)) ++endptr;
++    if (*endptr || parsed > LONG_MAX / multiplier) {
+         return apr_pstrcat(cmd->pool, "Invalid size in AuthDigestShmemSize: ",
+                           size_str, NULL);
+     }
++    size = (long)(parsed * multiplier);
+ 
+     min = sizeof(*client_list) + sizeof(client_entry*) + sizeof(client_entry);
+     if (size < min) {
+@@ -1073,7 +1090,21 @@ static int get_digest_rec(request_rec *r, digest_header_rec *resp)
+     }
+ 
+     if (resp->opaque) {
+-        resp->opaque_num = (unsigned long) strtol(resp->opaque, NULL, 16);
++        char *end;
++        apr_int64_t opaque_num;
++
++        errno = 0;
++        if (!apr_isxdigit((unsigned char)resp->opaque[0])) {
++            resp->auth_hdr_sts = INVALID;
++            return !OK;
++        }
++        opaque_num = apr_strtoi64(resp->opaque, &end, 16);
++        if (errno == ERANGE || end == resp->opaque || *end != '\0' ||
++            opaque_num <= 0) {
++            resp->auth_hdr_sts = INVALID;
++            return !OK;
++        }
++        resp->opaque_num = (unsigned long)opaque_num;
+     }
+ 
+     resp->auth_hdr_sts = VALID;
+@@ -1593,6 +1624,11 @@ static int authenticate_digest_user(request_rec *r)
+     }
+     resp = (digest_header_rec *) ap_get_module_config(mainreq->request_config,
+                                                       &auth_digest_module);
++    if (resp == NULL) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "Digest: missing request state for authentication");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     resp->needed_auth = 1;
+ 
+ 
+@@ -1939,8 +1975,10 @@ static int add_auth_info(request_rec *r)
+         resp_dig = ap_md5(r->pool,
+                           (unsigned char *)apr_pstrcat(r->pool, ha1, ":",
+                                                        resp->nonce, ":",
+-                                                       resp->nonce_count, ":",
+-                                                       resp->cnonce, ":",
++                                                       resp->nonce_count ?
++                                                         resp->nonce_count : "", ":",
++                                                       resp->cnonce ?
++                                                         resp->cnonce : "", ":",
+                                                        resp->message_qop ?
+                                                          resp->message_qop : "",
+                                                        ":", ha2, NULL));
+diff --git a/modules/aaa/mod_authn_dbd.c b/modules/aaa/mod_authn_dbd.c
+index 3341171..59a00dc 100644
+--- a/modules/aaa/mod_authn_dbd.c
++++ b/modules/aaa/mod_authn_dbd.c
+@@ -84,11 +84,20 @@ static const command_rec authn_dbd_cmds[] =
+                   "Query used to fetch password for user+realm"),
+     {NULL}
+ };
++static void authn_secure_zero(void *buffer, apr_size_t length)
++{
++    volatile unsigned char *p = buffer;
++    while (length--) {
++        *p++ = 0;
++    }
++}
++
+ static authn_status authn_dbd_password(request_rec *r, const char *user,
+                                        const char *password)
+ {
+     apr_status_t rv;
+     const char *dbd_password = NULL;
++    char *password_copy;
+     apr_dbd_prepared_t *statement;
+     apr_dbd_results_t *res = NULL;
+     apr_dbd_row_t *row = NULL;
+@@ -168,7 +177,9 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
+         return AUTH_USER_NOT_FOUND;
+     }
+ 
+-    rv = apr_password_validate(password, dbd_password);
++    password_copy = apr_pstrdup(r->pool, dbd_password);
++    rv = apr_password_validate(password, password_copy);
++    authn_secure_zero(password_copy, strlen(password_copy));
+ 
+     if (rv != APR_SUCCESS) {
+         return AUTH_DENIED;
+diff --git a/modules/aaa/mod_authn_dbm.c b/modules/aaa/mod_authn_dbm.c
+index 9221752..a49126c 100644
+--- a/modules/aaa/mod_authn_dbm.c
++++ b/modules/aaa/mod_authn_dbm.c
+@@ -110,6 +110,14 @@ static apr_status_t fetch_dbm_value(const char *dbmtype, const char *dbmfile,
+     return rv;
+ }
+ 
++static void authn_secure_zero(void *buffer, apr_size_t length)
++{
++    volatile unsigned char *p = buffer;
++    while (length--) {
++        *p++ = 0;
++    }
++}
++
+ static authn_status check_dbm_pw(request_rec *r, const char *user,
+                                  const char *password)
+ {
+@@ -139,6 +147,7 @@ static authn_status check_dbm_pw(request_rec *r, const char *user,
+     }
+ 
+     rv = apr_password_validate(password, dbm_password);
++    authn_secure_zero(dbm_password, strlen(dbm_password));
+ 
+     if (rv != APR_SUCCESS) {
+         return AUTH_DENIED;
+diff --git a/modules/aaa/mod_authn_file.c b/modules/aaa/mod_authn_file.c
+index 15e6895..a3a16a8 100644
+--- a/modules/aaa/mod_authn_file.c
++++ b/modules/aaa/mod_authn_file.c
+@@ -127,6 +127,14 @@ static authn_status check_password(request_rec *r, const char *user,
+     return AUTH_GRANTED;
+ }
+ 
++static void authn_secure_zero(void *buffer, apr_size_t length)
++{
++    volatile unsigned char *p = buffer;
++    while (length--) {
++        *p++ = 0;
++    }
++}
++
+ static authn_status get_realm_hash(request_rec *r, const char *user,
+                                    const char *realm, char **rethash)
+ {
+@@ -171,6 +179,7 @@ static authn_status get_realm_hash(request_rec *r, const char *user,
+     }
+     ap_cfg_closefile(f);
+ 
++    authn_secure_zero(l, sizeof(l));
+     if (!file_hash) {
+         return AUTH_USER_NOT_FOUND;
+     }
+diff --git a/modules/aaa/mod_authnz_ldap.c b/modules/aaa/mod_authnz_ldap.c
+index ca56eea..6277c93 100644
+--- a/modules/aaa/mod_authnz_ldap.c
++++ b/modules/aaa/mod_authnz_ldap.c
+@@ -156,23 +156,44 @@ static apr_xlate_t* get_conv_set (request_rec *r)
+ }
+ 
+ 
++static apr_status_t authn_ldap_clear_password(void *data)
++{
++    char *password = data;
++    volatile char *p = password;
++
++    while (*p) {
++        *p++ = '\0';
++    }
++    return APR_SUCCESS;
++}
++
+ static const char* authn_ldap_xlate_password(request_rec *r,
+                                              const char* sent_password)
+ {
+     apr_xlate_t *convset = NULL;
+     apr_size_t inbytes;
+     apr_size_t outbytes;
++    apr_size_t capacity;
+     char *outbuf;
+ 
+     if (charset_conversions && (convset = get_conv_set(r)) ) {
+         inbytes = strlen(sent_password);
+-        outbytes = (inbytes+1)*3;
+-        outbuf = apr_pcalloc(r->pool, outbytes);
++        if (inbytes == 0 || inbytes > ((apr_size_t)-1 / 3) - 1) {
++            return sent_password;
++        }
++        capacity = (inbytes + 1) * 3;
++        outbytes = capacity - 1;
++        outbuf = apr_pcalloc(r->pool, capacity);
+ 
+         /* Convert the password to UTF-8. */
+         if (apr_xlate_conv_buffer(convset, sent_password, &inbytes, outbuf,
+-                                  &outbytes) == APR_SUCCESS)
++                                  &outbytes) == APR_SUCCESS && inbytes == 0) {
++            apr_pool_cleanup_register(r->pool, outbuf,
++                                      authn_ldap_clear_password,
++                                      apr_pool_cleanup_null);
+             return outbuf;
++        }
++        authn_ldap_clear_password(outbuf);
+     }
+ 
+     return sent_password;
+@@ -326,7 +347,7 @@ static authn_status authn_ldap_check_password(request_rec *r, const char *user,
+     int result = 0;
+     int remote_user_attribute_set = 0;
+     const char *dn = NULL;
+-    const char *utfpassword;
++    char *utfpassword;
+ 
+     authn_ldap_request_t *req =
+         (authn_ldap_request_t *)apr_pcalloc(r->pool, sizeof(authn_ldap_request_t));
+@@ -389,12 +410,18 @@ start_over:
+     }
+ 
+     /* convert password to utf-8 */
+-    utfpassword = authn_ldap_xlate_password(r, password);
++    utfpassword = apr_pstrdup(r->pool,
++                                 authn_ldap_xlate_password(r, password));
+ 
+     /* do the user search */
+     result = util_ldap_cache_checkuserid(r, ldc, sec->url, sec->basedn, sec->scope,
+                                          sec->attributes, filtbuf, utfpassword,
+                                          &dn, &vals);
++    if (utfpassword) {
++        volatile char *secret = utfpassword;
++        size_t secret_len = strlen(utfpassword);
++        while (secret_len--) *secret++ = 0;
++    }
+     util_ldap_connection_close(ldc);
+ 
+     /* sanity check - if server is down, retry it up to 5 times */
+diff --git a/modules/cache/cache_pqueue.c b/modules/cache/cache_pqueue.c
+index 580b47e..63f820d 100644
+--- a/modules/cache/cache_pqueue.c
++++ b/modules/cache/cache_pqueue.c
+@@ -51,17 +51,27 @@ cache_pqueue_t *cache_pq_init(apr_ssize_t n,
+                               cache_pqueue_setpos set)
+ {
+     cache_pqueue_t *q;
++    apr_size_t initial;
++
++    if (n < 0 || (apr_size_t)n >= (APR_SIZE_MAX >> 1) ||
++        !pri || !get || !set) {
++        return NULL;
++    }
++    initial = (apr_size_t)n + 1;
++    if (initial > APR_SIZE_MAX / sizeof(void *)) {
++        return NULL;
++    }
+ 
+     if (!(q = malloc(sizeof(cache_pqueue_t)))) {
+         return NULL;
+     }
+ 
+     /* Need to allocate n+1 elements since element 0 isn't used. */
+-    if (!(q->d = malloc(sizeof(void*) * (n+1)))) {
++    if (!(q->d = malloc(sizeof(void*) * initial))) {
+         free(q);
+         return NULL;
+     }
+-    q->avail = q->step = (n+1);  /* see comment above about n+1 */
++    q->avail = q->step = (apr_ssize_t)initial;
+     q->pri = pri;
+     q->size = 1;
+     q->get = get;
+@@ -143,11 +153,18 @@ apr_status_t cache_pq_insert(cache_pqueue_t *q, void *d)
+     apr_ssize_t i;
+     apr_ssize_t newsize;
+ 
+-    if (!q) return APR_EGENERAL;
++    if (!q || !d || q->size < 1 || q->step < 1 ||
++        q->size > (apr_ssize_t)(APR_SIZE_MAX >> 1) - q->step) {
++        return APR_EINVAL;
++    }
+ 
+     /* allocate more memory if necessary */
+     if (q->size >= q->avail) {
+         newsize = q->size + q->step;
++        if (newsize < q->size ||
++            (apr_size_t)newsize > APR_SIZE_MAX / sizeof(void *)) {
++            return APR_ENOMEM;
++        }
+         if (!(tmp = realloc(q->d, sizeof(void*) * newsize))) {
+             return APR_EGENERAL;
+         };
+@@ -181,7 +198,15 @@ void cache_pq_change_priority(cache_pqueue_t *q,
+ 
+ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
+ {
+-    apr_ssize_t posn = q->get(d);
++    apr_ssize_t posn;
++
++    if (!q || !d || q->size <= 1 || !q->get || !q->pri || !q->set) {
++        return APR_EINVAL;
++    }
++    posn = q->get(d);
++    if (posn <= 0 || posn >= q->size) {
++        return APR_EINVAL;
++    }
+     q->d[posn] = q->d[--q->size];
+     if (q->pri(q->d[posn]) > q->pri(d))
+         cache_pq_bubble_up(q, posn);
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index bc40cb6..6fce687 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -250,11 +250,17 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+ 
+     /* create the key if it doesn't exist */
+     if (!key) {
+-        cache_generate_key(r, r->pool, &key);
++        status = cache_generate_key(r, r->pool, &key);
++        if (status != APR_SUCCESS || !key) {
++            return status != APR_SUCCESS ? status : APR_EGENERAL;
++        }
+     }
+ 
+     /* create a hashed filename from the key, and save it for later */
+     lockname = ap_cache_generate_name(r->pool, 0, 0, key);
++    if (!lockname || strlen(lockname) < 2) {
++        return APR_EINVAL;
++    }
+ 
+     /* lock files represent discrete just-went-stale URLs "in flight", so
+      * we support a simple two level directory structure, more is overkill.
+@@ -346,6 +352,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
+     }
+     apr_pool_userdata_get(&dummy, CACHE_LOCKFILE_KEY, r->pool);
+     if (dummy) {
++        apr_pool_userdata_setn(NULL, CACHE_LOCKFILE_KEY, NULL, r->pool);
+         return apr_file_close((apr_file_t *)dummy);
+     }
+     apr_pool_userdata_get(&dummy, CACHE_LOCKNAME_KEY, r->pool);
+@@ -355,11 +362,17 @@ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
+ 
+         /* create the key if it doesn't exist */
+         if (!key) {
+-            cache_generate_key(r, r->pool, &key);
++            apr_status_t rv = cache_generate_key(r, r->pool, &key);
++            if (rv != APR_SUCCESS || !key) {
++                return rv != APR_SUCCESS ? rv : APR_EGENERAL;
++            }
+         }
+ 
+         /* create a hashed filename from the key, and save it for later */
+         lockname = ap_cache_generate_name(r->pool, 0, 0, key);
++        if (!lockname || strlen(lockname) < 2) {
++            return APR_EINVAL;
++        }
+ 
+         /* lock files represent discrete just-went-stale URLs "in flight", so
+          * we support a simple two level directory structure, more is overkill.
+@@ -834,8 +847,14 @@ CACHE_DECLARE(apr_time_t) ap_cache_hex2usec(const char *x)
+ {
+     int i, ch;
+     apr_time_t j;
++    if (!x || strlen(x) < sizeof(j) * 2) {
++        return 0;
++    }
+     for (i = 0, j = 0; i < sizeof(j) * 2; i++) {
+         ch = x[i];
++        if (!apr_isxdigit(ch)) {
++            return 0;
++        }
+         j <<= 4;
+         if (apr_isdigit(ch))
+             j |= ch - '0';
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index bb877c3..df33c84 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -379,6 +379,16 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+         return APR_SUCCESS;
+     }
+ 
++    for (e = APR_BRIGADE_FIRST(in); e != APR_BRIGADE_SENTINEL(in);
++         e = APR_BUCKET_NEXT(e)) {
++        if (AP_BUCKET_IS_ERROR(e)) {
++            ap_remove_output_filter(f);
++            ap_cache_remove_lock(conf, r, cache->handle ?
++                    (char *)cache->handle->cache_obj->key : NULL, NULL);
++            return ap_pass_brigade(f->next, in);
++        }
++    }
++
+     /* have we already run the cachability check and set up the
+      * cached file handle?
+      */
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 03e9c5c..6a75fb7 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -107,6 +107,11 @@ static void mkdir_structure(disk_cache_conf *conf, const char *file, apr_pool_t
+     apr_status_t rv;
+     char *p;
+ 
++    if (!file || strlen(file) <= conf->cache_root_len ||
++        strncmp(file, conf->cache_root, conf->cache_root_len) != 0 ||
++        file[conf->cache_root_len] != '/') {
++        return;
++    }
+     for (p = (char*)file + conf->cache_root_len + 1;;) {
+         p = strchr(p, '/');
+         if (!p)
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index e5d58c3..3a6e173 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -775,9 +775,16 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                 /* Caching a streamed response. Reallocate a buffer of the
+                  * correct size and copy the streamed response into that
+                  * buffer */
+-                mobj->m = realloc(mobj->m, obj->count);
+-                if (!mobj->m) {
+-                    return APR_ENOMEM;
++                if (obj->count == 0) {
++                    free(mobj->m);
++                    mobj->m = NULL;
++                }
++                else {
++                    char *newbuf = realloc(mobj->m, obj->count);
++                    if (!newbuf) {
++                        return APR_ENOMEM;
++                    }
++                    mobj->m = newbuf;
+                 }
+ 
+                 /* Now comes the crufty part... there is no way to tell the
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index cb01193..aae037f 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -583,6 +583,7 @@ static apr_status_t dbd_setup(server_rec *s, dbd_group_t *group)
+      * on each resource, which would then attempt to destroy the sub-pools
+      * a second time.
+      */
++    group->reslist = NULL;
+     rv = apr_reslist_create(&group->reslist,
+                             cfg->nmin, cfg->nkeep, cfg->nmax,
+                             apr_time_from_sec(cfg->exptime),
+@@ -753,11 +754,18 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+     }
+ 
+ #if APR_HAS_THREADS
+-    if (!group->reslist) {
++    /* If initial pool setup failed, every retry must inspect and update the
++     * shared pointer while holding the setup mutex.  Once that mutex exists,
++     * don't read reslist outside it, even after a retry succeeds.
++     */
++    if (group->mutex) {
+         if (dbd_setup_lock(s, group) != APR_SUCCESS) {
+             return NULL;
+         }
+     }
++    if (!group->reslist) {
++        return NULL;
++    }
+ 
+     rv = apr_reslist_acquire(group->reslist, (void*) &rec);
+     if (rv != APR_SUCCESS) {
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index e95b2cc..470e3a8 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -419,6 +419,7 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+     key.dsize = DAV_GDBM_NS_KEY_LEN;
+     if ((err = dav_dbm_fetch(db, key, &value)) != NULL) {
+         /* ### push a higher-level description? */
++        dav_dbm_close(db);
+         return err;
+     }
+ 
+diff --git a/modules/dav/fs/mod_dav_fs.c b/modules/dav/fs/mod_dav_fs.c
+index b5ed17c..a308602 100644
+--- a/modules/dav/fs/mod_dav_fs.c
++++ b/modules/dav/fs/mod_dav_fs.c
+@@ -88,9 +88,7 @@ static const command_rec dav_fs_cmds[] =
+ 
+ static int dav_fs_fixups(request_rec *r)
+ {
+-    const char *name = dav_get_provider_name(r);
+-
+-    if (name && !strcmp(name, "filesystem") && r->filename &&
++    if (r->filename &&
+         (dav_fs_is_state_path(r->filename) ||
+          (r->path_info && dav_fs_is_state_path(r->path_info)))) {
+         return HTTP_FORBIDDEN;
+diff --git a/modules/dav/fs/repos.c b/modules/dav/fs/repos.c
+index 18060fb..bb1b4f6 100644
+--- a/modules/dav/fs/repos.c
++++ b/modules/dav/fs/repos.c
+@@ -998,7 +998,13 @@ static dav_error * dav_fs_open_stream(const dav_resource *resource,
+ 
+ static dav_error * dav_fs_close_stream(dav_stream *stream, int commit)
+ {
+-    apr_status_t rv = apr_file_close(stream->f);
++    apr_status_t rv = APR_SUCCESS;
++    if (commit && stream->temppath) {
++        rv = apr_file_sync(stream->f);
++    }
++    if (apr_file_close(stream->f) != APR_SUCCESS && rv == APR_SUCCESS) {
++        rv = APR_EGENERAL;
++    }
+ 
+     if (!commit || rv != APR_SUCCESS) {
+         if (stream->temppath) {
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index f16d590..c77a2b2 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -129,6 +129,9 @@ DAV_DECLARE(void) dav_buffer_append(apr_pool_t *p, dav_buffer *pbuf,
+ {
+     apr_size_t len = strlen(str);
+ 
++    if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
++        return;
++    }
+     dav_check_bufsize(p, pbuf, len + 1);
+     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
+     pbuf->cur_len += len;
+@@ -140,6 +143,9 @@ DAV_DECLARE(void) dav_buffer_place(apr_pool_t *p, dav_buffer *pbuf,
+ {
+     apr_size_t len = strlen(str);
+ 
++    if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
++        return;
++    }
+     dav_check_bufsize(p, pbuf, len + 1);
+     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
+ }
+@@ -149,6 +155,10 @@ DAV_DECLARE(void) dav_buffer_place_mem(apr_pool_t *p, dav_buffer *pbuf,
+                                        const void *mem, apr_size_t amt,
+                                        apr_size_t pad)
+ {
++    if (amt > APR_SIZE_MAX - pad ||
++        pbuf->cur_len > APR_SIZE_MAX - (amt + pad)) {
++        return;
++    }
+     dav_check_bufsize(p, pbuf, amt + pad);
+     memcpy(pbuf->buf + pbuf->cur_len, mem, amt);
+ }
+diff --git a/modules/dav/main/util_lock.c b/modules/dav/main/util_lock.c
+index c24426e..26ad65f 100644
+--- a/modules/dav/main/util_lock.c
++++ b/modules/dav/main/util_lock.c
+@@ -79,7 +79,11 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+     pbuf->cur_len = 0;
+ 
+     /* prep the buffer with a "good" size */
+-    dav_check_bufsize(p, pbuf, count * 300);
++    if ((apr_size_t)count > APR_SIZE_MAX / 300 ||
++        (apr_size_t)count * 300 > APR_SIZE_MAX - pbuf->cur_len) {
++        return NULL;
++    }
++    dav_check_bufsize(p, pbuf, (apr_size_t)count * 300);
+ 
+     for (; lock != NULL; lock = lock->next) {
+         char tmp[100];
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 4beecde..3a8f9af 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -43,6 +43,7 @@
+ #include "apr_general.h"
+ #include "util_filter.h"
+ #include "apr_buckets.h"
++#include <limits.h>
+ #include "http_request.h"
+ #define APR_WANT_STRFUNC
+ #include "apr_want.h"
+@@ -370,8 +371,8 @@ static int check_ratio(request_rec *r, deflate_ctx *ctx,
+                        const deflate_dirconf_t *dc)
+ {
+     if (ctx->stream.total_in) {
+-        int ratio = ctx->stream.total_out / ctx->stream.total_in;
+-        if (ratio < dc->ratio_limit) {
++        uLong ratio = ctx->stream.total_out / ctx->stream.total_in;
++        if (ratio < (uLong)dc->ratio_limit) {
+             ctx->ratio_hits = 0;
+         }
+         else if (++ctx->ratio_hits > dc->ratio_burst) {
+@@ -724,12 +725,18 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
+             }
+ 
+             if (c->note_ratio_name) {
++                double ratio_value;
++                int ratio;
++
++                ratio_value = ctx->stream.total_in > 0
++                            ? ((double)ctx->stream.total_out * 100.0)
++                              / (double)ctx->stream.total_in
++                            : 0.0;
++                ratio = ratio_value >= (double)INT_MAX
++                      ? INT_MAX : (int)ratio_value;
+                 apr_table_setn(r->notes, c->note_ratio_name,
+                                (ctx->stream.total_in > 0)
+-                                ? apr_itoa(r->pool,
+-                                           (int)(ctx->stream.total_out
+-                                                 * 100
+-                                                 / ctx->stream.total_in))
++                                ? apr_itoa(r->pool, ratio)
+                                 : "-");
+             }
+ 
+@@ -782,6 +789,9 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
+                 return rv;
+             }
+         }
++        if (len > UINT_MAX) {
++            return APR_EGENERAL;
++        }
+ 
+         /* This crc32 function is from zlib. */
+         ctx->crc = crc32(ctx->crc, (const Bytef *)data, len);
+@@ -876,7 +886,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+             return ap_get_brigade(f->next, bb, mode, block, readbytes);
+         }
+ 
+-        f->ctx = ctx = apr_pcalloc(f->r->pool, sizeof(*ctx));
++        ctx = apr_pcalloc(f->r->pool, sizeof(*ctx));
+         ctx->bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
+         ctx->proc_bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
+         ctx->buffer = apr_palloc(r->pool, c->bufferSize);
+@@ -912,7 +922,6 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         zRC = inflateInit2(&ctx->stream, c->windowSize);
+ 
+         if (zRC != Z_OK) {
+-            f->ctx = NULL;
+             inflateEnd(&ctx->stream);
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                           "unable to init Zlib: "
+@@ -922,6 +931,8 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+             return ap_get_brigade(f->next, bb, mode, block, readbytes);
+         }
+ 
++        f->ctx = ctx;
++
+         /* initialize deflate output buffer */
+         ctx->stream.next_out = ctx->buffer;
+         ctx->stream.avail_out = c->bufferSize;
+@@ -1000,6 +1011,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+             if (rv != APR_SUCCESS) {
+                 return rv;
+             }
++            if (len > UINT_MAX) {
++                return APR_EGENERAL;
++            }
+ 
+             /* pass through zlib inflate. */
+             ctx->stream.next_in = (unsigned char *)data;
+@@ -1333,6 +1347,9 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+                 return rv;
+             }
+         }
++        if (len > UINT_MAX) {
++            return APR_EGENERAL;
++        }
+ 
+         /* first bucket contains zlib header */
+         if (!ctx->inflate_init++) {
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index 89a4672..0322da4 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -33,6 +33,7 @@
+ #include "apr_lib.h"
+ #include "apr_poll.h"
+ #include <errno.h>
++#include <limits.h>
+ #include <stdlib.h>
+ #define APR_WANT_STRFUNC
+ #include "apr_want.h"
+@@ -144,7 +145,16 @@ static const char *add_options(cmd_parms *cmd, void *in_dc,
+     ef_dir_t *dc = in_dc;
+ 
+     if (!strncasecmp(arg, "DebugLevel=", 11)) {
+-        dc->debug = atoi(arg + 11);
++        char *end;
++        apr_int64_t level;
++        errno = 0;
++        level = apr_strtoi64(arg + 11, &end, 10);
++        while (apr_isspace(*end)) ++end;
++        if (errno || end == arg + 11 || *end || level < 0 ||
++            level > INT_MAX) {
++            return "DebugLevel must be a non-negative integer.";
++        }
++        dc->debug = (int)level;
+     }
+     else if (!strcasecmp(arg, "LogStderr")) {
+         dc->log_stderr = 1;
+diff --git a/modules/filters/mod_substitute.c b/modules/filters/mod_substitute.c
+index 2cb2e2f..4675794 100644
+--- a/modules/filters/mod_substitute.c
++++ b/modules/filters/mod_substitute.c
+@@ -226,11 +226,17 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+                 else {
+                     ap_regmatch_t regm[AP_MAX_REG_MATCH];
+ 
+-                    if (ap_regexec(script->regexp, cursor, AP_MAX_REG_MATCH,
+-                                   regm, cursor == scratch
+-                                         ? 0 : AP_REG_NOTBOL) != 0) {
++                    int regex_status = ap_regexec(script->regexp, cursor,
++                                                  AP_MAX_REG_MATCH, regm,
++                                                  cursor == scratch
++                                                  ? 0 : AP_REG_NOTBOL);
++                    if (regex_status == AP_REG_NOMATCH) {
+                         break;
+                     }
++                    if (regex_status != 0) {
++                        rv = APR_EGENERAL;
++                        goto finished;
++                    }
+                     prefix = regm[0].rm_so;
+                     match_len = regm[0].rm_eo - regm[0].rm_so;
+                     if (prefix > remaining || match_len > remaining - prefix ||
+@@ -381,7 +387,11 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+          */
+         ctx->passbb = apr_brigade_create(f->r->pool, f->c->bucket_alloc);
+         /* Create our temporary pool only once */
+-        apr_pool_create(&(ctx->tpool), f->r->pool);
++        rv = apr_pool_create(&(ctx->tpool), f->r->pool);
++        if (rv != APR_SUCCESS) {
++            f->ctx = NULL;
++            return rv;
++        }
+         apr_table_unset(f->r->headers_out, "Content-Length");
+     }
+ 
+@@ -595,7 +605,11 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+          * Provide ap_save_brigade with an existing empty brigade
+          * (ctx->linesbb) to avoid creating a new one.
+          */
+-        ap_save_brigade(f, &(ctx->linesbb), &(ctx->linebb), f->r->pool);
++        rv = ap_save_brigade(f, &(ctx->linesbb), &(ctx->linebb), f->r->pool);
++        if (rv != APR_SUCCESS) {
++            subst_cleanup_on_err(ctx);
++            return rv;
++        }
+         tmp_bb = ctx->linebb;
+         ctx->linebb = ctx->linesbb;
+         ctx->linesbb = tmp_bb;
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 132dba0..b95874d 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -2032,6 +2032,13 @@ static int index_directory(request_rec *r,
+     char *ctype = "text/html";
+     char *charset;
+ 
++    dirpathlen = strlen(name);
++    if (dirpathlen >= APR_PATH_MAX - 1) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "Directory path is too long to build an index entry");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
++
+     if ((status = apr_dir_open(&thedir, name, r->pool)) != APR_SUCCESS) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
+                       "Can't open directory for index: %s", r->filename);
+@@ -2215,7 +2222,6 @@ static int index_directory(request_rec *r,
+         num_ent++;
+     }
+     fullpath = apr_palloc(r->pool, APR_PATH_MAX);
+-    dirpathlen = strlen(name);
+     memcpy(fullpath, name, dirpathlen);
+ 
+     do {
+diff --git a/modules/http/byterange_filter.c b/modules/http/byterange_filter.c
+index 65c1a34..7076d4c 100644
+--- a/modules/http/byterange_filter.c
++++ b/modules/http/byterange_filter.c
+@@ -316,7 +316,8 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
+                           "copy_brigade_range() failed [%" APR_OFF_T_FMT
+                           "-%" APR_OFF_T_FMT ",%" APR_OFF_T_FMT "]",
+                           range_start, range_end, clength);
+-            continue;
++            apr_brigade_cleanup(tmpbb);
++            return rv;
+         }
+         found = 1;
+ 
+diff --git a/modules/http/chunk_filter.c b/modules/http/chunk_filter.c
+index b680185..666c2b6 100644
+--- a/modules/http/chunk_filter.c
++++ b/modules/http/chunk_filter.c
+@@ -73,13 +73,9 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
+                 eos = e;
+                 break;
+             }
+-            if (AP_BUCKET_IS_ERROR(e)
+-                && (((ap_bucket_error *)(e->data))->status
+-                    == HTTP_BAD_GATEWAY)) {
+-                /*
+-                 * We had a broken backend. Memorize this in the filter
+-                 * context.
+-                 */
++            if (AP_BUCKET_IS_ERROR(e)) {
++                /* Do not signal a successful end of a chunked body after any
++                 * upstream or filter error. */
+                 f->ctx = &bad_gateway_seen;
+                 continue;
+             }
+diff --git a/modules/http/http_core.c b/modules/http/http_core.c
+index be1e113..8c1f5b1 100644
+--- a/modules/http/http_core.c
++++ b/modules/http/http_core.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "apr_strings.h"
++#include "apr_lib.h"
+ #include "apr_thread_proc.h"    /* for RLIMIT stuff */
+ 
+ #define APR_WANT_STRFUNC
+@@ -34,6 +35,8 @@
+ #include "scoreboard.h"
+ 
+ #include "mod_core.h"
++#include <errno.h>
++#include <limits.h>
+ 
+ /* Handles for core filters */
+ AP_DECLARE_DATA ap_filter_rec_t *ap_http_input_filter_handle;
+@@ -48,11 +51,20 @@ static const char *set_keep_alive_timeout(cmd_parms *cmd, void *dummy,
+                                           const char *arg)
+ {
+     const char *err = ap_check_cmd_context(cmd, NOT_IN_DIR_LOC_FILE|NOT_IN_LIMIT);
++    char *end;
++    apr_int64_t timeout;
+     if (err != NULL) {
+         return err;
+     }
+ 
+-    cmd->server->keep_alive_timeout = apr_time_from_sec(atoi(arg));
++    errno = 0;
++    timeout = apr_strtoi64(arg, &end, 10);
++    while (apr_isspace(*end)) ++end;
++    if (errno || end == arg || *end || timeout < 0 ||
++        timeout > APR_INT64_MAX / APR_USEC_PER_SEC) {
++        return "KeepAliveTimeout requires a non-negative integer in seconds.";
++    }
++    cmd->server->keep_alive_timeout = apr_time_from_sec(timeout);
+     return NULL;
+ }
+ 
+@@ -80,11 +92,19 @@ static const char *set_keep_alive_max(cmd_parms *cmd, void *dummy,
+                                       const char *arg)
+ {
+     const char *err = ap_check_cmd_context(cmd, NOT_IN_DIR_LOC_FILE|NOT_IN_LIMIT);
++    char *end;
++    apr_int64_t max;
+     if (err != NULL) {
+         return err;
+     }
+ 
+-    cmd->server->keep_alive_max = atoi(arg);
++    errno = 0;
++    max = apr_strtoi64(arg, &end, 10);
++    while (apr_isspace(*end)) ++end;
++    if (errno || end == arg || *end || max < 0 || max > INT_MAX) {
++        return "MaxKeepAliveRequests requires a non-negative integer.";
++    }
++    cmd->server->keep_alive_max = (int)max;
+     return NULL;
+ }
+ 
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 164503e..161937e 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -43,7 +43,8 @@
+ 
+ static int bind_password_equal(const char *a, const char *b)
+ {
+-    apr_size_t alen, blen, i, maxlen, diff;
++    apr_size_t alen, blen, i, maxlen;
++    volatile apr_size_t diff;
+ 
+     if (!a || !b) {
+         return a == b;
+@@ -2075,6 +2076,7 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
+                          s_vhost->server_hostname);
+ #endif
+             st_vhost->lock_file = st->lock_file;
++            st_vhost->util_ldap_cache_lock = st->util_ldap_cache_lock;
+             s_vhost = s_vhost->next;
+         }
+ #if APR_HAS_SHARED_MEMORY
+@@ -2133,6 +2135,8 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
+ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
+ {
+     apr_status_t sts;
++    server_rec *s_vhost;
++    util_ldap_state_t *st_vhost;
+     util_ldap_state_t *st = ap_get_module_config(s->module_config,
+                                                  &ldap_module);
+ 
+@@ -2145,6 +2149,14 @@ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
+                      "Failed to initialise global mutex %s in child process %"
+                      APR_PID_T_FMT ".",
+                      st->lock_file, getpid());
++        return;
++    }
++
++    /* All virtual hosts use the same SHM cache and therefore must use the
++     * child-process instance of its global mutex as well. */
++    for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
++        st_vhost = ap_get_module_config(s_vhost->module_config, &ldap_module);
++        st_vhost->util_ldap_cache_lock = st->util_ldap_cache_lock;
+     }
+ }
+ 
+diff --git a/modules/ldap/util_ldap_cache.c b/modules/ldap/util_ldap_cache.c
+index 784a289..c8c4862 100644
+--- a/modules/ldap/util_ldap_cache.c
++++ b/modules/ldap/util_ldap_cache.c
+@@ -437,6 +437,9 @@ apr_status_t util_ldap_cache_init(apr_pool_t *pool, util_ldap_state_t *st)
+                               util_ldap_url_node_copy,
+                               util_ldap_url_node_free,
+                               util_ldap_url_node_display);
++    if (!st->util_ldap_cache) {
++        return APR_ENOMEM;
++    }
+     return APR_SUCCESS;
+ }
+ 
+diff --git a/modules/ldap/util_ldap_cache_mgr.c b/modules/ldap/util_ldap_cache_mgr.c
+index 4d71606..41576f9 100644
+--- a/modules/ldap/util_ldap_cache_mgr.c
++++ b/modules/ldap/util_ldap_cache_mgr.c
+@@ -114,6 +114,9 @@ void *util_ald_alloc(util_ald_cache_t *cache, unsigned long size)
+ 
+ const char *util_ald_strdup(util_ald_cache_t *cache, const char *s)
+ {
++    if (!s) {
++        return NULL;
++    }
+ #if APR_HAS_SHARED_MEMORY
+     if (cache->rmm_addr) {
+         /* allocate from shared memory */
+diff --git a/modules/loggers/mod_log_forensic.c b/modules/loggers/mod_log_forensic.c
+index 7c1b057..0776b26 100644
+--- a/modules/loggers/mod_log_forensic.c
++++ b/modules/loggers/mod_log_forensic.c
+@@ -114,7 +114,6 @@ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
+     server_rec *server;
+     apr_status_t rv;
+ 
+-    forensic_mutex = NULL;
+     for (server = s; server; server = server->next) {
+         fcfg *cfg = ap_get_module_config(server->module_config,
+                                         &log_forensic_module);
+@@ -123,7 +122,7 @@ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
+         }
+         if (cfg->fd && !forensic_mutex) {
+             rv = apr_global_mutex_create(&forensic_mutex, NULL,
+-                                         APR_LOCK_DEFAULT, p);
++                                         APR_LOCK_DEFAULT, s->process->pool);
+ #ifdef AP_NEED_SET_MUTEX_PERMS
+             if (rv == APR_SUCCESS) {
+                 rv = unixd_set_global_mutex_perms(forensic_mutex);
+@@ -186,6 +185,10 @@ static apr_status_t count_string(const char *p, apr_size_t *count)
+ {
+     apr_size_t n = 0;
+ 
++    if (!p || !count) {
++        return APR_EINVAL;
++    }
++
+     for ( ; *p ; ++p) {
+         apr_size_t add = (test_char_table[*(unsigned char *)p]
+                           & T_ESCAPE_FORENSIC) ? 3 : 1;
+diff --git a/modules/mappers/mod_alias.c b/modules/mappers/mod_alias.c
+index c052f5b..431dcb2 100644
+--- a/modules/mappers/mod_alias.c
++++ b/modules/mappers/mod_alias.c
+@@ -298,6 +298,9 @@ static int alias_matches(const char *uri, const char *alias_fakename)
+ {
+     const char *aliasp = alias_fakename, *urip = uri;
+ 
++    if (!*aliasp) {
++        return 0;
++    }
+     while (*aliasp) {
+         if (*aliasp == '/') {
+             /* any number of '/' in the alias matches any number in
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 51d2b0f..f69bf13 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -77,6 +77,7 @@
+ #if APR_HAVE_STDLIB_H
+ #include <stdlib.h>
+ #endif
++#include <errno.h>
+ #if APR_HAVE_CTYPE_H
+ #include <ctype.h>
+ #endif
+@@ -357,6 +358,7 @@ typedef struct {
+     char        *perdir;
+     backrefinfo briRR;
+     backrefinfo briRC;
++    unsigned int expand_depth;
+ } rewrite_ctx;
+ 
+ /*
+@@ -821,7 +823,17 @@ static void reduce_uri(request_rec *r)
+             }
+             *cp = '\0';
+ 
+-            port = atoi(portp);
++            {
++                char *end;
++                apr_int64_t parsed_port;
++                errno = 0;
++                parsed_port = apr_strtoi64(portp, &end, 10);
++                if (errno || end == portp || *end || parsed_port < 1 ||
++                    parsed_port > 65535) {
++                    return;
++                }
++                port = (unsigned short)parsed_port;
++            }
+             url = r->filename + (cp - scratch);
+             if (!*url) {
+                 url = "/";
+@@ -1349,6 +1361,13 @@ static char *lookup_map_txtfile(request_rec *r, const char *file, char *key)
+     while (apr_file_gets(line, sizeof(line), fp) == APR_SUCCESS) {
+         char *p, *c;
+ 
++        /* Never treat a truncated overlong line as a complete map entry. */
++        if (strlen(line) == REWRITE_MAX_TXT_MAP_LINE &&
++            line[REWRITE_MAX_TXT_MAP_LINE - 1] != '\n') {
++            apr_file_close(fp);
++            return NULL;
++        }
++
+         /* ignore comments and lines starting with whitespaces */
+         if (*line == '#' || apr_isspace(*line)) {
+             continue;
+@@ -1454,6 +1473,12 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
+         return NULL;
+     }
+ 
++    /* Program map pipes are shared resources and must never be used without
++     * the configured cross-process lock. */
++    if (!rewrite_mapr_lock_acquire) {
++        return NULL;
++    }
++
+     /* take the lock */
+     if (rewrite_mapr_lock_acquire) {
+         rv = apr_global_mutex_lock(rewrite_mapr_lock_acquire);
+@@ -2292,8 +2317,30 @@ static APR_INLINE char *find_char_in_curlies(char *s, const char *end, int c)
+  * are interpreted by a later expansion, producing results that
+  * were not intended by the administrator.
+  */
++#define REWRITE_MAX_EXPANSION (1024 * 1024)
++
++static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
++                       int *unsafe_qmark);
++static char *do_expand_inner(char *input, rewrite_ctx *ctx,
++                             rewriterule_entry *entry, int *unsafe_qmark);
++
+ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+                        int *unsafe_qmark)
++{
++    char *result;
++    if (ctx->expand_depth >= 16) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, ctx->r,
++                      "mod_rewrite expansion recursion limit exceeded");
++        return NULL;
++    }
++    ++ctx->expand_depth;
++    result = do_expand_inner(input, ctx, entry, unsafe_qmark);
++    --ctx->expand_depth;
++    return result;
++}
++
++static char *do_expand_inner(char *input, rewrite_ctx *ctx,
++                             rewriterule_entry *entry, int *unsafe_qmark)
+ {
+ #define EXPAND_SPECIALS "\\$%"
+     result_list *result, *current;
+@@ -2302,8 +2349,19 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+     apr_size_t span, inputlen, outlen;
+     char *p, *c;
+     apr_pool_t *pool = ctx->r->pool;
++#define ADD_OUTLEN(n) do { \
++        apr_size_t add_len = (n); \
++        if (add_len > REWRITE_MAX_EXPANSION || \
++            outlen > REWRITE_MAX_EXPANSION - add_len) { \
++            return NULL; \
++        } \
++        outlen += add_len; \
++    } while (0)
+ 
+     inputlen = strlen(input);
++    if (inputlen > REWRITE_MAX_EXPANSION) {
++        return NULL;
++    }
+     if (!unsafe_qmark) {
+         span = strcspn(input, EXPAND_SPECIALS);
+     }
+@@ -2347,7 +2405,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+         /* escaped character */
+         if (*p == '\\') {
+             current->len = 1;
+-            ++outlen;
++            ADD_OUTLEN(1);
+             if (!p[1]) {
+                 current->string = p;
+                 break;
+@@ -2366,7 +2424,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+             if (!endp) {
+                 current->len = 2;
+                 current->string = p;
+-                outlen += 2;
++                ADD_OUTLEN(2);
+                 p += 2;
+             }
+ 
+@@ -2377,7 +2435,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+                 span = strlen(p);
+                 current->len = span;
+                 current->string = p;
+-                outlen += span;
++                ADD_OUTLEN(span);
+                 expanded = 1;
+                 p = endp + 1;
+             }
+@@ -2403,7 +2461,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+                 if (!key) {
+                     current->len = 2;
+                     current->string = p;
+-                    outlen += 2;
++                    ADD_OUTLEN(2);
+                     p += 2;
+                 }
+                 else {
+@@ -2419,17 +2477,26 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+                     }
+ 
+                     /* reuse of key variable as result */
+-                    key = lookup_map(ctx->r, map, do_expand(key, ctx, entry, NULL));
++                    {
++                        char *expanded_key = do_expand(key, ctx, entry, NULL);
++                        if (expanded_key == NULL) {
++                            return NULL;
++                        }
++                        key = lookup_map(ctx->r, map, expanded_key);
++                    }
+ 
+                     if (!key && dflt && *dflt) {
+                         key = do_expand(dflt, ctx, entry, NULL);
++                        if (key == NULL) {
++                            return NULL;
++                        }
+                     }
+ 
+                     if (key && *key) {
+                         span = strlen(key);
+                         current->len = span;
+                         current->string = key;
+-                        outlen += span;
++                        ADD_OUTLEN(span);
+                     }
+ 
+                     expanded = 1;
+@@ -2464,7 +2531,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+                     current->string = bri->source + bri->regmatch[n].rm_so;
+                 }
+                 
+-                outlen += span;
++                ADD_OUTLEN(span);
+                 expanded = 1;
+             }
+ 
+@@ -2475,7 +2542,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+         else {
+             current->len = 1;
+             current->string = p++;
+-            ++outlen;
++            ADD_OUTLEN(1);
+         }
+ 
+         if (unsafe_qmark && expanded && current->len
+@@ -2509,7 +2576,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+             current->len = span;
+             current->string = p;
+             p += span;
+-            outlen += span;
++            ADD_OUTLEN(span);
+         }
+ 
+     } while (p < input+inputlen);
+@@ -2530,18 +2597,22 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+ 
+     p[outlen] = '\0';
+ 
++#undef ADD_OUTLEN
+     return p;
+ }
+ 
+ /*
+  * perform all the expansions on the environment variables
+  */
+-static void do_expand_env(data_item *env, rewrite_ctx *ctx)
++static apr_status_t do_expand_env(data_item *env, rewrite_ctx *ctx)
+ {
+     char *name, *val;
+ 
+     while (env) {
+         name = do_expand(env->data, ctx, NULL, NULL);
++        if (name == NULL) {
++            return APR_EGENERAL;
++        }
+         if (*name == '!') {
+             name++;
+             apr_table_unset(ctx->r->subprocess_env, name);
+@@ -2562,7 +2633,7 @@ static void do_expand_env(data_item *env, rewrite_ctx *ctx)
+         env = env->next;
+     }
+ 
+-    return;
++    return APR_SUCCESS;
+ }
+ 
+ /*
+@@ -2650,14 +2721,18 @@ static void add_cookie(request_rec *r, char *s)
+     return;
+ }
+ 
+-static void do_expand_cookie(data_item *cookie, rewrite_ctx *ctx)
++static apr_status_t do_expand_cookie(data_item *cookie, rewrite_ctx *ctx)
+ {
+     while (cookie) {
+-        add_cookie(ctx->r, do_expand(cookie->data, ctx, NULL, NULL));
++        char *expanded = do_expand(cookie->data, ctx, NULL, NULL);
++        if (expanded == NULL) {
++            return APR_EGENERAL;
++        }
++        add_cookie(ctx->r, expanded);
+         cookie = cookie->next;
+     }
+ 
+-    return;
++    return APR_SUCCESS;
+ }
+ 
+ #if APR_HAS_USER
+@@ -3734,7 +3809,7 @@ static const char *cmd_rewriterule(cmd_parms *cmd, void *in_dconf,
+         ++a1;
+     }
+ 
+-    regexp = ap_pregcomp(cmd->pool, a1, AP_REG_EXTENDED |
++    regexp = ap_pregcomp(cmd->pool, a1, AP_REG_EXTENDED | AP_REG_DOTALL |
+                                         ((newrule->flags & RULEFLAG_NOCASE)
+                                          ? AP_REG_ICASE : 0));
+     if (!regexp) {
+@@ -3811,6 +3886,10 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
+     ap_regmatch_t regmatch[AP_MAX_REG_MATCH];
+     int rc = 0;
+ 
++    if (input == NULL) {
++        return -1;
++    }
++
+     switch (p->ptype) {
+     case CONDPAT_FILE_EXISTS:
+         if (   apr_stat(&sb, input, APR_FINFO_MIN, r->pool) == APR_SUCCESS
+@@ -3926,13 +4005,16 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
+ }
+ 
+ /* check for forced type and handler */
+-static APR_INLINE void force_type_handler(rewriterule_entry *p,
+-                                          rewrite_ctx *ctx)
++static APR_INLINE apr_status_t force_type_handler(rewriterule_entry *p,
++                                                  rewrite_ctx *ctx)
+ {
+     char *expanded;
+ 
+     if (p->forced_mimetype) {
+         expanded = do_expand(p->forced_mimetype, ctx, p, NULL);
++        if (expanded == NULL) {
++            return APR_EGENERAL;
++        }
+ 
+         if (*expanded) {
+             ap_str_tolower(expanded);
+@@ -3947,6 +4029,9 @@ static APR_INLINE void force_type_handler(rewriterule_entry *p,
+ 
+     if (p->forced_handler) {
+         expanded = do_expand(p->forced_handler, ctx, p, NULL);
++        if (expanded == NULL) {
++            return APR_EGENERAL;
++        }
+ 
+         if (*expanded) {
+             ap_str_tolower(expanded);
+@@ -3958,6 +4043,7 @@ static APR_INLINE void force_type_handler(rewriterule_entry *p,
+                            expanded);
+         }
+     }
++    return APR_SUCCESS;
+ }
+ 
+ /*
+@@ -4104,6 +4190,10 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
+         else {
+             newuri = do_expand(p->output, ctx, p, &unsafe_qmark);
+         }
++        if (newuri == NULL) {
++            r->status = HTTP_INTERNAL_SERVER_ERROR;
++            return RULE_RC_STATUS_SET;
++        }
+         rewritelog((r, 2, ctx->perdir, "rewrite '%s' -> '%s'", ctx->uri,
+                     newuri));
+         if (unsafe_qmark > 0) {
+@@ -4116,12 +4206,18 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
+     }
+ 
+     /* expand [E=var:val] and [CO=<cookie>] */
+-    do_expand_env(p->env, ctx);
+-    do_expand_cookie(p->cookie, ctx);
++    if (do_expand_env(p->env, ctx) != APR_SUCCESS
++        || do_expand_cookie(p->cookie, ctx) != APR_SUCCESS) {
++        r->status = HTTP_INTERNAL_SERVER_ERROR;
++        return RULE_RC_STATUS_SET;
++    }
+ 
+     /* non-substitution rules ('RewriteRule <pat> -') end here. */
+     if (p->flags & RULEFLAG_NOSUB) {
+-        force_type_handler(p, ctx);
++        if (force_type_handler(p, ctx) != APR_SUCCESS) {
++            r->status = HTTP_INTERNAL_SERVER_ERROR;
++            return RULE_RC_STATUS_SET;
++        }
+ 
+         if (p->flags & RULEFLAG_STATUS) {
+             rewritelog((r, 2, ctx->perdir, "forcing responsecode %d for %s",
+@@ -4230,7 +4326,10 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
+     }
+ 
+     /* Finally remember the forced mime-type */
+-    force_type_handler(p, ctx);
++    if (force_type_handler(p, ctx) != APR_SUCCESS) {
++        r->status = HTTP_INTERNAL_SERVER_ERROR;
++        return RULE_RC_STATUS_SET;
++    }
+ 
+     /* Puuhhhhhhhh... WHAT COMPLICATED STUFF ;_)
+      * But now we're done for this particular rule.
+@@ -4256,6 +4355,7 @@ static int apply_rewrite_list(request_rec *r, apr_array_header_t *rewriterules,
+     ctx = apr_palloc(r->pool, sizeof(*ctx));
+     ctx->perdir = perdir;
+     ctx->r = r;
++    ctx->expand_depth = 0;
+     *lastsub = NULL;
+ 
+     /*
+@@ -4462,6 +4562,7 @@ static void init_child(apr_pool_t *p, server_rec *s)
+         rv = apr_global_mutex_child_init(&rewrite_mapr_lock_acquire,
+                                          lockname, p);
+         if (rv != APR_SUCCESS) {
++            rewrite_mapr_lock_acquire = NULL;
+             ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                          "mod_rewrite: could not init rewrite_mapr_lock_acquire"
+                          " in child");
+diff --git a/modules/metadata/mod_cern_meta.c b/modules/metadata/mod_cern_meta.c
+index c807da3..4fa0823 100644
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -217,6 +217,11 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
+ 
+     /* Delete terminal (CR?)LF */
+         p = strlen(w);
++        if (p == MAX_STRING_LEN - 2 && w[p - 1] != '\n') {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "header line too long in meta file: %s", r->filename);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+         if (p > 0 && w[p - 1] == '\n') {
+             if (p > 1 && w[p - 2] == '\015')
+                 w[p - 2] = '\0';
+diff --git a/modules/metadata/mod_headers.c b/modules/metadata/mod_headers.c
+index 42012c3..35ad307 100644
+--- a/modules/metadata/mod_headers.c
++++ b/modules/metadata/mod_headers.c
+@@ -676,8 +676,8 @@ static int add_them_all(void *v, const char *key, const char *val)
+     return 1;
+ }
+ 
+-static void do_headers_fixup(request_rec *r, apr_table_t *headers,
+-                             apr_array_header_t *fixup, int early)
++static int do_headers_fixup(request_rec *r, apr_table_t *headers,
++                            apr_array_header_t *fixup, int early)
+ {
+     echo_do v;
+     int i;
+@@ -786,11 +786,28 @@ static void do_headers_fixup(request_rec *r, apr_table_t *headers,
+                     ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                   "Unable to apply regular expression to header %s",
+                                   hdr->header);
++                    /* Never leave the original value in place when an edit
++                     * failed: it may be the value this rule was sanitizing. */
++                    apr_table_unset(headers, hdr->header);
++                    r->status = HTTP_INTERNAL_SERVER_ERROR;
++                    return 0;
+                 }
+             }
+             break;
+         }
+     }
++    return 1;
++}
++
++static void ap_headers_drop_failed_response(ap_filter_t *f,
++                                            apr_bucket_brigade *bb)
++{
++    f->r->status = HTTP_INTERNAL_SERVER_ERROR;
++    f->r->status_line = NULL;
++    apr_table_unset(f->r->headers_out, "Content-Length");
++    apr_table_unset(f->r->err_headers_out, "Content-Length");
++    apr_brigade_cleanup(bb);
++    APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_eos_create(f->c->bucket_alloc));
+ }
+ 
+ static void ap_headers_insert_output_filter(request_rec *r)
+@@ -826,8 +843,12 @@ static apr_status_t ap_headers_output_filter(ap_filter_t *f,
+                  "headers: ap_headers_output_filter()");
+ 
+     /* do the fixup */
+-    do_headers_fixup(f->r, f->r->err_headers_out, dirconf->fixup_err, 0);
+-    do_headers_fixup(f->r, f->r->headers_out, dirconf->fixup_out, 0);
++    if (!do_headers_fixup(f->r, f->r->err_headers_out,
++                          dirconf->fixup_err, 0) ||
++        !do_headers_fixup(f->r, f->r->headers_out,
++                          dirconf->fixup_out, 0)) {
++        ap_headers_drop_failed_response(f, in);
++    }
+ 
+     /* remove ourselves from the filter chain */
+     ap_remove_output_filter(f);
+@@ -854,7 +875,10 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
+      * Add any header fields defined by "Header always" to r->err_headers_out.
+      * Server-wide first, then per-directory to allow overriding.
+      */
+-    do_headers_fixup(f->r, f->r->err_headers_out, dirconf->fixup_err, 0);
++    if (!do_headers_fixup(f->r, f->r->err_headers_out,
++                          dirconf->fixup_err, 0)) {
++        ap_headers_drop_failed_response(f, in);
++    }
+ 
+     /*
+      * We've done our bit; remove ourself from the filter chain so there's
+@@ -875,7 +899,9 @@ static apr_status_t ap_headers_fixup(request_rec *r)
+ 
+     /* do the fixup */
+     if (dirconf->fixup_in->nelts) {
+-        do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 0);
++        if (!do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 0)) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+ 
+     return DECLINED;
+@@ -887,13 +913,20 @@ static apr_status_t ap_headers_early(request_rec *r)
+ 
+     /* do the fixup */
+     if (dirconf->fixup_in->nelts) {
+-        do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 1);
++        if (!do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 1)) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+     if (dirconf->fixup_err->nelts) {
+-        do_headers_fixup(r, r->err_headers_out, dirconf->fixup_err, 1);
++        if (!do_headers_fixup(r, r->err_headers_out,
++                              dirconf->fixup_err, 1)) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+     if (dirconf->fixup_out->nelts) {
+-        do_headers_fixup(r, r->headers_out, dirconf->fixup_out, 1);
++        if (!do_headers_fixup(r, r->headers_out, dirconf->fixup_out, 1)) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+ 
+     return DECLINED;
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index e33574a..fb2da3f 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -93,6 +93,8 @@
+ #endif
+ 
+ #include "ap_config.h"
++#include <limits.h>
++
+ #include "httpd.h"
+ #include "http_config.h"
+ #include "http_request.h"
+@@ -1787,13 +1789,21 @@ static int mconvert(request_rec *r, union VALUETYPE *p, struct magic *m)
+ }
+ 
+ 
++static int magic_offset_valid(long offset, apr_size_t nbytes)
++{
++    apr_size_t width = sizeof(union VALUETYPE);
++
++    return offset >= 0 && width <= nbytes &&
++           (apr_size_t)offset <= nbytes - width;
++}
++
+ static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
+                 struct magic *m, apr_size_t nbytes)
+ {
+     long offset = m->offset;
+ 
+-    if (offset + sizeof(union VALUETYPE) > nbytes)
+-                  return 0;
++    if (!magic_offset_valid(offset, nbytes))
++        return 0;
+ 
+     memcpy(p, s + offset, sizeof(union VALUETYPE));
+ 
+@@ -1804,18 +1814,26 @@ static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
+ 
+         switch (m->in.type) {
+         case BYTE:
+-            offset = p->b + m->in.offset;
++            offset = p->b;
+             break;
+         case SHORT:
+-            offset = p->h + m->in.offset;
++            offset = p->h;
+             break;
+         case LONG:
+-            offset = p->l + m->in.offset;
++            if (p->l > (unsigned long)LONG_MAX)
++                return 0;
++            offset = (long)p->l;
+             break;
++        default:
++            return 0;
+         }
+ 
+-        if (offset + sizeof(union VALUETYPE) > nbytes)
+-                      return 0;
++        if ((m->in.offset > 0 && offset > LONG_MAX - m->in.offset) ||
++            (m->in.offset < 0 && offset < LONG_MIN - m->in.offset))
++            return 0;
++        offset += m->in.offset;
++        if (!magic_offset_valid(offset, nbytes))
++            return 0;
+ 
+         memcpy(p, s + offset, sizeof(union VALUETYPE));
+ 
+diff --git a/modules/metadata/mod_usertrack.c b/modules/metadata/mod_usertrack.c
+index 4f20157..7eec102 100644
+--- a/modules/metadata/mod_usertrack.c
++++ b/modules/metadata/mod_usertrack.c
+@@ -61,6 +61,7 @@
+ #include "httpd.h"
+ #include "http_config.h"
+ #include "http_core.h"
++#include "http_log.h"
+ #include "http_request.h"
+ 
+ 
+@@ -228,7 +229,8 @@ static int spot_cookie(request_rec *r)
+     }
+ 
+     if ((cookie_header = apr_table_get(r->headers_in, "Cookie"))) {
+-        if (!ap_regexec(dcfg->regexp, cookie_header, NUM_SUBS, regm, 0)) {
++        int rc = ap_regexec(dcfg->regexp, cookie_header, NUM_SUBS, regm, 0);
++        if (rc == 0) {
+             char *cookieval = NULL;
+             /* Our regexp,
+              * ^cookie_name=([^;]+)|;[ \t]+cookie_name=([^;]+)
+@@ -245,10 +247,17 @@ static int spot_cookie(request_rec *r)
+                                        NUM_SUBS, regm);
+             }
+             /* Set the cookie in a note, for logging */
+-            apr_table_setn(r->notes, "cookie", cookieval);
++            if (cookieval) {
++                apr_table_setn(r->notes, "cookie", cookieval);
++            }
+ 
+             return DECLINED;    /* There's already a cookie, no new one */
+         }
++        else if (rc != AP_REG_NOMATCH) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "mod_usertrack: cookie regular expression failed (%d)",
++                          rc);
++        }
+     }
+     make_cookie(r);
+     return OK;                  /* We set our cookie */
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index eace7a1..2c52970 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -504,12 +504,15 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
+     r->status = status;
+ 
+     rc = ajp_msg_get_string(msg, &ptr);
+-    if (rc == APR_SUCCESS) {
++    if (rc != APR_SUCCESS) {
++        return rc;
++    }
++    if (ptr != NULL) {
+ #if defined(AS400) || defined(_OSD_POSIX) /* EBCDIC platforms */
+         ptr = apr_pstrdup(r->pool, ptr);
+         ap_xlate_proto_from_ascii(ptr, strlen(ptr));
+ #endif
+-        r->status_line =  apr_psprintf(r->pool, "%d %s", status, ptr);
++        r->status_line = apr_psprintf(r->pool, "%d %s", status, ptr);
+     } else {
+         r->status_line = NULL;
+     }
+@@ -558,11 +561,11 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
+         } else {
+             name = 0;
+             rc = ajp_msg_get_string(msg, &stringname);
+-            if (rc != APR_SUCCESS) {
++            if (rc != APR_SUCCESS || stringname == NULL) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                        "ajp_unmarshal_response: "
+                        "Null header name");
+-                return rc;
++                return rc != APR_SUCCESS ? rc : AJP_EBAD_HEADER;
+             }
+ #if defined(AS400) || defined(_OSD_POSIX)
+             ap_xlate_proto_from_ascii(stringname, strlen(stringname));
+@@ -570,11 +573,11 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
+         }
+ 
+         rc = ajp_msg_get_string(msg, &value);
+-        if (rc != APR_SUCCESS) {
++        if (rc != APR_SUCCESS || value == NULL) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                    "ajp_unmarshal_response: "
+                    "Null header value");
+-            return rc;
++            return rc != APR_SUCCESS ? rc : AJP_EBAD_HEADER;
+         }
+ 
+         /* Set-Cookie need additional processing */
+@@ -690,6 +693,11 @@ apr_status_t ajp_read_header(apr_socket_t *sock,
+         return rc;
+     }
+     rc = ajp_msg_peek_uint8(*msg, &result);
++    if (rc != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
++                     "ajp_read_header: missing message type");
++        return rc;
++    }
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                "ajp_read_header: ajp_ilink_received %02x", result);
+     return APR_SUCCESS;
+@@ -699,7 +707,12 @@ apr_status_t ajp_read_header(apr_socket_t *sock,
+ int ajp_parse_type(request_rec  *r, ajp_msg_t *msg)
+ {
+     apr_byte_t result;
+-    ajp_msg_peek_uint8(msg, &result);
++    apr_status_t rc = ajp_msg_peek_uint8(msg, &result);
++    if (rc != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
++                     "ajp_parse_type: missing message type");
++        return -1;
++    }
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                "ajp_parse_type: got %02x", result);
+     return (int) result;
+@@ -823,6 +836,13 @@ apr_status_t  ajp_alloc_data_msg(apr_pool_t *pool, char **ptr, apr_size_t *len,
+ apr_status_t  ajp_send_data_msg(apr_socket_t *sock,
+                                 ajp_msg_t *msg, apr_size_t len)
+ {
++    if (len > 0xFFFF) {
++        return APR_EINVAL;
++    }
++    if (msg->len > msg->max_size || msg->max_size - msg->len < 2 ||
++        len > msg->max_size - msg->len - 2) {
++        return APR_ENOSPC;
++    }
+ 
+     msg->buf[4] = (apr_byte_t)((len >> 8) & 0xFF);
+     msg->buf[5] = (apr_byte_t)(len & 0xFF);
+diff --git a/modules/proxy/ajp_msg.c b/modules/proxy/ajp_msg.c
+index 6ee6dab..9c096f1 100644
+--- a/modules/proxy/ajp_msg.c
++++ b/modules/proxy/ajp_msg.c
+@@ -290,12 +290,15 @@ apr_status_t ajp_msg_append_string_ex(ajp_msg_t *msg, const char *value,
+     }
+ 
+     len = strlen(value);
+-    if ((msg->len + len + 2) > msg->max_size) {
++    if (len > 0xFFFF || msg->len > msg->max_size ||
++        msg->max_size - msg->len < 3 ||
++        len > msg->max_size - msg->len - 3) {
+         return ajp_log_overflow(msg, "ajp_msg_append_cvt_string");
+     }
+ 
+-    /* ignore error - we checked once */
+-    ajp_msg_append_uint16(msg, (apr_uint16_t)len);
++    if (ajp_msg_append_uint16(msg, (apr_uint16_t)len) != APR_SUCCESS) {
++        return ajp_log_overflow(msg, "ajp_msg_append_cvt_string");
++    }
+ 
+     /* We checked for space !!  */
+     memcpy(msg->buf + msg->len, value, len + 1); /* including \0 */
+@@ -455,9 +458,16 @@ apr_status_t ajp_msg_get_string(ajp_msg_t *msg, const char **rvalue)
+     apr_status_t status;
+ 
+     status = ajp_msg_get_uint16(msg, &size);
++    if (status != APR_SUCCESS) {
++        return status;
++    }
++    if (size == 0xFFFF) {
++        *rvalue = NULL;
++        return APR_SUCCESS;
++    }
+     start = msg->pos;
+ 
+-    if ((status != APR_SUCCESS) || (start >= msg->len) ||
++    if ((start >= msg->len) ||
+         ((apr_size_t)size + 1 > msg->len - start) ||
+         (msg->buf[start + (apr_size_t)size] != '\0')) {
+         return ajp_log_overflow(msg, "ajp_msg_get_string");
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index 82bc1e1..b5553e5 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -476,12 +476,10 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+ 
+     /* The manager writes routes under the process mutex. Take it before
+      * the per-balancer thread lock, in the same order as the manager. */
+-    if ((*balancer)->sticky) {
+-        if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+-            return HTTP_SERVICE_UNAVAILABLE;
+-        }
+-        manager_locked = 1;
++    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++        return HTTP_SERVICE_UNAVAILABLE;
+     }
++    manager_locked = 1;
+ 
+     /* Step 2: Lock the LoadBalancer
+      * XXX: perhaps we need the process lock here
+@@ -574,7 +572,6 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                          "proxy: BALANCER: (%s). All workers are in error state",
+                          (*balancer)->name);
+-
+             return HTTP_SERVICE_UNAVAILABLE;
+         }
+         if ((*balancer)->sticky && runtime) {
+@@ -591,14 +588,17 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
+         *worker = runtime;
+     }
+ 
+-    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++    /* Protect the shared busy counter after the potentially waiting worker
++     * selection has completed. */
++    if (apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+         return HTTP_SERVICE_UNAVAILABLE;
+     }
++
+     worker_route = apr_pstrdup(r->pool, (*worker)->s->route);
++    PROXY_SHARED_INC((*worker)->s->busy);
+     if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+         return HTTP_SERVICE_UNAVAILABLE;
+     }
+-    PROXY_SHARED_INC((*worker)->s->busy);
+ 
+     /* Add balancer/worker info to env. */
+     apr_table_setn(r->subprocess_env,
+@@ -640,10 +640,14 @@ static int proxy_balancer_post_request(proxy_worker *worker,
+ 
+     apr_status_t rv;
+ 
++    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
++        return HTTP_SERVICE_UNAVAILABLE;
++    }
+     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+             "proxy: BALANCER: (%s). Lock failed for post_request",
+             balancer->name);
++        apr_global_mutex_unlock(manager_mutex);
+         return HTTP_INTERNAL_SERVER_ERROR;
+     }
+     if (!apr_is_empty_array(balancer->errstatuses)) {
+@@ -661,16 +665,21 @@ static int proxy_balancer_post_request(proxy_worker *worker,
+         }
+     }
+ 
++    /* This counter is shared across child processes; decrement while both
++     * the process mutex and per-balancer thread lock are held. */
++    if (worker && PROXY_SHARED_READ(worker->s->busy))
++        PROXY_SHARED_DEC(worker->s->busy);
++
+     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+             "proxy: BALANCER: (%s). Unlock failed for post_request",
+             balancer->name);
++        apr_global_mutex_unlock(manager_mutex);
++        return HTTP_INTERNAL_SERVER_ERROR;
+     }
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                  "proxy_balancer_post_request for (%s)", balancer->name);
+-
+-    if (worker && PROXY_SHARED_READ(worker->s->busy))
+-        PROXY_SHARED_DEC(worker->s->busy);
++    apr_global_mutex_unlock(manager_mutex);
+ 
+     return OK;
+ 
+@@ -715,16 +724,19 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
+         return OK;
+     }
+ 
+-    rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT, p);
++    if (!manager_mutex) {
++        rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT,
++                                     s->process->pool);
+ #ifdef AP_NEED_SET_MUTEX_PERMS
+-    if (rv == APR_SUCCESS) {
+-        rv = unixd_set_global_mutex_perms(manager_mutex);
+-    }
++        if (rv == APR_SUCCESS) {
++            rv = unixd_set_global_mutex_perms(manager_mutex);
++        }
+ #endif
+-    if (rv != APR_SUCCESS) {
+-        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+-                     "proxy: could not initialize balancer-manager mutex");
+-        return HTTP_INTERNAL_SERVER_ERROR;
++        if (rv != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
++                         "proxy: could not initialize balancer-manager mutex");
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+ 
+     rv = apr_generate_random_bytes(uuid.data, sizeof(uuid.data));
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index a2b07c0..3010049 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -114,7 +114,7 @@ static int ftp_check_string(const char *x)
+             i += 2;
+         }
+ #if !APR_CHARSET_EBCDIC
+-        if (ch == '\015' || ch == '\012' || (ch & 0x80))
++        if (ch == '\0' || ch == '\015' || ch == '\012' || (ch & 0x80))
+ #else                           /* APR_CHARSET_EBCDIC */
+         if (ch == '\r' || ch == '\n')
+             return 0;
+@@ -197,6 +197,11 @@ static int proxy_ftp_canon(request_rec *r, char *url)
+         r->args = NULL;
+     }
+ 
++    /* Query arguments are joined after the initial path check. Validate the
++     * final strings before they are decoded into FTP command operands. */
++    if (!ftp_check_string(path) || !ftp_check_string(parms))
++        return HTTP_BAD_REQUEST;
++
+ /* now, rebuild URL */
+ 
+     if (port != def_port)
+@@ -260,13 +265,23 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
+             if (APR_SUCCESS != (rv = ap_proxy_string_read(ftp_ctrl, bb, response, sizeof(response), &eos))) {
+                 return -1;
+             }
+-            if (strlen(response) < (' ' == response[0] ? 1 : 4)) {
+-                ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL, "Malformed FTP response '%s'", response);
+-                *mb = '\0';
+-                return -1;
++            {
++                apr_size_t response_len = strlen(response);
++                if (response_len < (' ' == response[0] ? 1 : 4)) {
++                    ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL,
++                                 "Malformed FTP response '%s'", response);
++                    *mb = '\0';
++                    return -1;
++                }
++                mb = apr_cpystrn(mb,
++                                 response + (' ' == response[0] ? 1 : 4),
++                                 me - mb);
++                if (response_len >= 4 &&
++                    memcmp(response, buff, 4) == 0) {
++                    break;
++                }
+             }
+-            mb = apr_cpystrn(mb, response + (' ' == response[0] ? 1 : 4), me - mb);
+-        } while (memcmp(response, buff, 4) != 0);
++        } while (1);
+     }
+ 
+     return status;
+@@ -656,13 +671,18 @@ proxy_ftp_command(const char *cmd, request_rec *r, conn_rec *ftp_ctrl,
+     char *crlf;
+     int rc;
+     char message[HUGE_STRING_LEN];
++    apr_status_t rv;
+ 
+     /* If cmd == NULL, we retrieve the next ftp response line */
+     if (cmd != NULL) {
+         conn_rec *c = r->connection;
+         APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_pool_create(cmd, strlen(cmd), r->pool, c->bucket_alloc));
+         APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_flush_create(c->bucket_alloc));
+-        ap_pass_brigade(ftp_ctrl->output_filters, bb);
++        rv = ap_pass_brigade(ftp_ctrl->output_filters, bb);
++        if (rv != APR_SUCCESS) {
++            apr_brigade_cleanup(bb);
++            return -1;
++        }
+ 
+         /* strip off the CRLF for logging */
+         apr_cpystrn(message, cmd, sizeof(message));
+@@ -944,9 +964,13 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+     else if ((user = r->parsed_uri.user) != NULL) {
+         user = apr_pstrdup(p, user);
+         decodeenc(user);
++        if (!ftp_check_string(user))
++            return HTTP_BAD_REQUEST;
+         if ((password = r->parsed_uri.password) != NULL) {
+             char *tmp = apr_pstrdup(p, password);
+             decodeenc(tmp);
++            if (!ftp_check_string(tmp))
++                return HTTP_BAD_REQUEST;
+             password = tmp;
+         }
+     }
+@@ -1188,6 +1212,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+         *strp = '\0';
+ 
+         len = decodeenc(path); /* Note! This decodes a %2f -> "/" */
++        if (!ftp_check_string(path))
++            return HTTP_BAD_REQUEST;
+ 
+         if (strchr(path, '/')) { /* are there now any '/' characters? */
+             return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
+@@ -1443,6 +1469,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+ #ifndef _OSD_POSIX              /* BS2000 has this option "always on" */
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                           "proxy: FTP: error setting reuseaddr option");
++            apr_socket_close(local_sock);
+             proxy_ftp_cleanup(r, backend);
+             return HTTP_INTERNAL_SERVER_ERROR;
+ #endif                          /* _OSD_POSIX */
+@@ -1460,6 +1487,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+         if ((rv = apr_socket_bind(local_sock, local_addr)) != APR_SUCCESS) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+             "proxy: FTP: error binding to ftp data socket %pI", local_addr);
++            apr_socket_close(local_sock);
+             proxy_ftp_cleanup(r, backend);
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+@@ -1468,6 +1496,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+         if ((rv = apr_socket_listen(local_sock, 2)) != APR_SUCCESS) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                           "proxy: FTP: error listening to ftp data socket %pI", local_addr);
++            apr_socket_close(local_sock);
+             proxy_ftp_cleanup(r, backend);
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+@@ -1520,6 +1549,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
+ 
+     /* set request; "path" holds last path component */
+     len = decodeenc(path);
++    if (!ftp_check_string(path))
++        return HTTP_BAD_REQUEST;
+ 
+     if (strchr(path, '/')) { /* are there now any '/' characters? */
+        return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index b214148..753f3ea 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -1611,6 +1611,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
+                  * XXX: We aught to treat such a response as uncachable
+                  */
+                 apr_table_unset(r->headers_out, "Content-Length");
++                r->no_cache = 1;
+                 ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                              "proxy: server %s:%d returned Transfer-Encoding"
+                              " and Content-Length", backend->hostname,
+diff --git a/modules/proxy/mod_proxy_scgi.c b/modules/proxy/mod_proxy_scgi.c
+index 797ff15..82c2274 100644
+--- a/modules/proxy/mod_proxy_scgi.c
++++ b/modules/proxy/mod_proxy_scgi.c
+@@ -122,7 +122,7 @@ static apr_status_t bucket_socket_ex_read(apr_bucket *a, const char **str,
+         apr_bucket_heap *h;
+ 
+         /* count for stats */
+-        *data->counter += *len;
++        PROXY_SHARED_ADD(*data->counter, *len);
+ 
+         /* Change the current bucket to refer to what we read */
+         a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index cac67c5..c33262d 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -1117,6 +1117,10 @@ PROXY_DECLARE(const char *) ap_proxy_location_reverse_map(request_rec *r,
+              */
+             for (n = 0; n < balancer->workers->nelts; n++) {
+                 l2 = strlen(worker->name);
++                if (l2 == 0) {
++                    ++worker;
++                    continue;
++                }
+                 if (urlpart) {
+                     /* urlpart (l3) assuredly starts with its own '/' */
+                     if (worker->name[l2 - 1] == '/')
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index d8ad9d8..22eab35 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -26,6 +26,7 @@
+                                       /* ``Damned if you do,
+                                            damned if you don't.''
+                                                -- Unknown        */
++#include <errno.h>
+ #include <limits.h>
+ 
+ #include "ssl_private.h"
+@@ -38,6 +39,39 @@
+ 
+ #define SSL_MOD_CONFIG_KEY "ssl_module"
+ 
++static apr_status_t ssl_asn1_tables_cleanup(void *data)
++{
++    SSLModConfigRec *mc = data;
++    apr_hash_index_t *hi;
++    void *value;
++
++    for (hi = apr_hash_first(mc->pPool, mc->tPrivateKey); hi;
++         hi = apr_hash_next(hi)) {
++        apr_hash_this(hi, NULL, NULL, &value);
++        if (value) {
++            ssl_asn1_t *asn1 = value;
++            if (asn1->cpData) {
++                OPENSSL_cleanse(asn1->cpData, asn1->nData);
++                free(asn1->cpData);
++            }
++            free(asn1);
++        }
++    }
++    for (hi = apr_hash_first(mc->pPool, mc->tPublicCert); hi;
++         hi = apr_hash_next(hi)) {
++        apr_hash_this(hi, NULL, NULL, &value);
++        if (value) {
++            ssl_asn1_t *asn1 = value;
++            if (asn1->cpData) {
++                OPENSSL_cleanse(asn1->cpData, asn1->nData);
++                free(asn1->cpData);
++            }
++            free(asn1);
++        }
++    }
++    return APR_SUCCESS;
++}
++
+ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+ {
+     apr_pool_t *pool = s->process->pool;
+@@ -81,6 +115,8 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+     apr_pool_userdata_set(mc, SSL_MOD_CONFIG_KEY,
+                           apr_pool_cleanup_null,
+                           pool);
++    apr_pool_cleanup_register(pool, mc, ssl_asn1_tables_cleanup,
++                              apr_pool_cleanup_null);
+ 
+     return mc;
+ }
+@@ -1041,7 +1077,17 @@ static const char *ssl_cmd_verify_depth_parse(cmd_parms *parms,
+                                               const char *arg,
+                                               int *depth)
+ {
+-    if ((*depth = atoi(arg)) >= 0) {
++    char *end;
++    apr_int64_t parsed;
++
++    errno = 0;
++    parsed = apr_strtoi64(arg, &end, 10);
++    while (apr_isspace(*end)) {
++        ++end;
++    }
++    if (errno != ERANGE && end != arg && *end == '\0' &&
++        parsed >= 0 && parsed <= INT_MAX) {
++        *depth = (int)parsed;
+         return NULL;
+     }
+ 
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index 6435043..8d9e681 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -854,11 +854,13 @@ static int ssl_server_import_key(server_rec *s,
+     if ((pkey_type == EVP_PKEY_DSA) && mctx->pks->certs[idx]) {
+         EVP_PKEY *pubkey = X509_get_pubkey(mctx->pks->certs[idx]);
+ 
+-        if (pubkey && EVP_PKEY_missing_parameters(pubkey)) {
+-            EVP_PKEY_copy_parameters(pubkey, pkey);
+-            ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+-                    "Copying DSA parameters from private key to certificate");
+-            ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
++        if (pubkey) {
++            if (EVP_PKEY_missing_parameters(pubkey)) {
++                EVP_PKEY_copy_parameters(pubkey, pkey);
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                        "Copying DSA parameters from private key to certificate");
++                ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
++            }
+             EVP_PKEY_free(pubkey);
+         }
+     }
+@@ -936,7 +938,7 @@ static void ssl_init_server_certs(server_rec *s,
+     const char *rsa_id, *dsa_id;
+ #ifndef OPENSSL_NO_EC
+     const char *ecc_id;
+-    EC_GROUP *ecparams;
++    EC_GROUP *ecparams = NULL;
+     int nid;
+     EC_KEY *eckey = NULL;
+ #endif
+@@ -1009,6 +1011,7 @@ static void ssl_init_server_certs(server_rec *s,
+                      "Custom DH parameters (%d bits) for %s loaded from %s",
+                      DH_bits(dhparams), vhost_id,
+                      mctx->pks->cert_files[0]);
++        DH_free(dhparams);
+     }
+ 
+ #ifndef OPENSSL_NO_EC
+@@ -1039,6 +1042,7 @@ static void ssl_init_server_certs(server_rec *s,
+         SSL_CTX_set_tmp_ecdh(mctx->ssl_ctx, eckey);
+ #endif
+     }
++    EC_GROUP_free(ecparams);
+     EC_KEY_free(eckey);
+ #endif
+ }
+@@ -1060,6 +1064,12 @@ static void ssl_init_proxy_certs(server_rec *s,
+     }
+ 
+     sk = sk_X509_INFO_new_null();
++    if (!sk) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                     "unable to allocate SSL proxy certificate stack");
++        ssl_die();
++        return;
++    }
+ 
+     if (pkp->cert_file) {
+         SSL_X509_INFO_load_file(ptemp, sk, pkp->cert_file);
+@@ -1082,7 +1092,7 @@ static void ssl_init_proxy_certs(server_rec *s,
+         X509_INFO *inf = sk_X509_INFO_value(sk, n);
+ 
+         if (!inf->x509 || !inf->x_pkey) {
+-            sk_X509_INFO_free(sk);
++            sk_X509_INFO_pop_free(sk, X509_INFO_free);
+             ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, s,
+                          "incomplete client cert configured for SSL proxy "
+                          "(missing or encrypted private key?)");
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 2541e0f..5d8a0ef 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -794,7 +794,17 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+         argv[3] = NULL;
+ 
+         result = ssl_util_readfilter(s, p, cmd, argv);
++        if (!result) {
++            if (*cppPassPhraseCur) {
++                OPENSSL_cleanse(*cppPassPhraseCur,
++                                (unsigned int)strlen(*cppPassPhraseCur));
++                *cppPassPhraseCur = NULL;
++            }
++            OPENSSL_cleanse(buf, (unsigned int)bufsize);
++            return -1;
++        }
+         apr_cpystrn(buf, result, bufsize);
++        OPENSSL_cleanse(result, strlen(result));
+         len = strlen(buf);
+     }
+ 
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index 39f25be..31a62f6 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -544,7 +544,9 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
+     exp.tm_mday = DIGIT2NUM(tm->data + 4) + 1;
+     exp.tm_hour = DIGIT2NUM(tm->data + 6);
+     exp.tm_min = DIGIT2NUM(tm->data + 8);
+-    exp.tm_sec = DIGIT2NUM(tm->data + 10);
++    exp.tm_sec = (tm->length >= 13 && tm->data[10] >= '0'
++                  && tm->data[10] <= '9')
++                 ? DIGIT2NUM(tm->data + 10) : 0;
+ 
+     if (exp.tm_year <= 50) exp.tm_year += 100;
+ 
+diff --git a/modules/ssl/ssl_scache_dbm.c b/modules/ssl/ssl_scache_dbm.c
+index ebfb589..9fb9eb6 100644
+--- a/modules/ssl/ssl_scache_dbm.c
++++ b/modules/ssl/ssl_scache_dbm.c
+@@ -42,7 +42,9 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
+     }
+ 
+     /* open it once to create it and to make sure it _can_ be created */
+-    ssl_mutex_on(s);
++    if (!ssl_mutex_on(s)) {
++        return;
++    }
+     if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+             APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, mc->pPool)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+@@ -85,7 +87,9 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
+         }
+     }
+ #endif
+-    ssl_mutex_off(s);
++    if (!ssl_mutex_off(s)) {
++        return;
++    }
+     ssl_scache_dbm_expire(s);
+     return;
+ }
+@@ -95,7 +99,7 @@ void ssl_scache_dbm_kill(server_rec *s)
+     SSLModConfigRec *mc = myModConfig(s);
+     apr_pool_t *p;
+ 
+-    apr_pool_create_ex(&p, mc->pPool, NULL, NULL);
++    apr_pool_create_ex(&p, NULL, NULL, NULL);
+     if (p != NULL) {
+         /* the correct way */
+         unlink(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_DIR, NULL));
+@@ -114,12 +118,18 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
+ {
+     SSLModConfigRec *mc = myModConfig(s);
+     apr_dbm_t *dbm;
+-    apr_datum_t dbmkey;
++    apr_datum_t dbmkey = { NULL, 0 };
+     apr_datum_t dbmval;
+     UCHAR ucaData[SSL_SESSION_MAX_DER];
+     int nData;
+     UCHAR *ucp;
+     apr_status_t rv;
++    apr_pool_t *p;
++
++    if (id == NULL || idlen <= 0 || idlen > SSL_SESSION_MAX_DER
++        || sess == NULL) {
++        return FALSE;
++    }
+ 
+     /* streamline session data */
+     nData = i2d_SSL_SESSION(sess, NULL);
+@@ -171,14 +181,25 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
+     OPENSSL_cleanse(ucaData, sizeof(ucaData));
+ 
+     /* and store it to the DBM file */
+-    ssl_mutex_on(s);
++    if (apr_pool_create(&p, NULL) != APR_SUCCESS) {
++        OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
++        free(dbmval.dptr);
++        return FALSE;
++    }
++    if (!ssl_mutex_on(s)) {
++        apr_pool_destroy(p);
++        OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
++        free(dbmval.dptr);
++        return FALSE;
++    }
+     if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+-            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, mc->pPool)) != APR_SUCCESS) {
++            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, p)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                      "Cannot open SSLSessionCache DBM file `%s' for writing "
+                      "(store)",
+                      mc->szSessionCacheDataFile);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
+         free(dbmval.dptr);
+         return FALSE;
+@@ -189,12 +210,19 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
+                      mc->szSessionCacheDataFile);
+         apr_dbm_close(dbm);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
+         free(dbmval.dptr);
+         return FALSE;
+     }
+     apr_dbm_close(dbm);
+-    ssl_mutex_off(s);
++    if (!ssl_mutex_off(s)) {
++        apr_pool_destroy(p);
++        OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
++        free(dbmval.dptr);
++        return FALSE;
++    }
++    apr_pool_destroy(p);
+ 
+     /* free temporary buffers */
+     OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
+@@ -219,6 +247,11 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
+     time_t expiry;
+     time_t now;
+     apr_status_t rc;
++    apr_pool_t *p;
++
++    if (id == NULL || idlen <= 0) {
++        return NULL;
++    }
+ 
+     /* allow the regular expiring to occur */
+     ssl_scache_dbm_expire(s);
+@@ -231,26 +264,38 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
+      * XXX: Should we open the dbm against r->pool so the cleanup will
+      * do the apr_dbm_close? This would make the code a bit cleaner.
+      */
+-    ssl_mutex_on(s);
++    if (apr_pool_create(&p, NULL) != APR_SUCCESS) {
++        return NULL;
++    }
++    if (!ssl_mutex_on(s)) {
++        apr_pool_destroy(p);
++        return NULL;
++    }
+     if ((rc = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+-            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, mc->pPool)) != APR_SUCCESS) {
++            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, p)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rc, s,
+                      "Cannot open SSLSessionCache DBM file `%s' for reading "
+                      "(fetch)",
+                      mc->szSessionCacheDataFile);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         return NULL;
+     }
+     rc = apr_dbm_fetch(dbm, dbmkey, &dbmval);
+     if (rc != APR_SUCCESS) {
+         apr_dbm_close(dbm);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         return NULL;
+     }
+     if (dbmval.dptr == NULL || dbmval.dsize <= sizeof(time_t)
+         || dbmval.dsize - sizeof(time_t) > SSL_SESSION_MAX_DER) {
++        if (dbmval.dptr != NULL) {
++            apr_dbm_freedatum(dbm, dbmval);
++        }
+         apr_dbm_close(dbm);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         return NULL;
+     }
+ 
+@@ -258,16 +303,25 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
+     nData = dbmval.dsize-sizeof(time_t);
+     data = malloc(nData);
+     if (data == NULL) {
++        apr_dbm_freedatum(dbm, dbmval);
+         apr_dbm_close(dbm);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         return NULL;
+     }
+     memcpy(data,
+            (char *)dbmval.dptr + sizeof(time_t), nData);
+     memcpy(&expiry, dbmval.dptr, sizeof(time_t));
++    apr_dbm_freedatum(dbm, dbmval);
+ 
+     apr_dbm_close(dbm);
+-    ssl_mutex_off(s);
++    if (!ssl_mutex_off(s)) {
++        apr_pool_destroy(p);
++        OPENSSL_cleanse(data, nData);
++        free(data);
++        return NULL;
++    }
++    apr_pool_destroy(p);
+ 
+     /* make sure the stuff is still not expired */
+     now = time(NULL);
+@@ -291,25 +345,41 @@ void ssl_scache_dbm_remove(server_rec *s, UCHAR *id, int idlen)
+     apr_dbm_t *dbm;
+     apr_datum_t dbmkey;
+     apr_status_t rv;
++    apr_pool_t *p;
++
++    if (id == NULL || idlen <= 0) {
++        return;
++    }
+ 
+     /* create DBM key and values */
+     dbmkey.dptr  = (char *)id;
+     dbmkey.dsize = idlen;
+ 
+     /* and delete it from the DBM file */
+-    ssl_mutex_on(s);
++    if (apr_pool_create(&p, NULL) != APR_SUCCESS) {
++        return;
++    }
++    if (!ssl_mutex_on(s)) {
++        apr_pool_destroy(p);
++        return;
++    }
+     if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+-            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, mc->pPool)) != APR_SUCCESS) {
++            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, p)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                      "Cannot open SSLSessionCache DBM file `%s' for writing "
+                      "(delete)",
+                      mc->szSessionCacheDataFile);
+         ssl_mutex_off(s);
++        apr_pool_destroy(p);
+         return;
+     }
+     apr_dbm_delete(dbm, dbmkey);
+     apr_dbm_close(dbm);
+-    ssl_mutex_off(s);
++    if (!ssl_mutex_off(s)) {
++        apr_pool_destroy(p);
++        return;
++    }
++    apr_pool_destroy(p);
+ 
+     return;
+ }
+@@ -338,9 +408,13 @@ static void ssl_scache_dbm_expire(server_rec *s)
+      * cache entries is done only from time to time
+      */
+     tNow = time(NULL);
+-    ssl_mutex_on(s);
++    if (!ssl_mutex_on(s)) {
++        return;
++    }
+     if (tNow < tLast+sc->session_cache_timeout) {
+-        ssl_mutex_off(s);
++        if (!ssl_mutex_off(s)) {
++            return;
++        }
+         return;
+     }
+     tLast = tNow;
+@@ -360,8 +434,7 @@ static void ssl_scache_dbm_expire(server_rec *s)
+ 
+     for (;;) {
+         /* allocate the key array in a memory sub pool */
+-        apr_pool_create_ex(&p, mc->pPool, NULL, NULL);
+-        if (p == NULL)
++        if (apr_pool_create_ex(&p, NULL, NULL, NULL) != APR_SUCCESS)
+             break;
+         if ((keylist = apr_palloc(p, sizeof(dbmkey)*KEYMAX)) == NULL) {
+             apr_pool_destroy(p);
+@@ -380,11 +453,28 @@ static void ssl_scache_dbm_expire(server_rec *s)
+             apr_pool_destroy(p);
+             break;
+         }
+-        apr_dbm_firstkey(dbm, &dbmkey);
++        rv = apr_dbm_firstkey(dbm, &dbmkey);
++        if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                         "Cannot read first SSL session key while expiring DBM cache");
++        }
++        if (rv != APR_SUCCESS) {
++            dbmkey.dptr = NULL;
++        }
+         while (dbmkey.dptr != NULL) {
+             nElements++;
+             bDelete = FALSE;
+-            apr_dbm_fetch(dbm, dbmkey, &dbmval);
++            dbmval.dptr = NULL;
++            dbmval.dsize = 0;
++            rv = apr_dbm_fetch(dbm, dbmkey, &dbmval);
++            if (rv != APR_SUCCESS) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                             "Cannot fetch SSL session while expiring DBM cache");
++                if (dbmval.dptr != NULL) {
++                    apr_dbm_freedatum(dbm, dbmval);
++                }
++                break;
++            }
+             if (dbmval.dsize <= sizeof(time_t) || dbmval.dptr == NULL)
+                 bDelete = TRUE;
+             else {
+@@ -392,6 +482,9 @@ static void ssl_scache_dbm_expire(server_rec *s)
+                 if (tExpiresAt <= tNow)
+                     bDelete = TRUE;
+             }
++            if (dbmval.dptr != NULL) {
++                apr_dbm_freedatum(dbm, dbmval);
++            }
+             if (bDelete) {
+                 if ((keylist[keyidx].dptr = apr_pmemdup(p, dbmkey.dptr, dbmkey.dsize)) != NULL) {
+                     keylist[keyidx].dsize = dbmkey.dsize;
+@@ -400,13 +493,20 @@ static void ssl_scache_dbm_expire(server_rec *s)
+                         break;
+                 }
+             }
+-            apr_dbm_nextkey(dbm, &dbmkey);
++            rv = apr_dbm_nextkey(dbm, &dbmkey);
++            if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                             "Cannot read next SSL session key while expiring DBM cache");
++            }
++            if (rv != APR_SUCCESS) {
++                dbmkey.dptr = NULL;
++            }
+         }
+         apr_dbm_close(dbm);
+ 
+         /* pass 2: delete expired elements */
+-        if (apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+-                APR_DBM_RWCREATE,SSL_DBM_FILE_MODE, p) != APR_SUCCESS) {
++        if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
++                APR_DBM_RWCREATE,SSL_DBM_FILE_MODE, p)) != APR_SUCCESS) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                          "Cannot re-open SSLSessionCache DBM file `%s' for "
+                          "expiring",
+@@ -426,7 +526,9 @@ static void ssl_scache_dbm_expire(server_rec *s)
+         if (keyidx < KEYMAX)
+             break;
+     }
+-    ssl_mutex_off(s);
++    if (!ssl_mutex_off(s)) {
++        return;
++    }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                  "Inter-Process Session Cache (DBM) Expiry: "
+@@ -439,7 +541,7 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
+ {
+     SSLModConfigRec *mc = myModConfig(r->server);
+     apr_dbm_t *dbm;
+-    apr_datum_t dbmkey;
++    apr_datum_t dbmkey = { NULL, 0 };
+     apr_datum_t dbmval;
+     int nElem;
+     int nSize;
+@@ -448,33 +550,60 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
+ 
+     nElem = 0;
+     nSize = 0;
+-    ssl_mutex_on(r->server);
++    if (!ssl_mutex_on(r->server)) {
++        return;
++    }
+     /*
+      * XXX - Check what pool is to be used - TBD
+      */
+     if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+                                APR_DBM_RWCREATE, SSL_DBM_FILE_MODE,
+-                           mc->pPool)) != APR_SUCCESS) {
++                           p)) != APR_SUCCESS) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "Cannot open SSLSessionCache DBM file `%s' for status "
+                      "retrival",
+                      mc->szSessionCacheDataFile);
+-        ssl_mutex_off(r->server);
++        (void)ssl_mutex_off(r->server);
+         return;
+     }
+-    /*
+-     * XXX - Check the return value of apr_dbm_firstkey, apr_dbm_fetch - TBD
+-     */
+-    apr_dbm_firstkey(dbm, &dbmkey);
+-    for ( ; dbmkey.dptr != NULL; apr_dbm_nextkey(dbm, &dbmkey)) {
+-        apr_dbm_fetch(dbm, dbmkey, &dbmval);
+-        if (dbmval.dptr == NULL)
+-            continue;
+-        nElem += 1;
+-        nSize += dbmval.dsize;
++    rv = apr_dbm_firstkey(dbm, &dbmkey);
++    if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "Cannot read first SSL session key while reporting DBM cache");
++    }
++    if (rv != APR_SUCCESS) {
++        dbmkey.dptr = NULL;
++    }
++    while (dbmkey.dptr != NULL) {
++        dbmval.dptr = NULL;
++        dbmval.dsize = 0;
++        rv = apr_dbm_fetch(dbm, dbmkey, &dbmval);
++        if (rv != APR_SUCCESS) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "Cannot fetch SSL session while reporting DBM cache");
++            if (dbmval.dptr != NULL) {
++                apr_dbm_freedatum(dbm, dbmval);
++            }
++            break;
++        }
++        if (dbmval.dptr != NULL) {
++            nElem += 1;
++            nSize += dbmval.dsize;
++            apr_dbm_freedatum(dbm, dbmval);
++        }
++        rv = apr_dbm_nextkey(dbm, &dbmkey);
++        if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "Cannot read next SSL session key while reporting DBM cache");
++        }
++        if (rv != APR_SUCCESS) {
++            dbmkey.dptr = NULL;
++        }
+     }
+     apr_dbm_close(dbm);
+-    ssl_mutex_off(r->server);
++    if (!ssl_mutex_off(r->server)) {
++        return;
++    }
+     if (nSize > 0 && nElem > 0)
+         nAverage = nSize / nElem;
+     else
+diff --git a/modules/ssl/ssl_scache_shmcb.c b/modules/ssl/ssl_scache_shmcb.c
+index e5d004f..b87583d 100644
+--- a/modules/ssl/ssl_scache_shmcb.c
++++ b/modules/ssl/ssl_scache_shmcb.c
+@@ -24,6 +24,8 @@
+  *  Session Cache via Shared Memory (Cyclic Buffer Variant)
+  */
+ 
++#include <limits.h>
++
+ #include "ssl_private.h"
+ 
+ /* 
+@@ -163,7 +165,11 @@ static void shmcb_cyclic_ntoc_memcpy(unsigned int buf_size, unsigned char *data,
+                                      unsigned int dest_offset, unsigned char *src,
+                                      unsigned int src_len)
+ {
+-    if (dest_offset + src_len < buf_size)
++    if (dest_offset >= buf_size || src_len > buf_size ||
++        src_len > UINT_MAX - dest_offset) {
++        return;
++    }
++    if (dest_offset + src_len <= buf_size)
+         /* It be copied all in one go */
+         memcpy(data + dest_offset, src, src_len);
+     else {
+@@ -179,7 +185,11 @@ static void shmcb_cyclic_cton_memcpy(unsigned int buf_size, unsigned char *dest,
+                                      unsigned char *data, unsigned int src_offset,
+                                      unsigned int src_len)
+ {
+-    if (src_offset + src_len < buf_size)
++    if (src_offset >= buf_size || src_len > buf_size ||
++        src_len > UINT_MAX - src_offset) {
++        return;
++    }
++    if (src_offset + src_len <= buf_size)
+         /* It be copied all in one go */
+         memcpy(dest, data + src_offset, src_len);
+     else {
+@@ -529,6 +539,25 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
+  * Subcache-level cache operations 
+  */
+ 
++static void shmcb_subcache_reset(SHMCBSubcache *subcache)
++{
++    subcache->idx_pos = 0;
++    subcache->idx_used = 0;
++    subcache->data_pos = 0;
++    subcache->data_used = 0;
++}
++
++static int shmcb_subcache_valid(const SHMCBHeader *header,
++                                const SHMCBSubcache *subcache)
++{
++    return header && subcache && header->index_num > 0 &&
++           header->subcache_data_size > 0 &&
++           subcache->idx_pos < header->index_num &&
++           subcache->idx_used <= header->index_num &&
++           subcache->data_pos < header->subcache_data_size &&
++           subcache->data_used <= header->subcache_data_size;
++}
++
+ static void shmcb_subcache_expire(server_rec *s, SHMCBHeader *header,
+                                   SHMCBSubcache *subcache)
+ {
+@@ -537,8 +566,20 @@ static void shmcb_subcache_expire(server_rec *s, SHMCBHeader *header,
+     unsigned int new_idx_pos = subcache->idx_pos;
+     SHMCBIndex *idx = NULL;
+ 
++    if (!shmcb_subcache_valid(header, subcache)) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                     "shmcb_subcache_expire invalid shared-memory bounds");
++        return;
++    }
+     while (loop < subcache->idx_used) {
+         idx = SHMCB_INDEX(subcache, new_idx_pos);
++        if (idx->data_pos >= header->subcache_data_size ||
++            idx->data_used > header->subcache_data_size) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                         "shmcb_subcache_expire invalid index data bounds");
++            shmcb_subcache_reset(subcache);
++            return;
++        }
+         if (idx->expires > now)
+             /* it hasn't expired yet, we're done iterating */
+             break;
+@@ -559,6 +600,10 @@ static void shmcb_subcache_expire(server_rec *s, SHMCBHeader *header,
+         unsigned int diff = SHMCB_CYCLIC_SPACE(subcache->data_pos,
+                                                idx->data_pos,
+                                                header->subcache_data_size);
++        if (diff > subcache->data_used) {
++            shmcb_subcache_reset(subcache);
++            return;
++        }
+         /* Adjust the indexes */
+         subcache->idx_used -= loop;
+         subcache->idx_pos = new_idx_pos;
+@@ -579,6 +624,12 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
+     unsigned int new_offset, new_idx;
+     SHMCBIndex *idx;
+ 
++    /* Sanity check the shared metadata before using cyclic offsets. */
++    if (!shmcb_subcache_valid(header, subcache)) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                     "shmcb_subcache_store invalid shared-memory bounds");
++        return FALSE;
++    }
+     /* Sanity check the input */
+     if ((data_len > header->subcache_data_size) || (data_len > SSL_SESSION_MAX_DER)) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+@@ -589,6 +640,9 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
+ 
+     /* If there are entries to expire, ditch them first. */
+     shmcb_subcache_expire(s, header, subcache);
++    if (!shmcb_subcache_valid(header, subcache)) {
++        return FALSE;
++    }
+ 
+     /* Loop until there is enough space to insert */
+     if (header->subcache_data_size - subcache->data_used < data_len
+@@ -613,8 +667,19 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
+             }
+             /* Adjust the data */
+             idx2 = SHMCB_INDEX(subcache, subcache->idx_pos);
+-            subcache->data_used -= SHMCB_CYCLIC_SPACE(idx->data_pos, idx2->data_pos,
+-                                                      header->subcache_data_size);
++            if (idx->data_pos >= header->subcache_data_size ||
++                idx2->data_pos >= header->subcache_data_size ||
++                idx->data_used > subcache->data_used) {
++                return FALSE;
++            }
++            {
++                unsigned int diff = SHMCB_CYCLIC_SPACE(idx->data_pos,
++                    idx2->data_pos, header->subcache_data_size);
++                if (diff > subcache->data_used) {
++                    return FALSE;
++                }
++                subcache->data_used -= diff;
++            }
+             subcache->data_pos = idx2->data_pos;
+             /* Stats */
+             header->stat_scrolled++;
+diff --git a/modules/ssl/ssl_util_ssl.c b/modules/ssl/ssl_util_ssl.c
+index 199aa03..c2344c1 100644
+--- a/modules/ssl/ssl_util_ssl.c
++++ b/modules/ssl/ssl_util_ssl.c
+@@ -389,6 +389,9 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
+     int data_len;
+ 
+     xsn = X509_get_subject_name(xs);
++    if (!xsn) {
++        return FALSE;
++    }
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+     for (i = 0; i < sk_X509_NAME_ENTRY_num((STACK_OF(X509_NAME_ENTRY) *)
+                                            X509_NAME_get_entries(xsn)); i++) {
+@@ -402,7 +405,7 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
+         if (nid == NID_commonName) {
+             data_ptr = X509_NAME_ENTRY_get_data_ptr(xsne);
+             data_len = X509_NAME_ENTRY_get_data_len(xsne);
+-            if (data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
++            if (!data_ptr || data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
+                 return FALSE;
+             }
+             *cppCN = apr_palloc(p, (apr_size_t)data_len + 1);
+@@ -558,9 +561,20 @@ char *SSL_SESSION_id2sz(unsigned char *id, int idlen,
+     char *cp;
+     int n;
+ 
++    if (!str || strsize <= 0) {
++        return NULL;
++    }
++    str[0] = NUL;
++    if (!id || idlen <= 0) {
++        return str;
++    }
++
+     cp = str;
+     for (n = 0; n < idlen && n < SSL_MAX_SSL_SESSION_ID_LENGTH; n++) {
+-        apr_snprintf(cp, strsize - (cp-str), "%02X", id[n]);
++        if ((size_t)(cp - str) + 3 > (size_t)strsize) {
++            break;
++        }
++        apr_snprintf(cp, strsize - (int)(cp-str), "%02X", id[n]);
+         cp += 2;
+     }
+     *cp = NUL;
+diff --git a/os/unix/unixd.c b/os/unix/unixd.c
+index 795bd7a..dd887d7 100644
+--- a/os/unix/unixd.c
++++ b/os/unix/unixd.c
+@@ -33,6 +33,7 @@
+ #ifdef HAVE_SYS_RESOURCE_H
+ #include <sys/resource.h>
+ #endif
++#include <errno.h>
+ /* XXX */
+ #include <sys/stat.h>
+ #ifdef HAVE_UNISTD_H
+@@ -323,6 +324,8 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+     /* If your platform doesn't define rlim_t then typedef it in ap_config.h */
+     rlim_t cur = 0;
+     rlim_t max = 0;
++    char *end;
++    apr_int64_t parsed;
+ 
+     *plimit = (struct rlimit *)apr_pcalloc(cmd->pool, sizeof(**plimit));
+     limit = *plimit;
+@@ -338,7 +341,17 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+             cur = limit->rlim_max;
+         }
+         else {
+-            cur = atol(str);
++            errno = 0;
++            parsed = apr_strtoi64(str, &end, 10);
++            if (errno || end == str || *end || parsed < 0 ||
++                (sizeof(rlim_t) < sizeof(parsed) &&
++                 (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
++                             "Invalid limit value for %s: %s",
++                             cmd->cmd->name, str);
++                return;
++            }
++            cur = (rlim_t)parsed;
+         }
+     }
+     else {
+@@ -348,7 +361,17 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+     }
+ 
+     if (arg2 && (str = ap_getword_conf(cmd->pool, &arg2))) {
+-        max = atol(str);
++        errno = 0;
++        parsed = apr_strtoi64(str, &end, 10);
++        if (errno || end == str || *end || parsed < 0 ||
++            (sizeof(rlim_t) < sizeof(parsed) &&
++             (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
++                         "Invalid maximum limit for %s: %s",
++                         cmd->cmd->name, str);
++            return;
++        }
++        max = (rlim_t)parsed;
+     }
+ 
+     /* if we aren't running as root, cannot increase max */
+diff --git a/server/core.c b/server/core.c
+index 68bae8a..d8b5ca7 100644
+--- a/server/core.c
++++ b/server/core.c
+@@ -3050,13 +3050,14 @@ static const char *set_limit_xml_req_body(cmd_parms *cmd, void *conf_,
+ {
+     core_dir_config *conf = conf_;
+     const char *err = ap_check_cmd_context(cmd, NOT_IN_LIMIT);
++    char *endptr;
+ 
+     if (err != NULL) {
+         return err;
+     }
+ 
+-    conf->limit_xml_body = atol(arg);
+-    if (conf->limit_xml_body < 0)
++    if (apr_strtoff(&conf->limit_xml_body, arg, &endptr, 10) != APR_SUCCESS ||
++        *endptr != '\0' || conf->limit_xml_body < 0)
+         return "LimitXMLRequestBody requires a non-negative integer.";
+ 
+     return NULL;
+diff --git a/server/core_filters.c b/server/core_filters.c
+index 57bb365..062ff92 100644
+--- a/server/core_filters.c
++++ b/server/core_filters.c
+@@ -802,16 +802,22 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
+                             ap_log_cerror(APLOG_MARK, APLOG_ERR, rv,
+                                           c, "core_output_filter:"
+                                           " Error reading from bucket.");
+-                            return HTTP_INTERNAL_SERVER_ERROR;
++                            return rv;
+                         }
+                     }
+                 }
+             }
+             if (!ctx->deferred_write_pool) {
+-                apr_pool_create(&ctx->deferred_write_pool, c->pool);
++                rv = apr_pool_create(&ctx->deferred_write_pool, c->pool);
++                if (rv != APR_SUCCESS) {
++                    return rv;
++                }
+                 apr_pool_tag(ctx->deferred_write_pool, "deferred_write");
+             }
+-            ap_save_brigade(f, &ctx->b, &b, ctx->deferred_write_pool);
++            rv = ap_save_brigade(f, &ctx->b, &b, ctx->deferred_write_pool);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
+ 
+             return APR_SUCCESS;
+         }
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index f374799..ea06bf9 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -720,12 +720,16 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
+         /* Add work to pollset. These are always read events */
+         rc = apr_pollset_add(event_pollset, &cs->pfd);
+ 
+-        apr_thread_mutex_unlock(timeout_mutex);
+-
+         if (rc != APR_SUCCESS) {
++            APR_RING_REMOVE(cs, timeout_list);
++            cs->state = CONN_STATE_LINGER;
++            apr_thread_mutex_unlock(timeout_mutex);
+             ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
+                          "process_socket: apr_pollset_add failure");
+-            AP_DEBUG_ASSERT(rc == APR_SUCCESS);
++            ap_lingering_close(c);
++            apr_pool_clear(p);
++            ap_push_pool(worker_queue_info, p);
++            return 0;
+         }
+     }
+     return 1;
+@@ -896,7 +900,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+                      "creation of the timeout mutex failed.  Attempting to "
+                      "shutdown process gracefully");
+         signal_threads(ST_GRACEFUL);
+-        return NULL;
++        goto listener_shutdown;
+     }
+ 
+     APR_RING_INIT(&timeout_head, conn_state_t, timeout_list);
+@@ -910,7 +914,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+                      "apr_pollset_create with Thread Safety failed. "
+                      "Attempting to shutdown process gracefully");
+         signal_threads(ST_GRACEFUL);
+-        return NULL;
++        goto listener_shutdown;
+     }
+ 
+     for (lr = ap_listeners; lr != NULL; lr = lr->next) {
+@@ -926,7 +930,13 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+         pfd.client_data = pt;
+ 
+         apr_socket_opt_set(pfd.desc.s, APR_SO_NONBLOCK, 1);
+-        apr_pollset_add(event_pollset, &pfd);
++        rc = apr_pollset_add(event_pollset, &pfd);
++        if (rc != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
++                         "apr_pollset_add listener failed");
++            signal_threads(ST_GRACEFUL);
++            goto listener_shutdown;
++        }
+     }
+ 
+     /* Unblock the signal used to wake this thread up, and set a handler for
+@@ -1002,18 +1012,23 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+                     /* create a new transaction pool for each accepted socket */
+                     apr_allocator_t *allocator;
+ 
+-                    apr_allocator_create(&allocator);
++                    rc = apr_allocator_create(&allocator);
++                    if (rc != APR_SUCCESS) {
++                        signal_threads(ST_GRACEFUL);
++                        goto listener_shutdown;
++                    }
+                     apr_allocator_max_free_set(allocator,
+                                                ap_max_mem_free);
+-                    apr_pool_create_ex(&ptrans, pconf, NULL, allocator);
+-                    apr_allocator_owner_set(allocator, ptrans);
+-                    if (ptrans == NULL) {
++                    rc = apr_pool_create_ex(&ptrans, pconf, NULL, allocator);
++                    if (rc != APR_SUCCESS || ptrans == NULL) {
++                        apr_allocator_destroy(allocator);
+                         ap_log_error(APLOG_MARK, APLOG_CRIT, rc,
+                                      ap_server_conf,
+                                      "Failed to create transaction pool");
+                         signal_threads(ST_GRACEFUL);
+-                        return NULL;
++                        goto listener_shutdown;
+                     }
++                    apr_allocator_owner_set(allocator, ptrans);
+                 }
+                 else {
+                     ptrans = recycled_pool;
+@@ -1081,6 +1096,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+ 
+             if (!get_worker(&have_idle_worker)) {
+                 apr_thread_mutex_lock(timeout_mutex);
++                cs->state = CONN_STATE_CHECK_REQUEST_LINE_READABLE;
+                 APR_RING_INSERT_HEAD(&timeout_head, cs,
+                                      conn_state_t, timeout_list);
+                 break;
+@@ -1098,6 +1114,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+ 
+     }     /* listener main loop */
+ 
++listener_shutdown:
+     ap_close_listeners();
+     ap_queue_term(worker_queue);
+     apr_atomic_xchg32(&dying, 1);
+@@ -1395,8 +1412,10 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
+             ++iter;
+         }
+         if (!apr_atomic_cas32(&listener_exited, 0, 0)) {
+-            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
+-                         "the listener thread didn't exit");
++            ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
++                         "the listener thread didn't exit; terminating child "
++                         "without clearing its live pools");
++            _exit(APEXIT_CHILDSICK);
+         }
+         else {
+             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+@@ -1652,6 +1671,14 @@ static int make_child(server_rec * s, int slot)
+         clean_child_exit(0);
+     }
+     /* else */
++    if (ap_scoreboard_image->parent[slot].pid != 0) {
++        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
++                     "taking over scoreboard slot from %" APR_PID_T_FMT "%s",
++                     ap_scoreboard_image->parent[slot].pid,
++                     ap_scoreboard_image->parent[slot].quiescing ?
++                         " (quiescing)" : "");
++        ap_register_extra_mpm_process(ap_scoreboard_image->parent[slot].pid);
++    }
+     ap_scoreboard_image->parent[slot].quiescing = 0;
+     ap_scoreboard_image->parent[slot].pid = pid;
+     return 0;
+diff --git a/server/mpm/mpmt_os2/mpmt_os2.c b/server/mpm/mpmt_os2/mpmt_os2.c
+index b3a83c4..5de7a61 100644
+--- a/server/mpm/mpmt_os2/mpmt_os2.c
++++ b/server/mpm/mpmt_os2/mpmt_os2.c
+@@ -264,7 +264,10 @@ static char master_main()
+             return FALSE;
+         }
+ 
+-        ap_init_scoreboard(sb_mem);
++        if (ap_init_scoreboard(sb_mem) != APR_SUCCESS) {
++            DosFreeMem(sb_mem);
++            return FALSE;
++        }
+     }
+ 
+     ap_scoreboard_image->global->restart_time = apr_time_now();
+diff --git a/server/mpm/mpmt_os2/mpmt_os2_child.c b/server/mpm/mpmt_os2/mpmt_os2_child.c
+index bc31331..a7c7dfd 100644
+--- a/server/mpm/mpmt_os2/mpmt_os2_child.c
++++ b/server/mpm/mpmt_os2/mpmt_os2_child.c
+@@ -132,7 +132,11 @@ void ap_mpm_child_main(apr_pool_t *pconf)
+     }
+ 
+     ap_calc_scoreboard_size();
+-    ap_init_scoreboard(sb_mem);
++    if (ap_init_scoreboard(sb_mem) != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, ap_server_conf,
++                     "scoreboard image allocation failed in child");
++        clean_child_exit(APEXIT_CHILDFATAL);
++    }
+ 
+     /* Gain access to the accpet mutex */
+     rc = DosOpenMutexSem(NULL, &ap_mpm_accept_mutex);
+diff --git a/server/mpm/winnt/mpm_winnt.c b/server/mpm/winnt/mpm_winnt.c
+index d951317..25b8b14 100644
+--- a/server/mpm/winnt/mpm_winnt.c
++++ b/server/mpm/winnt/mpm_winnt.c
+@@ -393,7 +393,11 @@ static void get_handles_from_parent(server_rec *s, HANDLE *child_exit_event,
+     /* We must 'initialize' the scoreboard to relink all the
+      * process-local pointer arrays into the shared memory block.
+      */
+-    ap_init_scoreboard(sb_shared);
++    if (ap_init_scoreboard(sb_shared) != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
++                     "Child %lu: Unable to allocate scoreboard image", my_pid);
++        exit(APEXIT_CHILDINIT);
++    }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
+                  "Child %lu: Retrieved our scoreboard from the parent.", my_pid);
+diff --git a/server/mpm_common.c b/server/mpm_common.c
+index 080663c..faf47f0 100644
+--- a/server/mpm_common.c
++++ b/server/mpm_common.c
+@@ -90,6 +90,12 @@ void ap_register_extra_mpm_process(pid_t pid)
+ {
+     extra_process_t *p = (extra_process_t *)malloc(sizeof(extra_process_t));
+ 
++    if (p == NULL) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, ap_server_conf,
++                     "Unable to track exiting MPM child process");
++        return;
++    }
++
+     p->next = extras;
+     p->pid = pid;
+     extras = p;
+@@ -264,7 +270,9 @@ void ap_reclaim_child_processes(int terminate)
+             extra_process_t *next = cur_extra->next;
+ 
+             if (reclaim_one_pid(cur_extra->pid, action_table[cur_action].action)) {
+-                AP_DEBUG_ASSERT(1 == ap_unregister_extra_mpm_process(cur_extra->pid));
++                if (!ap_unregister_extra_mpm_process(cur_extra->pid)) {
++                    AP_DEBUG_ASSERT(0);
++                }
+             }
+             else {
+                 ++not_dead_yet;
+@@ -305,7 +313,9 @@ void ap_relieve_child_processes(void)
+         extra_process_t *next = cur_extra->next;
+ 
+         if (reclaim_one_pid(cur_extra->pid, DO_NOTHING)) {
+-            AP_DEBUG_ASSERT(1 == ap_unregister_extra_mpm_process(cur_extra->pid));
++            if (!ap_unregister_extra_mpm_process(cur_extra->pid)) {
++                AP_DEBUG_ASSERT(0);
++            }
+         }
+         cur_extra = next;
+     }
+@@ -348,13 +358,29 @@ apr_status_t ap_mpm_safe_kill(pid_t pid, int sig)
+     }
+ #else
+     pid_t pg;
++    apr_proc_t proc;
++    apr_status_t rv;
++    apr_exit_why_e why;
++    int status;
+ 
+-    /* Ensure pid sanity. */
++    /* getpgid() alone is not an ownership check: the master and unrelated
++     * helpers can share the same process group. Only signal a direct child. */
+     if (pid < 1) {
+         return APR_EINVAL;
+     }
++    proc.pid = pid;
++    rv = apr_proc_wait(&proc, &status, &why, APR_NOWAIT);
++    if (rv == APR_CHILD_DONE) {
++#ifdef AP_MPM_WANT_PROCESS_CHILD_STATUS
++        ap_process_child_status(&proc, why, status);
++#endif
++        return APR_EINVAL;
++    }
++    if (rv != APR_CHILD_NOTDONE) {
++        return APR_EINVAL;
++    }
+ 
+-    pg = getpgid(pid);    
++    pg = getpgid(pid);
+     if (pg == -1) {
+         /* Process already dead... */
+         return errno;
+diff --git a/server/request.c b/server/request.c
+index e3f5a3b..b6ce950 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1247,6 +1247,12 @@ AP_DECLARE(int) ap_location_walk(request_rec *r)
+ 
+ 
+     entry_uri = r->uri;
++    if (sconf->merge_slashes == AP_CORE_CONFIG_OFF &&
++        ap_strstr_c(entry_uri, "//")) {
++        char *normalized_uri = apr_pstrdup(r->pool, entry_uri);
++        ap_no2slash_ex(normalized_uri, 0);
++        entry_uri = normalized_uri;
++    }
+ 
+     /* If we have an cache->cached location that matches r->uri,
+      * and the vhost's list of locations hasn't changed, we can skip
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index 399eebc..af6a69c 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -113,7 +113,7 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
+     return scoreboard_size;
+ }
+ 
+-void ap_init_scoreboard(void *shared_score)
++apr_status_t ap_init_scoreboard(void *shared_score)
+ {
+     char *more_storage;
+     int i;
+@@ -121,6 +121,11 @@ void ap_init_scoreboard(void *shared_score)
+     ap_calc_scoreboard_size();
+     ap_scoreboard_image =
+         calloc(1, sizeof(scoreboard) + server_limit * sizeof(worker_score *));
++    if (ap_scoreboard_image == NULL) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, NULL,
++                     "cannot allocate scoreboard image");
++        return APR_ENOMEM;
++    }
+     more_storage = shared_score;
+     ap_scoreboard_image->global = (global_score *)more_storage;
+     more_storage += sizeof(global_score);
+@@ -140,6 +145,7 @@ void ap_init_scoreboard(void *shared_score)
+     ap_scoreboard_image->global->server_limit = server_limit;
+     ap_scoreboard_image->global->thread_limit = thread_limit;
+     ap_scoreboard_image->global->lb_limit     = lb_limit;
++    return APR_SUCCESS;
+ }
+ 
+ /**
+@@ -298,7 +304,9 @@ int ap_create_scoreboard(apr_pool_t *p, ap_scoreboard_e sb_type)
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+         memset(sb_shared, 0, scoreboard_size);
+-        ap_init_scoreboard(sb_shared);
++        if (ap_init_scoreboard(sb_shared) != APR_SUCCESS) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+     else
+ #endif
+@@ -311,7 +319,10 @@ int ap_create_scoreboard(apr_pool_t *p, ap_scoreboard_e sb_type)
+                          errno, strerror(errno));
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+-        ap_init_scoreboard(sb_mem);
++        if (ap_init_scoreboard(sb_mem) != APR_SUCCESS) {
++            free(sb_mem);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+     }
+ 
+     ap_scoreboard_image->global->sb_type = scoreboard_type = sb_type;
+@@ -506,10 +517,14 @@ void ap_time_process_request(ap_sb_handle_t *sbh, int status)
+ 
+ AP_DECLARE(worker_score *) ap_get_scoreboard_worker(int x, int y)
+ {
+-    if (!ap_scoreboard_image || x < 0 || x >= server_limit ||
++    if (!ap_scoreboard_image || !ap_scoreboard_image->servers ||
++        x < 0 || x >= server_limit ||
+         y < 0 || y >= thread_limit) {
+         return(NULL); /* Out of range */
+     }
++    if (!ap_scoreboard_image->servers[x]) {
++        return(NULL);
++    }
+     return &ap_scoreboard_image->servers[x][y];
+ }
+ 
+@@ -519,6 +534,9 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
+ {
+     worker_score *ws = ap_get_scoreboard_worker(child_num, thread_num);
+ 
++    if (dest == NULL || ws == NULL) {
++        return;
++    }
+     memcpy(dest, ws, sizeof *ws);
+ 
+     /* For extra safety, NUL-terminate the strings returned, though it
+@@ -530,7 +548,8 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
+ 
+ AP_DECLARE(process_score *) ap_get_scoreboard_process(int x)
+ {
+-    if ((x < 0) || (server_limit < x)) {
++    if (!ap_scoreboard_image || !ap_scoreboard_image->parent ||
++        x < 0 || x >= server_limit) {
+         return(NULL); /* Out of range */
+     }
+     return &ap_scoreboard_image->parent[x];
+@@ -538,12 +557,16 @@ AP_DECLARE(process_score *) ap_get_scoreboard_process(int x)
+ 
+ AP_DECLARE(global_score *) ap_get_scoreboard_global()
+ {
++    if (!ap_scoreboard_image || !ap_scoreboard_image->global) {
++        return NULL;
++    }
+     return ap_scoreboard_image->global;
+ }
+ 
+ AP_DECLARE(lb_score *) ap_get_scoreboard_lb(int lb_num)
+ {
+-    if (((lb_num < 0) || (lb_limit < lb_num))) {
++    if (!ap_scoreboard_image || !ap_scoreboard_image->balancers ||
++        lb_num < 0 || lb_num >= lb_limit) {
+         return(NULL); /* Out of range */
+     }
+     return &ap_scoreboard_image->balancers[lb_num];
+diff --git a/server/util.c b/server/util.c
+index a34b616..d959cb3 100644
+--- a/server/util.c
++++ b/server/util.c
+@@ -1082,8 +1082,8 @@ AP_DECLARE(int) ap_cfg_getline(char *buf, size_t bufsize, ap_configfile_t *cfp)
+             ++src;
+         /* blast trailing whitespace */
+         dst = &src[strlen(src)];
+-        while (--dst >= src && apr_isspace(*dst))
+-            *dst = '\0';
++        while (dst > src && apr_isspace(dst[-1]))
++            *--dst = '\0';
+         /* Zap leading whitespace by shifting */
+         if (src != buf)
+             for (dst = buf; (*dst++ = *src++) != '\0'; )
+@@ -1549,7 +1549,13 @@ AP_DECLARE(char *) ap_escape_shell_cmd(apr_pool_t *p, const char *str)
+     unsigned char *d;
+     const unsigned char *s;
+ 
+-    cmd = apr_palloc(p, 2 * strlen(str) + 1);        /* Be safe */
++    {
++        apr_size_t len = strlen(str);
++        if (len > (APR_SIZE_MAX - 1) / 2) {
++            return NULL;
++        }
++        cmd = apr_palloc(p, 2 * len + 1);        /* Be safe */
++    }
+     d = (unsigned char *)cmd;
+     s = (const unsigned char *)str;
+     for (; *s; ++s) {
+@@ -1755,7 +1761,12 @@ static APR_INLINE unsigned char *c2x(unsigned what, unsigned char prefix,
+ 
+ AP_DECLARE(char *) ap_escape_path_segment(apr_pool_t *p, const char *segment)
+ {
+-    char *copy = apr_palloc(p, 3 * strlen(segment) + 1);
++    apr_size_t len = strlen(segment);
++    char *copy;
++    if (len > (APR_SIZE_MAX - 1) / 3) {
++        return NULL;
++    }
++    copy = apr_palloc(p, 3 * len + 1);
+     const unsigned char *s = (const unsigned char *)segment;
+     unsigned char *d = (unsigned char *)copy;
+     unsigned c;
+@@ -1775,7 +1786,12 @@ AP_DECLARE(char *) ap_escape_path_segment(apr_pool_t *p, const char *segment)
+ 
+ AP_DECLARE(char *) ap_os_escape_path(apr_pool_t *p, const char *path, int partial)
+ {
+-    char *copy = apr_palloc(p, 3 * strlen(path) + 3);
++    apr_size_t len = strlen(path);
++    char *copy;
++    if (len > (APR_SIZE_MAX - 3) / 3) {
++        return NULL;
++    }
++    copy = apr_palloc(p, 3 * len + 3);
+     const unsigned char *s = (const unsigned char *)path;
+     unsigned char *d = (unsigned char *)copy;
+     unsigned c;
+@@ -1806,9 +1822,14 @@ AP_DECLARE(char *) ap_os_escape_path(apr_pool_t *p, const char *path, int partia
+ 
+ AP_DECLARE(char *) ap_escape_html2(apr_pool_t *p, const char *s, int toasc)
+ {
+-    int i, j;
++    apr_size_t i, j;
+     char *x;
+ 
++    /* At most six output bytes are produced for each input byte. */
++    if (strlen(s) > (APR_SIZE_MAX - 1) / 6) {
++        return NULL;
++    }
++
+     /* first, count the number of extra characters */
+     for (i = 0, j = 0; s[i] != '\0'; i++)
+         if (s[i] == '<' || s[i] == '>')
+@@ -1866,7 +1887,13 @@ AP_DECLARE(char *) ap_escape_logitem(apr_pool_t *p, const char *str)
+         return NULL;
+     }
+ 
+-    ret = apr_palloc(p, 4 * strlen(str) + 1); /* Be safe */
++    {
++        apr_size_t len = strlen(str);
++        if (len > (APR_SIZE_MAX - 1) / 4) {
++            return NULL;
++        }
++        ret = apr_palloc(p, 4 * len + 1); /* Be safe */
++    }
+     d = (unsigned char *)ret;
+     s = (const unsigned char *)str;
+     for (; *s; ++s) {
+@@ -2164,7 +2191,7 @@ AP_DECLARE(void) ap_content_type_tolower(char *str)
+  */
+ AP_DECLARE(char *) ap_escape_quotes(apr_pool_t *p, const char *instring)
+ {
+-    int newlen = 0;
++    apr_size_t newlen = 0;
+     const char *inchr = instring;
+     char *outchr, *outstring;
+ 
+@@ -2173,6 +2200,9 @@ AP_DECLARE(char *) ap_escape_quotes(apr_pool_t *p, const char *instring)
+      * string up by an extra byte each time we find an unescaped ".
+      */
+     while (*inchr != '\0') {
++        if (newlen > APR_SIZE_MAX - 3) {
++            return NULL;
++        }
+         newlen++;
+         if (*inchr == '"') {
+             newlen++;
+diff --git a/server/util_pcre.c b/server/util_pcre.c
+index 62cd34f..6d5f209 100644
+--- a/server/util_pcre.c
++++ b/server/util_pcre.c
+@@ -82,7 +82,7 @@ addlength = (preg != NULL && (int)preg->re_erroffset != -1)?
+ if (errbuf_size > 0)
+   {
+   if (addlength > 0 && errbuf_size >= length + addlength)
+-      apr_snprintf(errbuf, sizeof errbuf,
++      apr_snprintf(errbuf, errbuf_size,
+                    "%s%s%-6d", message, addmessage, (int)preg->re_erroffset);
+   else
+     {
+@@ -132,6 +132,8 @@ int nsub;
+ 
+ if ((cflags & AP_REG_ICASE) != 0) options |= PCRE_CASELESS;
+ if ((cflags & AP_REG_NEWLINE) != 0) options |= PCRE_MULTILINE;
++else options |= PCRE_DOLLAR_ENDONLY;
++if ((cflags & AP_REG_DOTALL) != 0) options |= PCRE_DOTALL;
+ 
+ preg->re_pcre = pcre_compile(pattern, options, &errorptr, &erroffset, NULL);
+ preg->re_erroffset = erroffset;
+diff --git a/server/util_script.c b/server/util_script.c
+index 4a6dbfd..12a2047 100644
+--- a/server/util_script.c
++++ b/server/util_script.c
+@@ -24,6 +24,7 @@
+ #if APR_HAVE_STDLIB_H
+ #include <stdlib.h>
+ #endif
++#include <errno.h>
+ 
+ #define CORE_PRIVATE
+ #include "ap_config.h"
+@@ -600,7 +601,17 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
+          * we'll use - otherwise we assume 200 OK.
+          */
+         else if (!strcasecmp(w, "Status")) {
+-            r->status = cgi_status = atoi(l);
++            char *end;
++            apr_int64_t parsed_status;
++            errno = 0;
++            parsed_status = apr_strtoi64(l, &end, 10);
++            if (errno || end == l || parsed_status < 100 ||
++                parsed_status > 599 || (*end && !apr_isspace(*end))) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "Invalid CGI Status header: %s", l);
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
++            r->status = cgi_status = (int)parsed_status;
+             r->status_line = apr_pstrdup(r->pool, l);
+         }
+         else if (!strcasecmp(w, "Location")) {
+diff --git a/server/util_xml.c b/server/util_xml.c
+index dc88b3d..6851fd3 100644
+--- a/server/util_xml.c
++++ b/server/util_xml.c
+@@ -41,6 +41,9 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
+     int result = HTTP_BAD_REQUEST;
+ 
+     parser = apr_xml_parser_create(r->pool);
++    if (!parser) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     brigade = apr_brigade_create(r->pool, r->connection->bucket_alloc);
+ 
+     seen_eos = 0;
+@@ -79,6 +82,10 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
+                 goto read_error;
+             }
+ 
++            if (len > APR_SIZE_MAX - total_read) {
++                result = HTTP_REQUEST_ENTITY_TOO_LARGE;
++                goto read_error;
++            }
+             total_read += len;
+             if (limit_xml_body && total_read > limit_xml_body) {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+diff --git a/srclib/apr-util/crypto/apr_crypto_openssl.c b/srclib/apr-util/crypto/apr_crypto_openssl.c
+index 97e6008..2cd229f 100644
+--- a/srclib/apr-util/crypto/apr_crypto_openssl.c
++++ b/srclib/apr-util/crypto/apr_crypto_openssl.c
+@@ -735,6 +735,10 @@ static apr_status_t crypto_block_decrypt(unsigned char **out,
+         *out = buffer;
+     }
+ 
++    if (!ctx->cipherCtx) {
++        return APR_EINIT;
++    }
++
+ #if CRYPT_OPENSSL_CONST_BUFFERS
+     if (!EVP_DecryptUpdate(&ctx->cipherCtx, *out, &outl, in, inlen)) {
+ #else
+diff --git a/support/ab.c b/support/ab.c
+index 75e90d8..f83722d 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -147,6 +147,7 @@
+ #endif
+ #if APR_HAVE_STDLIB_H
+ #include <stdlib.h>
++#include <limits.h>
+ #endif
+ #if APR_HAVE_UNISTD_H
+ #include <unistd.h> /* for getpid() */
+@@ -442,24 +443,6 @@ static void ssl_state_cb(const SSL *s, int w, int r)
+     }
+ }
+ 
+-#ifndef RAND_MAX
+-#define RAND_MAX INT_MAX
+-#endif
+-
+-static int ssl_rand_choosenum(int l, int h)
+-{
+-    int i;
+-    char buf[50];
+-
+-    srand((unsigned int)time(NULL));
+-    apr_snprintf(buf, sizeof(buf), "%.0f",
+-                 (((double)(rand()%RAND_MAX)/RAND_MAX)*(h-l)));
+-    i = atoi(buf)+1;
+-    if (i < l) i = l;
+-    if (i > h) i = h;
+-    return i;
+-}
+-
+ static void ssl_rand_seed(void)
+ {
+     if (RAND_poll() != 1) {
+@@ -608,8 +591,12 @@ static void ssl_proceed_handshake(struct connection *c)
+             do_next = 0;
+             break;
+         case SSL_ERROR_WANT_WRITE:
+-            /* Try again */
+-            do_next = 1;
++            new_pollfd.desc_type = APR_POLL_SOCKET;
++            new_pollfd.reqevents = APR_POLLOUT;
++            new_pollfd.desc.s = c->aprsock;
++            new_pollfd.client_data = c;
++            apr_pollset_add(readbits, &new_pollfd);
++            do_next = 0;
+             break;
+         case SSL_ERROR_WANT_CONNECT:
+         case SSL_ERROR_SSL:
+@@ -659,15 +646,25 @@ static void write_request(struct connection * c)
+ 
+ #ifdef USE_SSL
+         if (c->ssl) {
+-            apr_size_t e_ssl;
+-            e_ssl = SSL_write(c->ssl,request + c->rwrote, l);
+-            if (e_ssl != l) {
++            int e_ssl = SSL_write(c->ssl, request + c->rwrote,
++                                  (int)(l > INT_MAX ? INT_MAX : l));
++            if (e_ssl <= 0) {
++                int ssl_error = SSL_get_error(c->ssl, e_ssl);
++                if (ssl_error == SSL_ERROR_WANT_WRITE) {
++                    apr_pollfd_t pollfd;
++                    pollfd.desc_type = APR_POLL_SOCKET;
++                    pollfd.reqevents = APR_POLLOUT;
++                    pollfd.desc.s = c->aprsock;
++                    pollfd.client_data = c;
++                    apr_pollset_add(readbits, &pollfd);
++                    return;
++                }
+                 BIO_printf(bio_err, "SSL write failed - closing connection\n");
+                 ERR_print_errors(bio_err);
+-                close_connection (c);
++                close_connection(c);
+                 return;
+             }
+-            l = e_ssl;
++            l = (apr_size_t)e_ssl;
+             e = APR_SUCCESS;
+         }
+         else
+@@ -687,6 +684,12 @@ static void write_request(struct connection * c)
+ 
+     c->state = STATE_READ;
+     c->endwrite = lasttime = apr_time_now();
++    {
++        apr_pollfd_t remove_pollfd;
++        remove_pollfd.desc_type = APR_POLL_SOCKET;
++        remove_pollfd.desc.s = c->aprsock;
++        apr_pollset_remove(readbits, &remove_pollfd);
++    }
+     {
+         apr_pollfd_t new_pollfd;
+         new_pollfd.desc_type = APR_POLL_SOCKET;
+@@ -1688,7 +1691,12 @@ static void test(void)
+      * Combine headers and (optional) post file into one contineous buffer
+      */
+     if (posting >= 1) {
+-        char *buff = malloc(postlen + reqlen + 1);
++        char *buff;
++        if (postlen > APR_SIZE_MAX - reqlen - 1) {
++            fprintf(stderr, "request buffer size overflow\n");
++            return;
++        }
++        buff = malloc(postlen + reqlen + 1);
+         if (!buff) {
+             fprintf(stderr, "error creating request buffer: out of memory\n");
+             return;
+@@ -2144,12 +2152,14 @@ int main(int argc, const char * const argv[])
+                 break;
+             case 'g':
+                 gnuplot = strdup(optarg);
++                if (!gnuplot) err("out of memory\n");
+                 break;
+             case 'd':
+                 percentile = 0;
+                 break;
+             case 'e':
+                 csvperc = strdup(optarg);
++                if (!csvperc) err("out of memory\n");
+                 break;
+             case 'S':
+                 confidence = 0;
+@@ -2287,6 +2297,7 @@ int main(int argc, const char * const argv[])
+ #ifdef USE_SSL
+             case 'Z':
+                 ssl_cipher = strdup(optarg);
++                if (!ssl_cipher) err("out of memory\n");
+                 break;
+             case 'f':
+                 if (strncasecmp(optarg, "ALL", 3) == 0) {
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 5ea88cc..08ecfc0 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -36,0 +37 @@
++#include <signal.h>
+@@ -108 +109 @@ static int delcount;    /* file deletion count for nice mode */
+-static int interrupted; /* flag: true if SIGINT or SIGTERM occurred */
++static volatile sig_atomic_t interrupted; /* SIGINT or SIGTERM received */
+@@ -293 +294 @@ static void delete_entry(char *path, char *basename, apr_pool_t *pool)
+-static int process_dir(char *path, apr_pool_t *pool)
++static int process_dir(char *path, apr_pool_t *pool, int depth)
+@@ -305 +306 @@ static int process_dir(char *path, apr_pool_t *pool)
+-    APR_RING_ENTRY(_direntry) anchor;
++    DIRENTRY anchor;
+@@ -311,2 +312,11 @@ static int process_dir(char *path, apr_pool_t *pool)
+-    APR_RING_INIT(&anchor, _direntry, link);
+-    apr_pool_create(&p, pool);
++    if (depth >= 64) {
++        if (errfile) {
++            apr_file_printf(errfile, "directory nesting exceeds 64 levels\n");
++        }
++        return 1;
++    }
++
++    APR_RING_INIT(&anchor.link, _direntry, link);
++    if (apr_pool_create(&p, pool) != APR_SUCCESS) {
++        return 1;
++    }
+@@ -318,0 +329 @@ static int process_dir(char *path, apr_pool_t *pool)
++        apr_pool_destroy(p);
+@@ -328 +339 @@ static int process_dir(char *path, apr_pool_t *pool)
+-        APR_RING_INSERT_TAIL(&anchor, d, _direntry, link);
++        APR_RING_INSERT_TAIL(&anchor.link, d, _direntry, link);
+@@ -333,0 +345 @@ static int process_dir(char *path, apr_pool_t *pool)
++        apr_pool_destroy(p);
+@@ -339,2 +351,2 @@ static int process_dir(char *path, apr_pool_t *pool)
+-    for (d = APR_RING_FIRST(&anchor);
+-         !interrupted && d != APR_RING_SENTINEL(&anchor, _direntry, link);
++    for (d = APR_RING_FIRST(&anchor.link);
++         !interrupted && d != APR_RING_SENTINEL(&anchor.link, _direntry, link);
+@@ -381 +393,2 @@ static int process_dir(char *path, apr_pool_t *pool)
+-            return 1;
++            apr_pool_destroy(p);
++        return 1;
+@@ -387,2 +400,3 @@ static int process_dir(char *path, apr_pool_t *pool)
+-            if (process_dir(d->basename, pool)) {
+-                return 1;
++            if (process_dir(d->basename, pool, depth + 1)) {
++                apr_pool_destroy(p);
++        return 1;
+@@ -451,0 +466 @@ static int process_dir(char *path, apr_pool_t *pool)
++        apr_pool_destroy(p);
+@@ -593,0 +609 @@ static int process_dir(char *path, apr_pool_t *pool)
++        apr_pool_destroy(p);
+@@ -781,6 +797,24 @@ static void log_pid(apr_pool_t *pool, const char *pidfilename, apr_file_t **pidf
+-
+-    if (APR_SUCCESS == (status = apr_file_open(pidfile, pidfilename,
+-                APR_FOPEN_WRITE | APR_FOPEN_CREATE | APR_FOPEN_TRUNCATE |
+-                APR_FOPEN_DELONCLOSE, APR_FPROT_UREAD | APR_FPROT_UWRITE |
+-                APR_FPROT_GREAD | APR_FPROT_WREAD, pool))) {
+-        apr_file_printf(*pidfile, "%" APR_PID_T_FMT APR_EOL_STR, mypid);
++    const char *tmpname = apr_psprintf(pool, "%s.tmp.%ld", pidfilename,
++                                       (long)mypid);
++
++    status = apr_file_open(pidfile, tmpname,
++                           APR_FOPEN_WRITE | APR_FOPEN_CREATE | APR_FOPEN_EXCL,
++                           APR_FPROT_UREAD | APR_FPROT_UWRITE, pool);
++    if (status == APR_SUCCESS) {
++        status = apr_file_printf(*pidfile, "%" APR_PID_T_FMT APR_EOL_STR,
++                                 mypid);
++        if (status == APR_SUCCESS) {
++            status = apr_file_close(*pidfile);
++            *pidfile = NULL;
++        }
++        else {
++            apr_file_close(*pidfile);
++            *pidfile = NULL;
++        }
++        if (status == APR_SUCCESS) {
++            status = apr_file_rename(tmpname, pidfilename, pool);
++        }
++        if (status == APR_SUCCESS) {
++            return;
++        }
++        apr_file_remove(tmpname, pool);
+@@ -788 +822 @@ static void log_pid(apr_pool_t *pool, const char *pidfilename, apr_file_t **pidf
+-    else {
++    if (status != APR_SUCCESS) {
+@@ -943 +977 @@ int main(int argc, const char * const argv[])
+-        status = apr_getopt(o, "iDnvrtd:l:L:p:P:" USER_OPT, &opt, &arg);
++        status = apr_getopt(o, "iDnvrtd:l:p:P:" USER_OPT, &opt, &arg);
+@@ -1000,3 +1034,10 @@ int main(int argc, const char * const argv[])
+-                repeat = apr_atoi64(arg);
+-                repeat *= SECS_PER_MIN;
+-                repeat *= APR_USEC_PER_SEC;
++                {
++                    char *end;
++                    apr_int64_t minutes = apr_strtoi64(arg, &end, 10);
++                    if (end == arg || *end != '\0' || minutes <= 0 ||
++                        minutes > APR_INT64_MAX /
++                                 (SECS_PER_MIN * APR_USEC_PER_SEC)) {
++                        usage("invalid daemon interval");
++                    }
++                    repeat = minutes * SECS_PER_MIN * APR_USEC_PER_SEC;
++                }
+@@ -1125,2 +1166,2 @@ int main(int argc, const char * const argv[])
+-        if (pidfilename) {
+-            apr_file_close(pidfile); /* delete original pidfile only in parent */
++        if (pidfile) {
++            apr_file_close(pidfile); /* release the parent's PID file handle */
+@@ -1203 +1244 @@ int main(int argc, const char * const argv[])
+-            if (!process_dir(path, instance) && !interrupted) {
++            if (!process_dir(path, instance, 0) && !interrupted) {
+diff --git a/support/htdbm.c b/support/htdbm.c
+index 3efbb20..242eaba 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -43,6 +43,7 @@
+ #include <strings.h>
+ #endif
+ #include <time.h>
++#include <signal.h>
+ 
+ #if APR_CHARSET_EBCDIC
+ #include "apr_xlate.h"
+@@ -130,11 +131,12 @@ static void htdbm_terminate(htdbm_t *htdbm)
+     htdbm->dbm = NULL;
+ }
+ 
+-static void htdbm_interrupted(void)
++static volatile sig_atomic_t interrupted;
++
++static void htdbm_interrupted(int sig)
+ {
+-    htdbm_terminate(h);
+-    fprintf(stderr, "htdbm Interrupted !\n");
+-    exit(ERR_INTERRUPTED);
++    (void)sig;
++    interrupted = 1;
+ }
+ 
+ static apr_status_t htdbm_init(apr_pool_t **pool, htdbm_t **hdbm)
+@@ -145,7 +147,7 @@ static apr_status_t htdbm_init(apr_pool_t **pool, htdbm_t **hdbm)
+ #endif
+ 
+     apr_pool_create( pool, NULL);
+-    apr_signal(SIGINT, (void (*)(int)) htdbm_interrupted);
++    apr_signal(SIGINT, htdbm_interrupted);
+ 
+     (*hdbm) = (htdbm_t *)apr_pcalloc(*pool, sizeof(htdbm_t));
+     (*hdbm)->pool = *pool;
+@@ -230,7 +232,7 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
+     key.dsize = strlen(htdbm->username);
+     if (!apr_dbm_exists(htdbm->dbm, key))
+         return APR_ENOENT;
+-    if (apr_dbm_fetch(htdbm->dbm, key, &val) != APR_SUCCESS)
++    if (apr_dbm_fetch(htdbm->dbm, key, &val) != APR_SUCCESS || !val.dptr)
+         return APR_ENOENT;
+     rec = apr_pstrndup(htdbm->pool, val.dptr, val.dsize);
+     apr_dbm_freedatum(htdbm->dbm, val);
+@@ -545,8 +547,13 @@ int main(int argc, const char * const argv[])
+         if (htdbm_valid_username(h) != APR_SUCCESS)
+             exit(ERR_BADUSER);
+     }
+-    if (pwd_supplied)
++    if (pwd_supplied) {
++        if (strlen(argv[i+2]) > MAX_STRING_LEN - 1) {
++            fprintf(stderr, "Password too long\n");
++            return ERR_OVERFLOW;
++        }
+         h->userpass = apr_pstrdup(pool, argv[i+2]);
++    }
+ 
+     if (need_pwd) {
+         l = sizeof(pwi);
+@@ -640,6 +647,10 @@ int main(int argc, const char * const argv[])
+         }
+     }
+     htdbm_terminate(h);
++    if (interrupted) {
++        fprintf(stderr, "htdbm Interrupted !\n");
++        return ERR_INTERRUPTED;
++    }
+ 
+     return 0; /* Suppress compiler warning. */
+ }
+diff --git a/support/htdigest.c b/support/htdigest.c
+index 6f85a29..5333805 100644
+--- a/support/htdigest.c
++++ b/support/htdigest.c
+@@ -304,6 +304,9 @@ int main(int argc, const char * const argv[])
+         }
+     }
+ #endif
++    if (!interrupted && rv == APR_SUCCESS) {
++        rv = apr_file_sync(temp);
++    }
+     if (apr_file_close(temp) != APR_SUCCESS && rv == APR_SUCCESS) {
+         rv = APR_EGENERAL;
+     }
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index c7801a6..df7b572 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -234,8 +234,12 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
+         }
+         salt[8] = '\0';
+ 
+-        apr_md5_encode((const char *)pw, (const char *)salt,
+-                     cpw, sizeof(cpw));
++        if (!apr_md5_encode((const char *)pw, (const char *)salt,
++                            cpw, sizeof(cpw))) {
++            secure_zero(pw, strlen(pw));
++            apr_cpystrn(record, "password encoding failed", (rlen - 1));
++            return ERR_INVALID;
++        }
+         break;
+ 
+     case ALG_PLAIN:
+@@ -709,6 +713,11 @@ int main(int argc, const char * const argv[])
+         }
+     }
+ #endif
++    if (apr_file_sync(ftemp) != APR_SUCCESS) {
++        apr_file_printf(errfile, "%s: unable to sync temporary password file" NL,
++                        argv[0]);
++        exit(ERR_FILEPERM);
++    }
+     if (apr_file_close(ftemp) != APR_SUCCESS ||
+         (existing_file && apr_file_perms_set(temp_path, original.protection)
+                           != APR_SUCCESS)) {
+diff --git a/support/rotatelogs.c b/support/rotatelogs.c
+index 6dc01ca..18650c0 100644
+--- a/support/rotatelogs.c
++++ b/support/rotatelogs.c
+@@ -224,7 +224,10 @@ int main (int argc, const char * const argv[])
+          * since we reset bypass_io after the 1st loop
+          */
+         if (!bypass_io) {
+-            if (apr_file_read(f_stdin, buf, &nRead) != APR_SUCCESS) {
++            do {
++                rv = apr_file_read(f_stdin, buf, &nRead);
++            } while (APR_STATUS_IS_EINTR(rv));
++            if (rv != APR_SUCCESS) {
+                 exit(3);
+             }
+         }
+@@ -310,8 +313,10 @@ int main (int argc, const char * const argv[])
+                 }
+                 else {
+                     nLogFD = nLogFDprev;
++                    nLogFDprev = NULL;
+                     apr_pool_destroy(pfile);
+                     pfile = pfile_prev;
++                    pfile_prev = NULL;
+                     /* Try to keep this error message constant length
+                      * in case it occurs several times. */
+                     apr_snprintf(errbuf, sizeof errbuf,
+@@ -319,7 +324,11 @@ int main (int argc, const char * const argv[])
+                                  "new log file, %20" APR_UINT64_T_FMT " messages lost: %-25.25s\n",
+                                  nMessCount, error);
+                     nWrite = strlen(errbuf);
+-                    apr_file_trunc(nLogFD, 0);
++                    rv = apr_file_trunc(nLogFD, 0);
++                    if (rv != APR_SUCCESS) {
++                        fprintf(stderr, "Error truncating log file %s\n", buf2);
++                        exit(2);
++                    }
+                     if (apr_file_write(nLogFD, errbuf, &nWrite) != APR_SUCCESS) {
+                         fprintf(stderr, "Error writing to the file %s\n", buf2);
+                         exit(2);
+@@ -367,7 +376,11 @@ int main (int argc, const char * const argv[])
+                              "%20" APR_UINT64_T_FMT " messages lost (%s)\n",
+                              rv, cur_offset, nMessCount, strerrbuf);
+                 nWrite = strlen(errbuf);
+-                apr_file_trunc(nLogFD, 0);
++                rv = apr_file_trunc(nLogFD, 0);
++                if (rv != APR_SUCCESS) {
++                    fprintf(stderr, "Error truncating log file %s\n", buf2);
++                    exit(2);
++                }
+                 if (apr_file_write(nLogFD, errbuf, &nWrite) != APR_SUCCESS) {
+                     fprintf(stderr, "Error writing to the file %s\n", buf2);
+                 exit(2);
+diff --git a/support/suexec.c b/support/suexec.c
+index 4988804..9531f22 100644
+--- a/support/suexec.c
++++ b/support/suexec.c
+@@ -230,7 +230,7 @@ static void clean_env(void)
+         exit(120);
+     }
+ 
+-    sprintf(pathbuf, "PATH=%s", AP_SAFE_PATH);
++    snprintf(pathbuf, sizeof(pathbuf), "PATH=%s", AP_SAFE_PATH);
+     cleanenv[cidx] = strdup(pathbuf);
+     if (!cleanenv[cidx]) {
+         log_err("failed to allocate PATH for environment\n");
+@@ -284,7 +284,7 @@ int main(int argc, char *argv[])
+      */
+     uid = getuid();
+     if ((pw = getpwuid(uid)) == NULL) {
+-        log_err("crit: invalid uid: (%ld)\n", uid);
++        log_err("crit: invalid uid: (%ld)\n", (long)uid);
+         exit(102);
+     }
+     /*
+@@ -363,10 +363,14 @@ int main(int argc, char *argv[])
+      * to protect against attacks.  If any are
+      * found, error out.  Naughty naughty crackers.
+      */
+-    if ((cmd[0] == '/') || (!strncmp(cmd, "../", 3))
+-        || (strstr(cmd, "/../") != NULL)) {
+-        log_err("invalid command (%s)\n", cmd);
+-        exit(104);
++    {
++        size_t cmdlen = strlen(cmd);
++        if ((cmd[0] == '/') || !strcmp(cmd, "..")
++            || !strncmp(cmd, "../", 3) || strstr(cmd, "/../") != NULL
++            || (cmdlen >= 3 && !strcmp(cmd + cmdlen - 3, "/.."))) {
++            log_err("invalid command (%s)\n", cmd);
++            exit(104);
++        }
+     }
+ 
+     /*
+@@ -497,7 +501,7 @@ int main(int argc, char *argv[])
+      * and setgid() to the target group. If unsuccessful, error out.
+      */
+     if (((setgid(gid)) != 0) || (initgroups(actual_uname, gid) != 0)) {
+-        log_err("failed to setgid (%ld: %s)\n", gid, cmd);
++        log_err("failed to setgid (%ld: %s)\n", (long)gid, cmd);
+         exit(109);
+     }
+ 
+@@ -505,7 +509,7 @@ int main(int argc, char *argv[])
+      * setuid() to the target user.  Error out on fail.
+      */
+     if ((setuid(uid)) != 0) {
+-        log_err("failed to setuid (%ld: %s)\n", uid, cmd);
++        log_err("failed to setuid (%ld: %s)\n", (long)uid, cmd);
+         exit(110);
+     }
+ 
+@@ -549,7 +553,7 @@ int main(int argc, char *argv[])
+ 
+     {
+         size_t len = strlen(dwd);
+-        if (strncmp(cwd, dwd, len) != 0
++        if (len == 0 || strncmp(cwd, dwd, len) != 0
+             || (dwd[len - 1] != '/' && cwd[len] != '/' && cwd[len] != '\0')) {
+             log_err("command not in docroot (%s/%s)\n", cwd, cmd);
+             exit(114);
+@@ -606,9 +610,9 @@ int main(int argc, char *argv[])
+         (gid != prg_info.st_gid)) {
+         log_err("target uid/gid (%ld/%ld) mismatch "
+                 "with directory (%ld/%ld) or program (%ld/%ld)\n",
+-                uid, gid,
+-                dir_info.st_uid, dir_info.st_gid,
+-                prg_info.st_uid, prg_info.st_gid);
++                (long)uid, (long)gid,
++                (long)dir_info.st_uid, (long)dir_info.st_gid,
++                (long)prg_info.st_uid, (long)prg_info.st_gid);
+         exit(120);
+     }
+     /*
+@@ -636,11 +640,13 @@ int main(int argc, char *argv[])
+      * ask fcntl(2) to set the FD_CLOEXEC flag on the log file,
+      * so it'll be automagically closed if the exec() call succeeds.
+      */
+-    fflush(log);
+-    setbuf(log,NULL);
+-    if(fcntl(fileno(log),F_SETFD,FD_CLOEXEC)==-1) {
+-      log_err("error: can't set close-on-exec flag");
+-      exit(122);
++    if (log) {
++        fflush(log);
++        setbuf(log, NULL);
++        if (fcntl(fileno(log), F_SETFD, FD_CLOEXEC) == -1) {
++            log_err("error: can't set close-on-exec flag");
++            exit(122);
++        }
+     }
+ 
+     /*

@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -ne 4 ]; then
+  echo "usage: $0 HTTPD_TESTS_DIR HTTPD_PREFIX ARTIFACT_DIR MODE" >&2
+  exit 2
+fi
+
+TESTS_DIR=$(cd "$1" && pwd)
+PREFIX=$(cd "$2" && pwd)
+ARTIFACT_DIR=$3
+MODE=$4
+REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
+EXPECTED_REV=e271a7b5beabc6810d8b8173540c1318e11bb02b
+HTTPD="$PREFIX/bin/httpd"
+APXS="$PREFIX/bin/apxs"
+LOG_DIR="$ARTIFACT_DIR/apache-test"
+RUN_LOG="$LOG_DIR/run.log"
+OPENSSL_CMD=${APACHE_TEST_OPENSSL_CMD:-openssl}
+
+mkdir -p "$LOG_DIR"
+test -x "$HTTPD" || { echo "Missing httpd binary: $HTTPD" >&2; exit 1; }
+test -x "$APXS" || { echo "Missing apxs: $APXS" >&2; exit 1; }
+command -v "$OPENSSL_CMD" >/dev/null 2>&1 || {
+  echo "Missing Apache-Test OpenSSL CLI: $OPENSSL_CMD" >&2
+  exit 1
+}
+export APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD"
+OPENSSL_VERSION=$("$OPENSSL_CMD" version)
+case "$OPENSSL_VERSION" in
+  "OpenSSL 1.1.1zh "*) ;;
+  *)
+    echo "Apache-Test must use the Apache build's OpenSSL 1.1.1zh CLI; got: $OPENSSL_VERSION" >&2
+    exit 1
+    ;;
+esac
+{
+  printf 'Apache-Test OpenSSL CLI: %s\n' "$OPENSSL_CMD"
+  printf '%s\n' "$OPENSSL_VERSION"
+} | tee "$LOG_DIR/openssl.log"
+test "$(git -C "$TESTS_DIR" rev-parse HEAD)" = "$EXPECTED_REV" || {
+  echo "httpd-tests checkout is not the pinned revision $EXPECTED_REV" >&2
+  exit 1
+}
+
+PATCH_SERIES="$REPO_DIR/tests/httpd-tests/patches/series"
+while IFS= read -r patch_name || [ -n "$patch_name" ]; do
+  [ -n "$patch_name" ] || continue
+  case "$patch_name" in
+    \#*) continue ;;
+  esac
+  patch_file="$REPO_DIR/tests/httpd-tests/patches/$patch_name"
+  test -f "$patch_file" || {
+    echo "Missing Apache-Test compatibility patch: $patch_file" >&2
+    exit 1
+  }
+  git -C "$TESTS_DIR" apply --unidiff-zero --check "$patch_file"
+  git -C "$TESTS_DIR" apply --unidiff-zero "$patch_file"
+done < "$PATCH_SERIES"
+
+cd "$TESTS_DIR"
+perl Makefile.PL -apxs "$APXS" 2>&1 | tee "$LOG_DIR/configure.log"
+make -j"$(nproc)" 2>&1 | tee "$LOG_DIR/build.log"
+
+HTTPD_FOR_TESTS=$HTTPD
+case "$MODE" in
+  asan|fullstack)
+    mode_env=("ASAN_OPTIONS=detect_leaks=1:abort_on_error=1:halt_on_error=1:detect_stack_use_after_return=1"
+      "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
+    ;;
+  tsan)
+    mode_env=("TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1")
+    ;;
+  valgrind|massif|heaptrack)
+    WRAPPER="$LOG_DIR/httpd-wrapper"
+    case "$MODE" in
+      valgrind)
+        SUPPRESSIONS="$LOG_DIR/openssl-rand.supp"
+        cat > "$SUPPRESSIONS" <<'SUPP'
+{
+   openssl_rand_drbg_stack_entropy_cond
+   Memcheck:Cond
+   ...
+   fun:RAND_DRBG_*
+}
+{
+   openssl_rand_drbg_stack_entropy_val8
+   Memcheck:Value8
+   ...
+   fun:RAND_DRBG_*
+}
+SUPP
+        cat > "$WRAPPER" <<EOF
+#!/bin/sh
+        exec valgrind --tool=memcheck --leak-check=full \\
+  --show-leak-kinds=all --errors-for-leak-kinds=definite \\
+  --keep-debuginfo=yes --leak-resolution=high --num-callers=40 \\
+  --suppressions='$SUPPRESSIONS' --error-exitcode=99 \\
+  --log-file='$LOG_DIR/valgrind-%p.log' '$HTTPD' "\$@"
+EOF
+        ;;
+      massif)
+        cat > "$WRAPPER" <<EOF
+#!/bin/sh
+        exec valgrind --tool=massif \\
+  --massif-out-file='$LOG_DIR/massif.%p.out' '$HTTPD' "\$@"
+EOF
+        ;;
+      heaptrack)
+        cat > "$WRAPPER" <<EOF
+#!/bin/sh
+exec heaptrack --output '$LOG_DIR/heaptrack' '$HTTPD' "\$@"
+EOF
+        ;;
+    esac
+    chmod 755 "$WRAPPER"
+    HTTPD_FOR_TESTS=$WRAPPER
+    mode_env=()
+    ;;
+  *)
+    echo "Unknown Apache-Test run mode: $MODE" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$(id -u)" -eq 0 ]; then
+  chown -R www-data:www-data "$TESTS_DIR" "$ARTIFACT_DIR"
+  run_as=(runuser -u www-data --)
+else
+  run_as=()
+fi
+
+run_suite() {
+  "${run_as[@]}" env \
+    HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
+    APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
+    APACHE_TEST_HTTPD="$HTTPD_FOR_TESTS" \
+    "${mode_env[@]}" \
+    perl "$TESTS_DIR/t/TEST" "$@"
+}
+
+run_suite -clean 2>&1 | tee "$LOG_DIR/clean.log"
+set +e
+run_suite -httpd "$HTTPD_FOR_TESTS" 2>&1 | tee "$RUN_LOG"
+test_status=${PIPESTATUS[0]}
+set -e
+
+cp -a "$TESTS_DIR/t/logs" "$LOG_DIR/t-logs" 2>/dev/null || true
+cp -a "$TESTS_DIR/t/conf/httpd.conf" "$LOG_DIR/generated-httpd.conf" 2>/dev/null || true
+
+if grep -R -E \
+  'ERROR: AddressSanitizer|ERROR: LeakSanitizer|WARNING: ThreadSanitizer:|ThreadSanitizer: (data race|reported)|runtime error:|Invalid read|Invalid write|Invalid jump|Invalid free|Use of uninitialised value|Conditional jump or move depends on uninitialised|child pid .* exit signal|Segmentation fault|AddressSanitizer.*DEADLYSIGNAL' \
+  "$LOG_DIR"; then
+  echo "Runtime or sanitizer failure found in Apache-Test logs" >&2
+  exit 1
+fi
+
+if [ "$MODE" = valgrind ]; then
+  vg_logs=("$LOG_DIR"/valgrind-*.log)
+  if [ ! -e "${vg_logs[0]}" ]; then
+    echo "Valgrind produced no server-process reports" >&2
+    exit 1
+  fi
+  for vg_log in "${vg_logs[@]}"; do
+    [ -s "$vg_log" ] || { echo "Empty Valgrind report: $vg_log" >&2; exit 1; }
+    grep -Eq '^ERROR SUMMARY: [0-9]+ errors?' "$vg_log" || {
+      echo "Incomplete Valgrind report (missing ERROR SUMMARY): $vg_log" >&2
+      exit 1
+    }
+    if grep -Eq '^ERROR SUMMARY: [1-9][0-9]* errors?' "$vg_log"; then
+      echo "Valgrind errors found in $vg_log" >&2
+      exit 1
+    fi
+  done
+fi
+
+if [ "$test_status" -ne 0 ]; then
+  mapfile -t failed_tests < <(
+    sed -nE 's/^# Failed test [0-9]+ in (t\/[^ ]+\.t) at line [0-9]+.*/\1/p' "$RUN_LOG" |
+      sort -u
+  )
+  if [ "${#failed_tests[@]}" -gt 0 ]; then
+    echo "Re-running failed Apache-Test files with verbose diagnostics: ${failed_tests[*]}" \
+      | tee "$LOG_DIR/failed-tests.txt"
+    run_suite -clean 2>&1 | tee "$LOG_DIR/failed-tests-clean.log"
+    set +e
+    run_suite -verbose "${failed_tests[@]}" 2>&1 \
+      | tee "$LOG_DIR/failed-tests-verbose.log"
+    verbose_status=${PIPESTATUS[0]}
+    set -e
+    cp -a "$TESTS_DIR/t/logs" "$LOG_DIR/t-logs-verbose" 2>/dev/null || true
+    if [ "$verbose_status" -ne 0 ]; then
+      echo "Verbose Apache-Test replay exited with status $verbose_status" >&2
+    fi
+    if grep -R -E \
+      'ERROR: AddressSanitizer|ERROR: LeakSanitizer|WARNING: ThreadSanitizer:|ThreadSanitizer: (data race|reported)|runtime error:|Invalid read|Invalid write|Invalid jump|Invalid free|Use of uninitialised value|Conditional jump or move depends on uninitialised|child pid .* exit signal|Segmentation fault|AddressSanitizer.*DEADLYSIGNAL' \
+      "$LOG_DIR/failed-tests-verbose.log" "$LOG_DIR/t-logs-verbose"; then
+      echo "Runtime or sanitizer failure found during verbose Apache-Test replay" >&2
+      exit 1
+    fi
+  fi
+  echo "Apache-Test failed with status $test_status; see $RUN_LOG and failed-tests-verbose.log" >&2
+  exit "$test_status"
+fi
+
+# A successful process exit is not enough: require the actual TAP summary from
+# the complete suite and at least one assertion so an empty/early run cannot
+# be reported as a passing verification.
+tap_summary=$(grep -E '^Files=[0-9]+,[[:space:]]*Tests=[0-9]+' "$RUN_LOG" | tail -n 1 || true)
+tap_result=$(grep -E '^Result: (PASS|FAIL)$' "$RUN_LOG" | tail -n 1 || true)
+if [[ ! "$tap_summary" =~ ^Files=([0-9]+),[[:space:]]*Tests=([0-9]+) ]]; then
+  echo "Apache-Test exited successfully but did not produce a valid Files/Tests summary" >&2
+  exit 1
+fi
+tap_files=${BASH_REMATCH[1]}
+tap_tests=${BASH_REMATCH[2]}
+if [ "$tap_files" -eq 0 ] || [ "$tap_tests" -eq 0 ] || [ "$tap_result" != "Result: PASS" ]; then
+  echo "Apache-Test summary is incomplete or failing: ${tap_summary:-missing}; ${tap_result:-missing}" >&2
+  exit 1
+fi
+echo "Apache-Test TAP summary: $tap_summary; $tap_result"
+
+if [ "$MODE" = massif ]; then
+  for profile in "$LOG_DIR"/massif.*.out; do
+    [ -f "$profile" ] || continue
+    ms_print "$profile" > "$profile.txt"
+  done
+fi
+
+if [ "$MODE" = heaptrack ]; then
+  found=0
+  for profile in "$LOG_DIR"/heaptrack*; do
+    [ -f "$profile" ] || continue
+    case "$profile" in *.txt|*.folded) continue ;; esac
+    [ -s "$profile" ] || { echo "Empty heaptrack profile: $profile" >&2; exit 1; }
+    # Keep every recorded stack's live-byte count for review, including stacks
+    # omitted from the top-N text report. These are not reachability results.
+    heaptrack_print --print-leaks=1 \
+      --print-flamegraph "$profile.leaks.folded" \
+      --flamegraph-cost-type leaked "$profile" > "$profile.txt"
+    test -s "$profile.leaks.folded"
+    found=1
+  done
+  [ "$found" -eq 1 ] || { echo "No heaptrack profiles were produced" >&2; exit 1; }
+fi
+
+echo "Apache-Test completed from $EXPECTED_REV (mode=$MODE). Logs: $LOG_DIR"

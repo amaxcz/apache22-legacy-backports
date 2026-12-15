@@ -1,0 +1,264 @@
+Description: Backport legacy directives and validate forwarded metadata before applying it
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+--- a/mod_rpaf.c
++++ b/mod_rpaf.c
+@@ -56,2 +56,5 @@
+-    const char  *old_ip;
+-    request_rec *r;
++    const char     *old_ip;
++    apr_sockaddr_t *old_addr;
++    char           *old_remote_host;
++    int             old_double_reverse;
++    request_rec    *r;
+@@ -117 +120 @@
+-        if (mask = ap_strchr(ip, '/')) {
++        if ((mask = ap_strchr(ip, '/')) != NULL) {
+@@ -208,2 +211,5 @@
+-    rcr->r->DEF_IP = apr_pstrdup(rcr->r->connection->pool, rcr->old_ip);
+-    rcr->r->DEF_ADDR->sa.sin.sin_addr.s_addr = apr_inet_addr(rcr->r->DEF_IP);
++    rcr->r->DEF_IP = (char *)rcr->old_ip;
++    rcr->r->DEF_ADDR = rcr->old_addr;
++    rcr->r->connection->remote_host = rcr->old_remote_host;
++    rcr->r->connection->double_reverse = rcr->old_double_reverse;
++    apr_table_unset(rcr->r->connection->notes, "rpaf_https");
+@@ -216 +222 @@
+-    apr_status_t rv;
++    apr_status_t rv = APR_EINVAL;
+@@ -250 +256,4 @@
+-    char *fwdvalue, *val, *mask, *last_val;
++    const char *forwarded;
++    char *fwdvalue, *val, *last_val;
++    request_rec candidate;
++    int forwarded_host = 0;
+@@ -253 +261,0 @@
+-    apr_pool_t *tmppool;
+@@ -264,3 +272,5 @@
+-    const char *rpaf_https = apr_table_get(r->connection->notes, "rpaf_https");
+-    if (rpaf_https) {
+-        apr_table_set(r->subprocess_env, "HTTPS", rpaf_https);
++    if (r->main != NULL || r->prev != NULL) {
++        const char *rpaf_https = apr_table_get(r->connection->notes, "rpaf_https");
++        if (rpaf_https) {
++            apr_table_set(r->subprocess_env, "HTTPS", rpaf_https);
++        }
+@@ -267,0 +278,2 @@
++    } else {
++        apr_table_unset(r->connection->notes, "rpaf_https");
+@@ -277,9 +289,5 @@
+-    /* check if cfg->headername is set and if it is use
+-       that instead of X-Forwarded-For by default */
+-    if (cfg->headername && (fwdvalue = (char *)apr_table_get(r->headers_in, cfg->headername))) {
+-        //
+-    } else if (cfg->headername == NULL && (fwdvalue = (char *)apr_table_get(r->headers_in, "X-Forwarded-For"))) {
+-        //
+-    } else {
+-        return DECLINED;
+-    }
++    if (cfg->sethostname) {
++        const char *hostvalue;
++        if ((hostvalue = apr_table_get(r->headers_in, "X-Forwarded-Host")) ||
++            (hostvalue = apr_table_get(r->headers_in, "X-Host"))) {
++            const char *host;
+@@ -287,3 +295,13 @@
+-    /* if there was no forwarded for header then we dont do anything */
+-    if (!fwdvalue)
+-        return DECLINED;
++            for (;;) {
++                host = ap_get_token(r->pool, &hostvalue, 1);
++                if (!host || !*host) {
++                    return HTTP_BAD_REQUEST;
++                }
++                if (!*hostvalue) {
++                    break;
++                }
++                if (*hostvalue != ',') {
++                    return HTTP_BAD_REQUEST;
++                }
++                ++hostvalue;
++            }
+@@ -290,0 +309,35 @@
++            /* Reject token syntax that ap_get_token() accepts but Host does not. */
++            for (i = 0; host[i]; ++i) {
++                if (apr_isspace((unsigned char)host[i]) || host[i] == '\"' ||
++                    host[i] == '\'') {
++                    return HTTP_BAD_REQUEST;
++                }
++            }
++
++            candidate = *r;
++            candidate.headers_in = apr_table_copy(r->pool, r->headers_in);
++            candidate.hostname = NULL;
++            apr_table_set(candidate.headers_in, "Host", host);
++            ap_update_vhost_from_headers(&candidate);
++            if (candidate.status != HTTP_OK) {
++                return candidate.status;
++            }
++            cfg = (rpaf_server_cfg *)ap_get_module_config(
++                candidate.server->module_config, &rpaf_module);
++            if (!cfg->enable || !cfg->sethostname) {
++                return DECLINED;
++            }
++            forwarded_host = 1;
++            if (!is_in_array(r->DEF_ADDR, cfg->proxy_ips)) {
++                return cfg->forbid_if_not_proxy ? HTTP_FORBIDDEN : DECLINED;
++            }
++        }
++    }
++
++    forwarded = apr_table_get(r->headers_in,
++                              cfg->headername ? cfg->headername :
++                                                "X-Forwarded-For");
++    if (!forwarded) {
++        return DECLINED;
++    }
++    fwdvalue = apr_pstrdup(r->pool, forwarded);
+@@ -295 +348 @@
+-        while(isspace(*val))
++        while (isspace((unsigned char)*val))
+@@ -297 +350 @@
+-        for (i = strlen(val) - 1; i > 0 && isspace(val[i]); i--)
++        for (i = (int)strlen(val) - 1; i > 0 && isspace((unsigned char)val[i]); i--)
+@@ -309,5 +362,8 @@
+-    rpaf_cleanup_rec *rcr = (rpaf_cleanup_rec *)apr_pcalloc(r->pool, sizeof(rpaf_cleanup_rec));
+-    rcr->old_ip = apr_pstrdup(r->DEF_POOL, r->DEF_IP);
+-    rcr->r = r;
+-    apr_pool_cleanup_register(r->pool, (void *)rcr, rpaf_cleanup, apr_pool_cleanup_null);
+-    r->DEF_IP = apr_pstrdup(r->DEF_POOL, last_val);
++    {
++        struct in_addr in4;
++        struct in6_addr in6;
++        if (inet_pton(AF_INET, last_val, &in4) != 1 &&
++            inet_pton(AF_INET6, last_val, &in6) != 1) {
++            return DECLINED;
++        }
++    }
+@@ -315 +370,0 @@
+-    tmppool = r->DEF_ADDR->pool;
+@@ -318,13 +373,3 @@
+-    int ret = apr_sockaddr_info_get(&tmpsa, r->DEF_IP, APR_UNSPEC, tmpport, 0, tmppool);
+-    if (ret == APR_SUCCESS)
+-        memcpy(r->DEF_ADDR, tmpsa, sizeof(apr_sockaddr_t));
+-    if (cfg->sethostname) {
+-        const char *hostvalue;
+-        if ((hostvalue = apr_table_get(r->headers_in, "X-Forwarded-Host")) ||
+-            (hostvalue = apr_table_get(r->headers_in, "X-Host"))) {
+-            apr_array_header_t *arr = apr_array_make(r->pool, 0, sizeof(char*));
+-            while (*hostvalue && (val = ap_get_token(r->pool, &hostvalue, 1))) {
+-                *(char **)apr_array_push(arr) = apr_pstrdup(r->pool, val);
+-                if (*hostvalue != '\0')
+-                  ++hostvalue;
+-            }
++    int ret = apr_sockaddr_info_get(&tmpsa, last_val, APR_UNSPEC, tmpport, 0, r->pool);
++    if (ret != APR_SUCCESS)
++        return DECLINED;
+@@ -332,3 +377,6 @@
+-            apr_table_set(r->headers_in, "Host", apr_pstrdup(r->pool, ((char **)arr->elts)[((arr->nelts)-1)]));
+-            r->hostname = apr_pstrdup(r->pool, ((char **)arr->elts)[((arr->nelts)-1)]);
+-            ap_update_vhost_from_headers(r);
++    if (forwarded_host) {
++        apr_table_set(r->headers_in, "Host",
++                      apr_table_get(candidate.headers_in, "Host"));
++        r->hostname = candidate.hostname;
++        if (r->server != candidate.server) {
++            r->per_dir_config = candidate.server->lookup_defaults;
+@@ -335,0 +384,2 @@
++        r->server = candidate.server;
++        r->parsed_uri = candidate.parsed_uri;
+@@ -337,0 +388,11 @@
++    rpaf_cleanup_rec *rcr = (rpaf_cleanup_rec *)apr_pcalloc(r->pool, sizeof(rpaf_cleanup_rec));
++    rcr->old_ip = r->DEF_IP;
++    rcr->old_addr = r->DEF_ADDR;
++    rcr->old_remote_host = r->connection->remote_host;
++    rcr->old_double_reverse = r->connection->double_reverse;
++    rcr->r = r;
++    apr_pool_cleanup_register(r->pool, (void *)rcr, rpaf_cleanup, apr_pool_cleanup_null);
++    r->DEF_IP = apr_pstrdup(r->pool, last_val);
++    r->DEF_ADDR = tmpsa;
++    r->connection->remote_host = NULL;
++    r->connection->double_reverse = 0;
+@@ -339,14 +400,14 @@
+-        const char *httpsvalue, *scheme;
+-        if ((httpsvalue = apr_table_get(r->headers_in, "X-Forwarded-HTTPS")) ||
+-            (httpsvalue = apr_table_get(r->headers_in, "X-HTTPS"))) {
+-            apr_table_set(r->connection->notes, "rpaf_https", httpsvalue);
+-            apr_table_set(r->subprocess_env   , "HTTPS"     , httpsvalue);
+-
+-            scheme = cfg->https_scheme;
+-        } else if ((httpsvalue = apr_table_get(r->headers_in, "X-Forwarded-Proto"))
+-                   && (strcmp(httpsvalue, cfg->https_scheme) == 0)) {
+-            apr_table_set(r->connection->notes, "rpaf_https", "on");
+-            apr_table_set(r->subprocess_env   , "HTTPS"     , "on");
+-            scheme = cfg->https_scheme;
+-        } else {
+-            scheme = cfg->orig_scheme;
++        const char *httpsvalue;
++        if ((httpsvalue = apr_table_get(r->headers_in, "X-Forwarded-Proto")) != NULL) {
++            if (strcasecmp(httpsvalue, cfg->https_scheme) == 0) {
++                apr_table_set(r->connection->notes, "rpaf_https", "on");
++                apr_table_set(r->subprocess_env   , "HTTPS"     , "on");
++            }
++        } else if ((httpsvalue = apr_table_get(r->headers_in, "X-Forwarded-HTTPS")) ||
++                   (httpsvalue = apr_table_get(r->headers_in, "X-HTTPS"))) {
++            if (strcasecmp(httpsvalue, "on") == 0 ||
++                strcmp(httpsvalue, "1") == 0 ||
++                strcasecmp(httpsvalue, "true") == 0) {
++                apr_table_set(r->connection->notes, "rpaf_https", "on");
++                apr_table_set(r->subprocess_env   , "HTTPS"     , "on");
++            }
+@@ -354,3 +414,0 @@
+-        #if AP_SERVER_MINORVERSION_NUMBER > 1 && AP_SERVER_PATCHLEVEL_NUMBER > 2
+-        r->server->server_scheme = scheme;
+-        #endif
+@@ -363,4 +421,11 @@
+-            r->server->port    = atoi(portvalue);
+-            r->parsed_uri.port = r->server->port;
+-        } else {
+-            r->server->port = cfg->orig_port;
++            char *endp = NULL;
++            apr_int64_t portnum;
++            if (isdigit((unsigned char)*portvalue)) {
++                errno = 0;
++                portnum = apr_strtoi64(portvalue, &endp, 10);
++                if (errno == 0 && endp != NULL && *endp == '\0' &&
++                    portnum >= 1 && portnum <= 65535) {
++                    r->parsed_uri.port = (apr_port_t)portnum;
++                    r->parsed_uri.port_str = apr_pstrdup(r->pool, portvalue);
++                }
++            }
+@@ -422,0 +488,28 @@
++    AP_INIT_FLAG(
++                 "RPAFenable",
++                 rpaf_enable,
++                 NULL,
++                 RSRC_CONF,
++                 "Enable mod_rpaf (0.6 alias)"
++                 ),
++    AP_INIT_FLAG(
++                 "RPAFsethostname",
++                 rpaf_sethostname,
++                 NULL,
++                 RSRC_CONF,
++                 "Let mod_rpaf set the hostname from X-Forwarded-Host / X-Host (0.6 alias)"
++                 ),
++    AP_INIT_ITERATE(
++                 "RPAFproxy_ips",
++                 rpaf_set_proxy_ip,
++                 NULL,
++                 RSRC_CONF,
++                 "IP(s) of Proxy server setting X-Forwarded-For header (0.6 alias)"
++                 ),
++    AP_INIT_TAKE1(
++                 "RPAFheader",
++                 rpaf_set_headername,
++                 NULL,
++                 RSRC_CONF,
++                 "Which header to look for real client IP (0.6 alias)"
++                 ),
+--- a/mod_rpaf.c
++++ b/mod_rpaf.c
+@@ -34,0 +35 @@
++#include "apr_lib.h"

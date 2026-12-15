@@ -1,0 +1,375 @@
+Description: Preserve SSL restart cache and validate ASN.1 state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index fcc72ae..efa8f64 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -38,77 +38,15 @@
+ */
+ 
+ #define SSL_MOD_CONFIG_KEY "ssl_module"
+-#define SSL_MOD_CONFIG_CLEANUP_KEY "ssl_module_asn1_cleanup"
+-
+-static char ssl_asn1_cleanup_registered;
+-
+-static apr_status_t ssl_asn1_tables_cleanup(void *data)
+-{
+-    SSLModConfigRec *mc = data;
+-    apr_hash_index_t *hi;
+-    void *value;
+-
+-    for (hi = apr_hash_first(NULL, mc->tPrivateKey); hi;
+-         hi = apr_hash_next(hi)) {
+-        apr_hash_this(hi, NULL, NULL, &value);
+-        if (value) {
+-            ssl_asn1_t *asn1 = value;
+-            if (asn1->cpData) {
+-                OPENSSL_cleanse(asn1->cpData, asn1->nData);
+-                free(asn1->cpData);
+-            }
+-            free(asn1);
+-        }
+-    }
+-    for (hi = apr_hash_first(NULL, mc->tPublicCert); hi;
+-         hi = apr_hash_next(hi)) {
+-        apr_hash_this(hi, NULL, NULL, &value);
+-        if (value) {
+-            ssl_asn1_t *asn1 = value;
+-            if (asn1->cpData) {
+-                OPENSSL_cleanse(asn1->cpData, asn1->nData);
+-                free(asn1->cpData);
+-            }
+-            free(asn1);
+-        }
+-    }
+-
+-    /* The global config survives a restart, so leave its hash tables reusable. */
+-    apr_hash_clear(mc->tPrivateKey);
+-    apr_hash_clear(mc->tPublicCert);
+-    return APR_SUCCESS;
+-}
+-
+-static void ssl_register_asn1_cleanup(apr_pool_t *pconf,
+-                                      SSLModConfigRec *mc)
+-{
+-    void *registered = NULL;
+-
+-    /* Keep this DSO callback on the config pool, which is cleared before the
+-     * module is unloaded.  A process-pool cleanup would outlive mod_ssl.so.
+-     */
+-    apr_pool_userdata_get(&registered, SSL_MOD_CONFIG_CLEANUP_KEY, pconf);
+-    if (registered) {
+-        return;
+-    }
+-
+-    apr_pool_cleanup_register(pconf, mc, ssl_asn1_tables_cleanup,
+-                              apr_pool_cleanup_null);
+-    apr_pool_userdata_setn(&ssl_asn1_cleanup_registered,
+-                           SSL_MOD_CONFIG_CLEANUP_KEY,
+-                           NULL, pconf);
+-}
+ 
+ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+ {
+     apr_pool_t *pool = s->process->pool;
+-    apr_pool_t *pconf = s->process->pconf;
+     SSLModConfigRec *mc;
+     void *vmc;
+ 
+     apr_pool_userdata_get(&vmc, SSL_MOD_CONFIG_KEY, pool);
+     if (vmc) {
+-        ssl_register_asn1_cleanup(pconf, vmc);
+         return vmc; /* reused for lifetime of the server */
+     }
+ 
+@@ -116,6 +54,11 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+      * allocate an own subpool which survives server restarts
+      */
+     mc = (SSLModConfigRec *)apr_palloc(pool, sizeof(*mc));
++    /* The ASN.1 key/certificate cache is process-lifetime state.  Do not
++     * attach its cleanup to pconf: that pool is cleared on graceful restart,
++     * which would discard encrypted-key reuse, and callbacks in this DSO may
++     * not outlive mod_ssl's unload.  The OS reclaims these blocks at exit.
++     */
+     mc->pPool = pool;
+     mc->bFixed = FALSE;
+ 
+@@ -144,8 +87,6 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
+     apr_pool_userdata_set(mc, SSL_MOD_CONFIG_KEY,
+                           apr_pool_cleanup_null,
+                           pool);
+-    ssl_register_asn1_cleanup(pconf, mc);
+-
+     return mc;
+ }
+ 
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 2aea389..06a5b92 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -1639,13 +1639,25 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
+ 
+             BIO_printf(bio, ", lastUpdate: ");
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+-            ASN1_UTCTIME_print(bio, X509_CRL_get_lastUpdate(crl));
++            if (X509_CRL_get_lastUpdate(crl))
++                ASN1_UTCTIME_print(bio, X509_CRL_get_lastUpdate(crl));
++            else
++                BIO_printf(bio, "(absent)");
+             BIO_printf(bio, ", nextUpdate: ");
+-            ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
++            if (X509_CRL_get_nextUpdate(crl))
++                ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
++            else
++                BIO_printf(bio, "(absent)");
+ #else
+-            ASN1_UTCTIME_print(bio, X509_CRL_get0_lastUpdate(crl));
++            if (X509_CRL_get0_lastUpdate(crl))
++                ASN1_TIME_print(bio, X509_CRL_get0_lastUpdate(crl));
++            else
++                BIO_printf(bio, "(absent)");
+             BIO_printf(bio, ", nextUpdate: ");
+-            ASN1_UTCTIME_print(bio, X509_CRL_get0_nextUpdate(crl));
++            if (X509_CRL_get0_nextUpdate(crl))
++                ASN1_TIME_print(bio, X509_CRL_get0_nextUpdate(crl));
++            else
++                BIO_printf(bio, "(absent)");
+ #endif
+ 
+             n = BIO_read(bio, buff, sizeof(buff) - 1);
+@@ -1954,25 +1966,9 @@ int ssl_callback_NewSessionCacheEntry(SSL *ssl, SSL_SESSION *session)
+      * Store the SSL_SESSION in the inter-process cache with the
+      * same expire time, so it expires automatically there, too.
+      */
+-#if OPENSSL_VERSION_NUMBER < 0x10100000L
+-#if OPENSSL_VERSION_NUMBER < 0x10100000L
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+     id = SSL_SESSION_get_session_id(session);
+     idlen = SSL_SESSION_get_session_id_length(session);
+-#else
+-    {
+-        unsigned int tmp_idlen = 0;
+-        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
+-        idlen = (int)tmp_idlen;
+-    }
+-#endif
+-#else
+-    {
+-        unsigned int tmp_idlen = 0;
+-        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
+-        idlen = (int)tmp_idlen;
+-    }
+-#endif
+ #else
+     {
+         unsigned int tmp_idlen = 0;
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 5d8a0ef..663a47e 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -139,6 +139,14 @@ static void pphrase_array_clear(apr_array_header_t *arr)
+     arr->nelts = 0;
+ }
+ 
++static void ssl_pphrase_die(apr_array_header_t *arr)
++{
++    if (arr != NULL) {
++        pphrase_array_clear(arr);
++    }
++    ssl_die();
++}
++
+ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+ {
+     SSLModConfigRec *mc = myModConfig(s);
+@@ -197,7 +205,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                          "Server should be SSL-aware but has no certificate "
+                          "configured [Hint: SSLCertificateFile] (%s:%d)",
+                          pServ->defn_name, pServ->defn_line_number);
+-            ssl_die();
++            ssl_pphrase_die(aPassPhrase);
+         }
+         algoCert = SSL_ALGO_UNKNOWN;
+         algoKey  = SSL_ALGO_UNKNOWN;
+@@ -208,13 +216,13 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                              "Init: Can't open server certificate file %s",
+                              szPath);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+             if ((pX509Cert = SSL_read_X509(szPath, NULL, NULL)) == NULL) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                         "Init: Unable to read server certificate from file %s", szPath);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+ 
+             /*
+@@ -228,7 +236,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                              "Init: Multiple %s server certificates not "
+                              "allowed", an);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+             algoCert |= at;
+ 
+@@ -249,7 +257,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                              "Init: unable to retain server certificate");
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+ 
+             /*
+@@ -311,7 +319,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                      ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                                   "Init: Can't open server private key file "
+                                   "%s",szPath);
+-                     ssl_die();
++                     ssl_pphrase_die(aPassPhrase);
+                 }
+ 
+                 /*
+@@ -349,7 +357,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                                          "%s reusing existing "
+                                          "%s private key on restart",
+                                          cpVHostID, ssl_asn1_keystr(i));
+-                            return;
++                            goto next_certificate;
+                         }
+                     }
+                 }
+@@ -413,7 +421,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                                  "Init: SSLPassPhraseDialog builtin is not "
+                                  "supported on Win32 (key file "
+                                  "%s)", szPath);
+-                    ssl_die();
++                    ssl_pphrase_die(aPassPhrase);
+                 }
+ #endif /* WIN32 */
+ 
+@@ -451,7 +459,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                         apr_file_printf(writetty, "**Stopped\n");
+                     }
+                 }
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+ 
+             if (pPrivateKey == NULL) {
+@@ -460,7 +468,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                             "file %s [Hint: Perhaps it is in a separate file? "
+                             "  See SSLCertificateKeyFile]", szPath);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+ 
+             /*
+@@ -474,7 +482,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                              "Init: Multiple %s server private keys not "
+                              "allowed", an);
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+             algoKey |= at;
+ 
+@@ -529,7 +537,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
+                              "Init: unable to retain server private key");
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, pServ);
+-                ssl_die();
++                ssl_pphrase_die(aPassPhrase);
+             }
+             asn1->source_mtime = nPassPhraseDialogCur ? pkey_mtime : 0;
+ 
+@@ -538,6 +546,8 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+              */
+             EVP_PKEY_free(pPrivateKey);
+         }
++next_certificate:
++        ;
+     }
+ 
+     /*
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index d2695ea..0df2b1e 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -31,6 +31,9 @@
+ #include "mod_ssl.h"
+ 
+ #include "apr_time.h"
++#include <errno.h>
++#include <limits.h>
++#include <stdlib.h>
+ 
+ /*  _________________________________________________________________
+ **
+@@ -458,8 +461,17 @@ static char *ssl_var_lookup_ssl_cert_dn(apr_pool_t *p, X509_NAME *xsname, char *
+ 
+     /* if an _N suffix is used, find the Nth attribute of given name */
+     ptr = strchr(var, '_');
+-    if (ptr != NULL && strspn(ptr + 1, "0123456789") == strlen(ptr + 1)) {
+-        idx = atoi(ptr + 1);
++    if (ptr != NULL && ptr[1] != '\0'
++        && strspn(ptr + 1, "0123456789") == strlen(ptr + 1)) {
++        char *end;
++        long parsed;
++        errno = 0;
++        parsed = strtol(ptr + 1, &end, 10);
++        if (errno == ERANGE || end == ptr + 1 || *end != '\0'
++            || parsed > INT_MAX) {
++            return NULL;
++        }
++        idx = (int)parsed;
+         varlen = ptr - var;
+     } else {
+         varlen = strlen(var);
+diff --git a/modules/ssl/ssl_scache_shmcb.c b/modules/ssl/ssl_scache_shmcb.c
+index b87583d..15d21a5 100644
+--- a/modules/ssl/ssl_scache_shmcb.c
++++ b/modules/ssl/ssl_scache_shmcb.c
+@@ -659,6 +659,11 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
+             /* Adjust the indexes by one */
+             subcache->idx_pos = SHMCB_CYCLIC_INCREMENT(subcache->idx_pos, 1,
+                                                        header->index_num);
++            if (subcache->idx_used == 0) {
++                /* Corrupt shared-memory counters must not wrap unsigned. */
++                subcache->data_used = 0;
++                break;
++            }
+             subcache->idx_used--;
+             if (!subcache->idx_used) {
+                 /* There's nothing left */
+diff --git a/modules/ssl/ssl_util_ssl.c b/modules/ssl/ssl_util_ssl.c
+index c2344c1..1d52748 100644
+--- a/modules/ssl/ssl_util_ssl.c
++++ b/modules/ssl/ssl_util_ssl.c
+@@ -83,7 +83,7 @@ X509 *SSL_read_X509(char* filename, X509 **x509, modssl_read_bio_cb_fn *cb)
+     /* 1. try PEM (= DER+Base64+headers) */
+     if ((bioS=BIO_new_file(filename, "r")) == NULL)
+         return NULL;
+-    rc = modssl_PEM_read_bio_X509 (bioS, x509, cb, NULL);
++    rc = modssl_PEM_read_bio_X509 (bioS, NULL, cb, NULL);
+     BIO_free(bioS);
+ 
+     if (rc == NULL) {
+@@ -134,7 +134,7 @@ EVP_PKEY *SSL_read_PrivateKey(char* filename, EVP_PKEY **key, modssl_read_bio_cb
+     /* 1. try PEM (= DER+Base64+headers) */
+     if ((bioS=BIO_new_file(filename, "r")) == NULL)
+         return NULL;
+-    rc = modssl_PEM_read_bio_PrivateKey(bioS, key, cb, s);
++    rc = modssl_PEM_read_bio_PrivateKey(bioS, NULL, cb, s);
+     BIO_free(bioS);
+ 
+     if (rc == NULL) {

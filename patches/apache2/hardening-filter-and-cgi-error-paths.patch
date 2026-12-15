@@ -1,0 +1,213 @@
+Description: Harden input filters and CGI error paths
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index b6e466e..5243823 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -1024,6 +1024,12 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                             ctx->inflate_total, inflate_limit);
+                     return APR_ENOSPC;
+                 }
++                if (!check_ratio(r, ctx, dc)) {
++                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                                  "Inflated content ratio exceeds its configured limit");
++                    return APR_EINVAL;
++                }
+ 
+                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+                 tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
+@@ -1156,6 +1162,15 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         ctx->stream.next_out = ctx->buffer;
+         len = c->bufferSize - ctx->stream.avail_out;
+ 
++        ctx->inflate_total += len;
++        if ((inflate_limit && ctx->inflate_total > inflate_limit)
++            || !check_ratio(r, ctx, dc)) {
++            apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++            ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                          "Inflated content exceeds configured limits");
++            return APR_ENOSPC;
++        }
++
+         ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+         tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                           NULL, f->c->bucket_alloc);
+@@ -1167,11 +1182,15 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         apr_bucket_brigade *newbb;
+ 
+         /* May return APR_INCOMPLETE which is fine by us. */
+-        apr_brigade_partition(ctx->proc_bb, readbytes, &bkt);
++        rv = apr_brigade_partition(ctx->proc_bb, readbytes, &bkt);
++        if (rv != APR_SUCCESS && !APR_STATUS_IS_INCOMPLETE(rv)) {
++            return rv;
++        }
+ 
+         newbb = apr_brigade_split(ctx->proc_bb, bkt);
+         APR_BRIGADE_CONCAT(bb, ctx->proc_bb);
+         APR_BRIGADE_CONCAT(ctx->proc_bb, newbb);
++        apr_brigade_destroy(newbb);
+     }
+ 
+     return APR_SUCCESS;
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index 623dce5..3edb7ac 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -947,6 +947,7 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                       "ef_unified_filter() failed");
+         if (ctx->dc->onfail == 1) {
++            ap_remove_output_filter(f);
+             return ap_pass_brigade(f->next, bb);
+         }
+         apr_brigade_cleanup(bb);
+@@ -986,7 +987,7 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
+             }
+             else {
+                 f->r->status = HTTP_INTERNAL_SERVER_ERROR;
+-                return HTTP_INTERNAL_SERVER_ERROR;
++                return APR_EGENERAL;
+             }
+         }
+         ctx = f->ctx;
+@@ -1003,6 +1004,12 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
+     }
+ 
+     rv = ef_unified_filter(f, bb);
++    if (rv != APR_SUCCESS && ctx->dc->onfail == 1) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
++                      "ef_unified_filter() failed; removing input filter");
++        ap_remove_input_filter(f);
++        return ap_get_brigade(f->next, bb, mode, block, readbytes);
++    }
+     return rv;
+ }
+ 
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index 2cc1279..8c64112 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -884,12 +884,19 @@ static int cgi_handler(request_rec *r)
+             }
+ 
+             /* read */
+-            apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
++            rv = apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                              "Failed reading request body for CGI script");
++                child_stopped_reading = 1;
++                seen_eos = 1;
++                break;
++            }
+ 
+             if (conf->logname && dbpos < conf->bufbytes) {
+-                int cursize;
++                apr_size_t cursize;
+ 
+-                if ((dbpos + len) > conf->bufbytes) {
++                if (len > conf->bufbytes - dbpos) {
+                     cursize = conf->bufbytes - dbpos;
+                 }
+                 else {
+@@ -977,6 +984,7 @@ static int cgi_handler(request_rec *r)
+              */
+             if (ret == HTTP_NOT_MODIFIED) {
+                 r->status = ret;
++                apr_file_close(script_err);
+                 return OK;
+             }
+ 
+@@ -1009,12 +1017,14 @@ static int cgi_handler(request_rec *r)
+             apr_table_unset(r->headers_in, "Content-Length");
+ 
+             ap_internal_redirect_handler(location, r);
++            apr_file_close(script_err);
+             return OK;
+         }
+         else if (location && r->status == 200) {
+             /* XX Note that if a script wants to produce its own Redirect
+              * body, it now has to explicitly *say* "Status: 302"
+              */
++            apr_file_close(script_err);
+             return HTTP_MOVED_TEMPORARILY;
+         }
+ 
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 9560efa..d2c90c6 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -1454,7 +1454,8 @@ static apr_status_t cleanup_script(void *vptr)
+ static int cgid_handler(request_rec *r)
+ {
+     conn_rec *c = r->connection;
+-    int retval, nph, dbpos = 0;
++    int retval, nph;
++    apr_size_t dbpos = 0;
+     char *argv0, *dbuf = NULL;
+     apr_bucket_brigade *bb;
+     apr_bucket *b;
+@@ -1531,6 +1532,10 @@ static int cgid_handler(request_rec *r)
+     if (rv != APR_SUCCESS) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "write to cgi daemon process");
++        apr_pool_cleanup_run(r->pool, (void *)((long)sd),
++                             close_unix_socket);
++        return log_scripterror(r, conf, HTTP_INTERNAL_SERVER_ERROR, rv,
++                               "failed to send request to cgi daemon");
+     }
+ 
+     info = apr_palloc(r->pool, sizeof(struct cleanup_script_info));
+@@ -1605,12 +1610,19 @@ static int cgid_handler(request_rec *r)
+             }
+ 
+             /* read */
+-            apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
++            rv = apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                              "Failed reading request body for CGI script");
++                child_stopped_reading = 1;
++                seen_eos = 1;
++                break;
++            }
+ 
+             if (conf->logname && dbpos < conf->bufbytes) {
+-                int cursize;
++                apr_size_t cursize;
+ 
+-                if ((dbpos + len) > conf->bufbytes) {
++                if (len > conf->bufbytes - dbpos) {
+                     cursize = conf->bufbytes - dbpos;
+                 }
+                 else {
+@@ -1864,6 +1876,7 @@ static int include_cmd(include_ctx_t *ctx, ap_filter_t *f,
+     char **env;
+     int sd;
+     int retval;
++    apr_status_t rv;
+     apr_file_t *tempsock = NULL;
+     request_rec *r = f->r;
+     cgid_server_conf *conf = ap_get_module_config(r->server->module_config,
+@@ -1879,7 +1892,15 @@ static int include_cmd(include_ctx_t *ctx, ap_filter_t *f,
+         return retval;
+     }
+ 
+-    send_req(sd, r, command, env, SSI_REQ);
++    rv = send_req(sd, r, command, env, SSI_REQ);
++    if (rv != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "write SSI request to cgi daemon process");
++        apr_pool_cleanup_run(r->pool, (void *)((long)sd),
++                             close_unix_socket);
++        return log_scripterror(r, conf, HTTP_INTERNAL_SERVER_ERROR, rv,
++                               "failed to send SSI request to cgi daemon");
++    }
+ 
+     info = apr_palloc(r->pool, sizeof(struct cleanup_script_info));
+     info->r = r;

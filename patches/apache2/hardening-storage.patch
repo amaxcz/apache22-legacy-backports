@@ -1,0 +1,1389 @@
+Description: Harden cache storage error paths and shared state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+diff --git a/modules/cache/cache_cache.c b/modules/cache/cache_cache.c
+index 4fc95d7..53ee2c7 100644
+--- a/modules/cache/cache_cache.c
++++ b/modules/cache/cache_cache.c
+@@ -57,6 +57,9 @@ cache_cache_t* cache_init(int max_entries,
+ {
+     cache_cache_t *tmp;
+     tmp = malloc(sizeof(cache_cache_t));
++    if (!tmp) {
++        return NULL;
++    }
+     tmp->max_entries = max_entries;
+     tmp->max_size = max_size;
+     tmp->current_size = 0;
+@@ -70,7 +73,16 @@ cache_cache_t* cache_init(int max_entries,
+     tmp->free_entry = free_entry;
+ 
+     tmp->ht = cache_hash_make(max_entries);
++    if (!tmp->ht) {
++        free(tmp);
++        return NULL;
++    }
+     tmp->pq = cache_pq_init(max_entries, get_pri, get_pos, set_pos);
++    if (!tmp->pq) {
++        cache_hash_free(tmp->ht);
++        free(tmp);
++        return NULL;
++    }
+ 
+     return tmp;
+ }
+@@ -99,18 +111,27 @@ void cache_update(cache_cache_t* c, void *entry)
+     cache_pq_change_priority(c->pq, old_priority, new_priority, entry);
+ }
+ 
+-void cache_insert(cache_cache_t* c, void *entry)
++apr_status_t cache_insert(cache_cache_t* c, void *entry)
+ {
+     void *ejected = NULL;
+     long priority;
++    apr_size_t size = c->size_entry(entry);
++    apr_status_t rv;
+ 
++    if (c->max_entries == 0 || size == 0 || size > c->max_size ||
++        c->current_size > c->max_size) {
++        return APR_ENOSPC;
++    }
+     c->set_pri(c->queue_clock, entry);
++
+     /* FIX: check if priority of bottom item is greater than inserted one */
+     while ((cache_pq_size(c->pq) >= c->max_entries) ||
+-            ((c->current_size + c->size_entry(entry)) > c->max_size)) {
++            (size > c->max_size - c->current_size)) {
+ 
+         ejected = cache_pq_pop(c->pq);
+-        /* FIX: If ejected is NULL, we'll segfault here */
++        if (!ejected) {
++            return APR_EGENERAL;
++        }
+         priority = c->get_pri(ejected);
+ 
+         if (c->queue_clock > priority)
+@@ -126,10 +147,17 @@ void cache_insert(cache_cache_t* c, void *entry)
+         c->free_entry(ejected);
+         c->total_purges++;
+     }
+-    c->current_size += c->size_entry(entry);
+-
+-    cache_pq_insert(c->pq, entry);
++    rv = cache_pq_insert(c->pq, entry);
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
+     cache_hash_set(c->ht, c->key_entry(entry), CACHE_HASH_KEY_STRING, entry);
++    if (cache_find(c, c->key_entry(entry)) != entry) {
++        cache_pq_remove(c->pq, entry);
++        return APR_ENOMEM;
++    }
++    c->current_size += size;
++    return APR_SUCCESS;
+ }
+ 
+ void* cache_pop(cache_cache_t *c)
+diff --git a/modules/cache/cache_cache.h b/modules/cache/cache_cache.h
+index e805cf2..07c6559 100644
+--- a/modules/cache/cache_cache.h
++++ b/modules/cache/cache_cache.h
+@@ -90,7 +90,7 @@ void cache_update(cache_cache_t* c, void *entry);
+  * @param c the cache
+  * @param entry the entry
+  */
+-void cache_insert(cache_cache_t* c, void *entry);
++apr_status_t cache_insert(cache_cache_t* c, void *entry);
+ /**
+  * pop the lowest priority item off
+  * @param c the cache
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index c93a183..bc40cb6 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -872,7 +872,7 @@ static void cache_hash(const char *it, char *val, int ndepth, int nlength)
+     char tmp[22];
+     int i, k, d;
+     unsigned int x;
+-    static const char enc_table[64] =
++    static const char enc_table[65] =
+     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@";
+ 
+     apr_md5_init(&context);
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 13d6c8b..1089f12 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -157,7 +157,12 @@ static apr_status_t file_cache_el_final(disk_cache_object_t *dobj,
+     if (dobj->tfd) {
+         apr_status_t rv;
+ 
+-        apr_file_close(dobj->tfd);
++        rv = apr_file_close(dobj->tfd);
++        dobj->tfd = NULL;
++        if (rv != APR_SUCCESS) {
++            apr_file_remove(dobj->tempfile, r->pool);
++            return rv;
++        }
+ 
+         /* This assumes that the tempfile is on the same file system
+          * as the cache_root. If not, then we need a file copy/move
+@@ -169,14 +174,24 @@ static apr_status_t file_cache_el_final(disk_cache_object_t *dobj,
+                          "disk_cache: rename tempfile to datafile failed:"
+                          " %s -> %s", dobj->tempfile, dobj->datafile);
+             apr_file_remove(dobj->tempfile, r->pool);
++            return rv;
+         }
+-
+-        dobj->tfd = NULL;
+     }
+ 
+     return APR_SUCCESS;
+ }
+ 
++static void file_cache_temp_errorcleanup(apr_file_t **fd,
++                                         disk_cache_object_t *dobj,
++                                         request_rec *r)
++{
++    if (*fd) {
++        apr_file_close(*fd);
++        *fd = NULL;
++    }
++    apr_file_remove(dobj->tempfile, r->pool);
++}
++
+ static apr_status_t file_cache_errorcleanup(disk_cache_object_t *dobj, request_rec *r)
+ {
+     /* Remove the header file and the body file. */
+@@ -358,7 +373,7 @@ static int create_entity(cache_handle_t *h, request_rec *r, const char *key, apr
+ 
+ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+ {
+-    apr_uint32_t format;
++    apr_uint32_t format = 0;
+     apr_size_t len;
+     const char *nkey;
+     apr_status_t rc;
+@@ -409,14 +424,22 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+ 
+     /* read the format from the cache file */
+     len = sizeof(format);
+-    apr_file_read_full(dobj->hfd, &format, len, &len);
++    rc = apr_file_read_full(dobj->hfd, &format, len, &len);
++    if (rc != APR_SUCCESS || len != sizeof(format)) {
++        apr_file_close(dobj->hfd);
++        return DECLINED;
++    }
+ 
+     if (format == VARY_FORMAT_VERSION) {
+         apr_array_header_t* varray;
+-        apr_time_t expire;
++        apr_time_t expire = 0;
+ 
+         len = sizeof(expire);
+-        apr_file_read_full(dobj->hfd, &expire, len, &len);
++        rc = apr_file_read_full(dobj->hfd, &expire, len, &len);
++        if (rc != APR_SUCCESS || len != sizeof(expire)) {
++            apr_file_close(dobj->hfd);
++            return DECLINED;
++        }
+ 
+         varray = apr_array_make(r->pool, 5, sizeof(char*));
+         rc = read_array(r, varray, dobj->hfd);
+@@ -641,8 +664,8 @@ static apr_status_t store_array(apr_file_t *fd, apr_array_header_t* arr)
+         iov[1].iov_base = CRLF;
+         iov[1].iov_len = sizeof(CRLF) - 1;
+ 
+-        rv = apr_file_writev(fd, (const struct iovec *) &iov, 2,
+-                             &amt);
++        rv = apr_file_writev_full(fd, (const struct iovec *) &iov, 2,
++                                  &amt);
+         if (rv != APR_SUCCESS) {
+             return rv;
+         }
+@@ -651,8 +674,8 @@ static apr_status_t store_array(apr_file_t *fd, apr_array_header_t* arr)
+     iov[0].iov_base = CRLF;
+     iov[0].iov_len = sizeof(CRLF) - 1;
+ 
+-    return apr_file_writev(fd, (const struct iovec *) &iov, 1,
+-                         &amt);
++    return apr_file_writev_full(fd, (const struct iovec *) &iov, 1,
++                              &amt);
+ }
+ 
+ static apr_status_t read_table(cache_handle_t *handle, request_rec *r,
+@@ -747,6 +770,7 @@ static apr_status_t read_table(cache_handle_t *handle, request_rec *r,
+ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
+ {
+     disk_cache_object_t *dobj = (disk_cache_object_t *) h->cache_obj->vobj;
++    apr_status_t rv;
+ 
+     /* This case should not happen... */
+     if (!dobj->hfd) {
+@@ -758,10 +782,16 @@ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
+     h->resp_hdrs = apr_table_make(r->pool, 20);
+ 
+     /* Call routine to read the header lines/status line */
+-    read_table(h, r, h->resp_hdrs, dobj->hfd);
+-    read_table(h, r, h->req_hdrs, dobj->hfd);
++    rv = read_table(h, r, h->resp_hdrs, dobj->hfd);
++    if (rv == APR_SUCCESS) {
++        rv = read_table(h, r, h->req_hdrs, dobj->hfd);
++    }
+ 
+     apr_file_close(dobj->hfd);
++    dobj->hfd = NULL;
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                  "disk_cache: Recalled headers for URL %s",  dobj->name);
+@@ -802,8 +832,8 @@ static apr_status_t store_table(apr_file_t *fd, apr_table_t *table)
+             iov[3].iov_base = CRLF;
+             iov[3].iov_len = sizeof(CRLF) - 1;
+ 
+-            rv = apr_file_writev(fd, (const struct iovec *) &iov, 4,
+-                                 &amt);
++            rv = apr_file_writev_full(fd, (const struct iovec *) &iov, 4,
++                                      &amt);
+             if (rv != APR_SUCCESS) {
+                 return rv;
+             }
+@@ -811,8 +841,8 @@ static apr_status_t store_table(apr_file_t *fd, apr_table_t *table)
+     }
+     iov[0].iov_base = CRLF;
+     iov[0].iov_len = sizeof(CRLF) - 1;
+-    rv = apr_file_writev(fd, (const struct iovec *) &iov, 1,
+-                         &amt);
++    rv = apr_file_writev_full(fd, (const struct iovec *) &iov, 1,
++                              &amt);
+     return rv;
+ }
+ 
+@@ -859,19 +889,26 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+             }
+ 
+             amt = sizeof(format);
+-            apr_file_write(dobj->tfd, &format, &amt);
+-
+-            amt = sizeof(info->expire);
+-            apr_file_write(dobj->tfd, &info->expire, &amt);
+-
+-            varray = apr_array_make(r->pool, 6, sizeof(char*));
+-            tokens_to_array(r->pool, tmp, varray);
+-
+-            store_array(dobj->tfd, varray);
++            rv = apr_file_write_full(dobj->tfd, &format, amt, NULL);
++            if (rv == APR_SUCCESS) {
++                amt = sizeof(info->expire);
++                rv = apr_file_write_full(dobj->tfd, &info->expire, amt, NULL);
++            }
+ 
+-            apr_file_close(dobj->tfd);
++            if (rv == APR_SUCCESS) {
++                varray = apr_array_make(r->pool, 6, sizeof(char*));
++                tokens_to_array(r->pool, tmp, varray);
++                rv = store_array(dobj->tfd, varray);
++            }
+ 
+-            dobj->tfd = NULL;
++            if (rv == APR_SUCCESS) {
++                rv = apr_file_close(dobj->tfd);
++                dobj->tfd = NULL;
++            }
++            if (rv != APR_SUCCESS) {
++                file_cache_temp_errorcleanup(&dobj->tfd, dobj, r);
++                return rv;
++            }
+ 
+             rv = safe_file_rename(conf, dobj->tempfile, dobj->hdrsfile,
+                                   r->pool);
+@@ -916,8 +953,9 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+     iov[1].iov_base = (void*)dobj->name;
+     iov[1].iov_len = disk_info.name_len;
+ 
+-    rv = apr_file_writev(dobj->hfd, (const struct iovec *) &iov, 2, &amt);
++    rv = apr_file_writev_full(dobj->hfd, (const struct iovec *) &iov, 2, &amt);
+     if (rv != APR_SUCCESS) {
++        file_cache_temp_errorcleanup(&dobj->hfd, dobj, r);
+         return rv;
+     }
+ 
+@@ -943,6 +981,7 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+ 
+         rv = store_table(dobj->hfd, headers_out);
+         if (rv != APR_SUCCESS) {
++            file_cache_temp_errorcleanup(&dobj->hfd, dobj, r);
+             return rv;
+         }
+     }
+@@ -956,21 +995,20 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+                                                  r->server);
+         rv = store_table(dobj->hfd, headers_in);
+         if (rv != APR_SUCCESS) {
++            file_cache_temp_errorcleanup(&dobj->hfd, dobj, r);
+             return rv;
+         }
+     }
+ 
+-    apr_file_close(dobj->hfd); /* flush and close */
+-
+-    /* Remove old file with the same name. If remove fails, then
+-     * perhaps we need to create the directory tree where we are
+-     * about to write the new headers file.
+-     */
+-    rv = apr_file_remove(dobj->hdrsfile, r->pool);
++    rv = apr_file_close(dobj->hfd); /* flush and close */
++    dobj->hfd = NULL;
+     if (rv != APR_SUCCESS) {
+-        mkdir_structure(conf, dobj->hdrsfile, r->pool);
++        apr_file_remove(dobj->tempfile, r->pool);
++        return rv;
+     }
+ 
++    /* Rename over the previous complete header file. On the supported
++     * Unix targets this is atomic, so readers see either generation. */
+     rv = safe_file_rename(conf, dobj->tempfile, dobj->hdrsfile, r->pool);
+     if (rv != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_WARNING, rv, r->server,
+@@ -1033,16 +1071,17 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
+             file_cache_errorcleanup(dobj, r);
+             return rv;
+         }
+-        dobj->file_size += written;
+-        if (dobj->file_size > conf->maxfs) {
++        if (dobj->file_size > conf->maxfs
++            || written > (apr_size_t)(conf->maxfs - dobj->file_size)) {
+             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                          "cache_disk: URL %s failed the size check "
+-                         "(%" APR_OFF_T_FMT " > %" APR_OFF_T_FMT ")",
+-                         h->cache_obj->key, dobj->file_size, conf->maxfs);
++                         "(%" APR_OFF_T_FMT " + %" APR_SIZE_T_FMT " > %" APR_OFF_T_FMT ")",
++                         h->cache_obj->key, dobj->file_size, written, conf->maxfs);
+             /* Remove the intermediate cache file and return non-APR_SUCCESS */
+             file_cache_errorcleanup(dobj, r);
+             return APR_EGENERAL;
+         }
++        dobj->file_size += (apr_off_t)written;
+     }
+ 
+     /* Was this the final bucket? If yes, close the temp file and perform
+@@ -1083,7 +1122,11 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
+ 
+         /* All checks were fine. Move tempfile to final destination */
+         /* Link to the perm file, and close the descriptor */
+-        file_cache_el_final(dobj, r);
++        rv = file_cache_el_final(dobj, r);
++        if (rv != APR_SUCCESS) {
++            file_cache_errorcleanup(dobj, r);
++            return rv;
++        }
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                      "disk_cache: Body for URL %s cached.",  dobj->name);
+     }
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index b845b98..e5d58c3 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -225,6 +225,7 @@ static void cleanup_cache_object(cache_object_t *obj)
+ static apr_status_t decrement_refcount(void *arg)
+ {
+     cache_object_t *obj = (cache_object_t *) arg;
++    cache_object_t *tobj = NULL;
+ 
+     /* If obj->complete is not set, the cache update failed and the
+      * object needs to be removed from the cache then cleaned up.
+@@ -232,19 +233,18 @@ static apr_status_t decrement_refcount(void *arg)
+      * cache already, so make sure it is really still in the cache
+      * before attempting to remove it.
+      */
++    if (sconf->lock) {
++        apr_thread_mutex_lock(sconf->lock);
++    }
+     if (!obj->complete) {
+-        cache_object_t *tobj = NULL;
+-        if (sconf->lock) {
+-            apr_thread_mutex_lock(sconf->lock);
+-        }
+         tobj = cache_find(sconf->cache_cache, obj->key);
+         if (tobj == obj) {
+             cache_remove(sconf->cache_cache, obj);
+             apr_atomic_dec32(&obj->refcount);
+         }
+-        if (sconf->lock) {
+-            apr_thread_mutex_unlock(sconf->lock);
+-        }
++    }
++    if (sconf->lock) {
++        apr_thread_mutex_unlock(sconf->lock);
+     }
+ 
+     /* If the refcount drops to 0, cleanup the cache object */
+@@ -310,6 +310,7 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
+ {
+     apr_status_t rv;
+     apr_pool_t *pool;
++    int inserted;
+     cache_object_t *obj, *tmp_obj;
+     mem_cache_object_t *mobj;
+ 
+@@ -398,9 +399,10 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
+         apr_thread_mutex_lock(sconf->lock);
+     }
+     tmp_obj = (cache_object_t *) cache_find(sconf->cache_cache, key);
++    inserted = !tmp_obj &&
++               cache_insert(sconf->cache_cache, obj) == APR_SUCCESS;
+ 
+-    if (!tmp_obj) {
+-        cache_insert(sconf->cache_cache, obj);
++    if (inserted) {
+         /* Add a refcount to account for the reference by the
+          * hashtable in the cache. Refcount should be 2 now, one
+          * for this thread, and one for the cache.
+@@ -411,11 +413,7 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
+         apr_thread_mutex_unlock(sconf->lock);
+     }
+ 
+-    if (tmp_obj) {
+-        /* This thread collided with another thread loading the same object
+-         * into the cache at the same time. Defer to the other thread which
+-         * is further along.
+-         */
++    if (!inserted) {
+         cleanup_cache_object(obj);
+         return DECLINED;
+     }
+@@ -530,6 +528,7 @@ static int remove_entity(cache_handle_t *h)
+ static int remove_url(cache_handle_t *h, apr_pool_t *p)
+ {
+     cache_object_t *obj;
++    cache_object_t *tobj;
+     int cleanup = 0;
+ 
+     if (sconf->lock) {
+@@ -538,9 +537,12 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
+ 
+     obj = h->cache_obj;
+     if (obj) {
+-        cache_remove(sconf->cache_cache, obj);
+-        /* For performance, cleanup cache object after releasing the lock */
+-        cleanup = !apr_atomic_dec32(&obj->refcount);
++        tobj = cache_find(sconf->cache_cache, obj->key);
++        if (tobj == obj &&
++            cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
++            /* For performance, cleanup after releasing the lock. */
++            cleanup = !apr_atomic_dec32(&obj->refcount);
++        }
+     }
+     if (sconf->lock) {
+         apr_thread_mutex_unlock(sconf->lock);
+@@ -723,7 +725,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
++            if (sconf->lock) {
++                apr_thread_mutex_lock(sconf->lock);
++            }
+             obj->complete = 1;
++            if (sconf->lock) {
++                apr_thread_mutex_unlock(sconf->lock);
++            }
+             return APR_SUCCESS;
+         }
+ 
+@@ -787,18 +795,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                     /* Object is still in the cache, remove it, update the len field then
+                      * replace it under protection of sconf->lock.
+                      */
+-                    cache_remove(sconf->cache_cache, obj);
+-                    /* For illustration, cache no longer has reference to the object
+-                     * so decrement the refcount
+-                     * apr_atomic_dec32(&obj->refcount);
+-                     */
+-                    mobj->m_len = obj->count;
+-
+-                    cache_insert(sconf->cache_cache, obj);
+-                    /* For illustration, cache now has reference to the object, so
+-                     * increment the refcount
+-                     * apr_atomic_inc32(&obj->refcount);
+-                     */
++                    if (cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
++                        mobj->m_len = obj->count;
++                        if (cache_insert(sconf->cache_cache, obj) != APR_SUCCESS) {
++                            /* Only the current request still owns a reference. */
++                            apr_atomic_dec32(&obj->refcount);
++                        }
++                    }
+                 }
+                 else if (tobj) {
+                     /* Different object with the same key found in the cache. Doing nothing
+@@ -809,8 +812,9 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                 } else {
+                     /* Object has been ejected from the cache, add it back to the cache */
+                     mobj->m_len = obj->count;
+-                    cache_insert(sconf->cache_cache, obj);
+-                    apr_atomic_inc32(&obj->refcount);
++                    if (cache_insert(sconf->cache_cache, obj) == APR_SUCCESS) {
++                        apr_atomic_inc32(&obj->refcount);
++                    }
+                 }
+ 
+                 if (sconf->lock) {
+@@ -820,7 +824,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached url: %s", obj->key);
++            if (sconf->lock) {
++                apr_thread_mutex_lock(sconf->lock);
++            }
+             obj->complete = 1;
++            if (sconf->lock) {
++                apr_thread_mutex_unlock(sconf->lock);
++            }
+             break;
+         }
+         rv = apr_bucket_read(e, &s, &len, eblock);
+@@ -829,7 +839,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+         }
+         if (len) {
+             /* Check for buffer (max_streaming_buffer_size) overflow  */
+-           if ((obj->count + len) > mobj->m_len) {
++           if (obj->count > mobj->m_len || len > mobj->m_len - obj->count) {
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                             "mem_cache: URL %s exceeds the MCacheMaxStreamingBuffer (%" APR_SIZE_T_FMT ") limit and will not be cached.", 
+                             obj->key, mobj->m_len);
+@@ -906,14 +916,40 @@ static int mem_cache_post_config(apr_pool_t *p, apr_pool_t *plog,
+ 
+ }
+ 
++static int parse_cache_size(const char *arg, apr_size_t *size)
++{
++    apr_size_t value = 0;
++
++    if (!*arg) {
++        return 0;
++    }
++    for (; *arg; ++arg) {
++        unsigned int digit;
++
++        if (*arg < '0' || *arg > '9') {
++            return 0;
++        }
++        digit = *arg - '0';
++        if (value > (APR_SIZE_MAX - digit) / 10) {
++            return 0;
++        }
++        value = value * 10 + digit;
++    }
++    *size = value;
++    return 1;
++}
++
+ static const char
+ *set_max_cache_size(cmd_parms *parms, void *in_struct_ptr, const char *arg)
+ {
+     apr_size_t val;
+ 
+-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
++    if (!parse_cache_size(arg, &val)) {
+         return "MCacheSize argument must be an integer representing the max cache size in KBytes.";
+     }
++    if (val > APR_SIZE_MAX / 1024) {
++        return "MCacheSize value is too large.";
++    }
+     sconf->max_cache_size = val*1024;
+     return NULL;
+ }
+@@ -922,7 +958,7 @@ static const char
+ {
+     apr_size_t val;
+ 
+-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
++    if (!parse_cache_size(arg, &val)) {
+         return "MCacheMinObjectSize value must be an positive integer (bytes)";
+     }
+     if (val > 0)
+@@ -936,7 +972,7 @@ static const char
+ {
+     apr_size_t val;
+ 
+-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
++    if (!parse_cache_size(arg, &val)) {
+         return "MCacheMaxObjectSize value must be an integer (bytes)";
+     }
+     sconf->max_cache_object_size = val;
+@@ -947,9 +983,12 @@ static const char
+ {
+     apr_size_t val;
+ 
+-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
++    if (!parse_cache_size(arg, &val)) {
+         return "MCacheMaxObjectCount value must be an integer";
+     }
++    if (val == 0 || val > INT_MAX) {
++        return "MCacheMaxObjectCount value is out of range";
++    }
+     sconf->max_object_cnt = val;
+     return NULL;
+ }
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index 6b1725b..9794742 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -308,7 +308,7 @@ struct dav_namespace_map {
+ */
+ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
+ {
+-    char nsbuf[20];
++    char nsbuf[32];
+     apr_size_t l_ns, l_name = strlen(name->name);
+     apr_datum_t key = { 0 };
+ 
+@@ -331,7 +331,7 @@ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
+             return key;         /* zeroed */
+         }
+ 
+-        l_ns = sprintf(nsbuf, "%ld", ns_id - 1);
++        l_ns = apr_snprintf(nsbuf, sizeof(nsbuf), "%ld", ns_id - 1);
+     }
+ 
+     /* assemble: #:name */
+@@ -449,13 +449,18 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+     else {
+         dav_propdb_metadata m;
+         long ns;
+-        const char *uri;
++        const char *uri, *end;
++
++        if (value.dsize < sizeof(m)) {
++            goto invalid_namespaces;
++        }
+ 
+         dav_set_bufsize(pool, &db->ns_table, value.dsize);
+         memcpy(db->ns_table.buf, value.dptr, value.dsize);
+ 
+         memcpy(&m, value.dptr, sizeof(m));
+         if (m.major != DAV_DBVSN_MAJOR) {
++            dav_dbm_freedatum(db, value);
+             dav_dbm_close(db);
+ 
+             return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
+@@ -465,31 +470,35 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+         }
+         db->version = m.minor;
+         db->ns_count = ntohs(m.ns_count);
+-        if (db->ns_count < 0) {
+-            dav_dbm_close(db);
+-
+-            return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
+-                                 DAV_ERR_PROP_OPENING,
+-                                 "Prop database namespace table is "
+-                                 "invalid and cannot be used.");
++        if (db->ns_count > DAV_PROPDB_NS_MAX) {
++            goto invalid_namespaces;
+         }
+ 
+-        dav_dbm_freedatum(db, value);
+-
+-        /* create db->uri_index */
+-        for (ns = 0, uri = db->ns_table.buf + sizeof(dav_propdb_metadata);
+-             ns++ < db->ns_count;
+-             uri += strlen(uri) + 1) {
+-
+-            /* we must copy the key, in case ns_table.buf moves */
++        end = db->ns_table.buf + value.dsize;
++        uri = db->ns_table.buf + sizeof(m);
++        for (ns = 1; ns <= db->ns_count; ++ns) {
++            const char *nul = memchr(uri, '\0', end - uri);
++            if (!nul) {
++                goto invalid_namespaces;
++            }
++            /* Copy the key, in case the namespace table moves. */
+             apr_hash_set(db->uri_index,
+-                         apr_pstrdup(pool, uri), APR_HASH_KEY_STRING,
+-                         (void *)ns);
++                         apr_pstrmemdup(pool, uri, nul - uri),
++                         APR_HASH_KEY_STRING, (void *)ns);
++            uri = nul + 1;
+         }
++        dav_dbm_freedatum(db, value);
+     }
+ 
+     *pdb = db;
+     return NULL;
++
++invalid_namespaces:
++    dav_dbm_freedatum(db, value);
++    dav_dbm_close(db);
++    return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
++                         DAV_ERR_PROP_OPENING,
++                         "Invalid property database namespace table.");
+ }
+ 
+ static void dav_propdb_close(dav_db *db)
+@@ -523,23 +532,33 @@ static void dav_propdb_close(dav_db *db)
+ static dav_error * dav_propdb_define_namespaces(dav_db *db, dav_xmlns_info *xi)
+ {
+     int ns;
+-    const char *uri = db->ns_table.buf + sizeof(dav_propdb_metadata);
++    const char *uri, *end;
++
++    if (!db->ns_table.buf ||
++        db->ns_table.cur_len <= sizeof(dav_propdb_metadata)) {
++        return NULL;
++    }
++    uri = db->ns_table.buf + sizeof(dav_propdb_metadata);
++    end = db->ns_table.buf + db->ns_table.cur_len;
++
++    /* Within the prop values, we use "ns%d" for prefixes. */
++    for (ns = 0; ns < db->ns_count && uri < end; ++ns) {
++        const char *nul = memchr(uri, '\0', (apr_size_t)(end - uri));
+ 
+-    /* within the prop values, we use "ns%d" for prefixes... register them */
+-    for (ns = 0; ns < db->ns_count; ++ns, uri += strlen(uri) + 1) {
++        if (!nul) {
++            break;
++        }
+ 
+         /* Empty URIs signify the empty namespace. These do not get a
+            namespace prefix. when we generate the value, we will simply
+            leave off the prefix, which is defined by mod_dav to be the
+            empty namespace. */
+-        if (*uri == '\0')
+-            continue;
+-
+-        /* ns_table.buf can move, so copy its value (we want the values to
+-           last as long as the provided dav_xmlns_info). */
+-        dav_xmlns_add(xi,
+-                      apr_psprintf(xi->pool, "ns%d", ns),
+-                      apr_pstrdup(xi->pool, uri));
++        if (uri != nul) {
++            /* The namespace table may move before the prefix is used. */
++            dav_xmlns_add(xi, apr_psprintf(xi->pool, "ns%d", ns),
++                          apr_pstrdup(xi->pool, uri));
++        }
++        uri = nul + 1;
+     }
+ 
+     return NULL;
+@@ -561,6 +580,18 @@ static dav_error * dav_propdb_output_value(dav_db *db,
+         *found = 0;
+         return NULL;
+     }
++    {
++        const char *end = value.dptr + value.dsize;
++        const char *lang_end = memchr(value.dptr, '\0', value.dsize);
++        if (!lang_end || lang_end + 1 == end ||
++            !memchr(lang_end + 1, '\0', end - (lang_end + 1))) {
++            dav_dbm_freedatum(db, value);
++            return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
++                                 DAV_ERR_PROP_OPENING,
++                                 "Invalid value in property database.");
++        }
++    }
++
+     *found = 1;
+ 
+     dav_append_prop(db->pool, key.dptr, value.dptr, phdr);
+@@ -663,76 +694,102 @@ static int dav_propdb_exists(dav_db *db, const dav_prop_name *name)
+ 
+ static const char *dav_get_ns_table_uri(dav_db *db, int ns_id)
+ {
+-    const char *p = db->ns_table.buf + sizeof(dav_propdb_metadata);
++    const char *p, *end;
+ 
+     /* An id outside the table denotes no namespace, as for the ":name"
+      * key form handled by the caller. */
+-    if (ns_id < 0 || ns_id >= db->ns_count)
++    if (ns_id < 0 || ns_id >= db->ns_count || !db->ns_table.buf ||
++        db->ns_table.cur_len <= sizeof(dav_propdb_metadata)) {
+         return "";
++    }
++    p = db->ns_table.buf + sizeof(dav_propdb_metadata);
++    end = db->ns_table.buf + db->ns_table.cur_len;
++
++    while (ns_id--) {
++        const char *nul = memchr(p, '\0', (apr_size_t)(end - p));
++        if (!nul || nul + 1 >= end)
++            return "";
++        p = nul + 1;
++    }
+ 
+-    while (ns_id--)
+-        p += strlen(p) + 1;
+-
+-    return p;
++    return memchr(p, '\0', (apr_size_t)(end - p)) ? p : "";
+ }
+ 
+-static void dav_set_name(dav_db *db, dav_prop_name *pname)
++static dav_error *dav_set_name(dav_db *db, dav_prop_name *pname)
+ {
+-    const char *s = db->iter.dptr;
++    const char *start = db->iter.dptr;
++    const char *end, *sep, *p;
++    int id = 0;
+ 
+-    if (s == NULL) {
+-        pname->ns = pname->name = NULL;
+-    }
+-    else if (*s == ':') {
+-        pname->ns = "";
+-        pname->name = s + 1;
++    pname->ns = pname->name = NULL;
++    if (!start) {
++        return NULL;
+     }
+-    else {
+-        int id = atoi(s);
+ 
+-        pname->ns = dav_get_ns_table_uri(db, id);
+-        if (s[1] == ':') {
+-            pname->name = s + 2;
+-        }
+-        else {
+-            pname->name = ap_strchr_c(s + 2, ':') + 1;
++    end = memchr(start, '\0', db->iter.dsize);
++    if (end) {
++        sep = memchr(start, ':', end - start);
++        if (sep && sep + 1 < end) {
++            if (sep == start) {
++                pname->ns = "";
++                pname->name = sep + 1;
++                return NULL;
++            }
++            for (p = start; p < sep; ++p) {
++                if (*p < '0' || *p > '9') {
++                    break;
++                }
++                id = 10 * id + (*p - '0');
++                if (id >= db->ns_count) {
++                    break;
++                }
++            }
++            if (p == sep) {
++                pname->ns = dav_get_ns_table_uri(db, id);
++                pname->name = sep + 1;
++                return NULL;
++            }
+         }
+     }
++
++    return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
++                         DAV_ERR_PROP_OPENING, "Invalid property database key.");
++}
++
++static int dav_metadata_key(apr_datum_t key)
++{
++    return key.dptr && key.dsize == DAV_GDBM_NS_KEY_LEN &&
++           memcmp(key.dptr, DAV_GDBM_NS_KEY, DAV_GDBM_NS_KEY_LEN) == 0;
+ }
+ 
+ static dav_error * dav_propdb_next_name(dav_db *db, dav_prop_name *pname)
+ {
+     dav_error *err;
+ 
+-    /* free the previous key. note: if the loop is aborted, then the DBM
+-       will toss the key (via pool cleanup) */
+-    if (db->iter.dptr != NULL)
+-        dav_dbm_freedatum(db, db->iter);
+-
+-    if ((err = dav_dbm_nextkey(db, &db->iter)) != NULL)
+-        return err;
+-
+-    /* skip past the METADATA key */
+-    if (db->iter.dptr != NULL && *db->iter.dptr == 'M')
+-        return dav_propdb_next_name(db, pname);
++    do {
++        if (db->iter.dptr != NULL) {
++            dav_dbm_freedatum(db, db->iter);
++        }
++        if ((err = dav_dbm_nextkey(db, &db->iter)) != NULL) {
++            return err;
++        }
++    } while (dav_metadata_key(db->iter));
+ 
+-    dav_set_name(db, pname);
+-    return NULL;
++    return dav_set_name(db, pname);
+ }
+ 
+ static dav_error * dav_propdb_first_name(dav_db *db, dav_prop_name *pname)
+ {
+     dav_error *err;
+ 
+-    if ((err = dav_dbm_firstkey(db, &db->iter)) != NULL)
++    if ((err = dav_dbm_firstkey(db, &db->iter)) != NULL) {
+         return err;
+-
+-    /* skip past the METADATA key */
+-    if (db->iter.dptr != NULL && *db->iter.dptr == 'M')
++    }
++    if (dav_metadata_key(db->iter)) {
+         return dav_propdb_next_name(db, pname);
++    }
+ 
+-    dav_set_name(db, pname);
+-    return NULL;
++    return dav_set_name(db, pname);
+ }
+ 
+ static dav_error * dav_propdb_get_rollback(dav_db *db,
+diff --git a/modules/dav/fs/lock.c b/modules/dav/fs/lock.c
+index 41dc5ed..4f939c3 100644
+--- a/modules/dav/fs/lock.c
++++ b/modules/dav/fs/lock.c
+@@ -530,7 +530,11 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+     apr_datum_t val = { 0 };
+     dav_lock_discovery *dp;
+     dav_lock_indirect *ip;
++    dav_lock_discovery *parsed_direct;
++    dav_lock_indirect *parsed_indirect;
++    const char *end;
+     dav_buffer buf = { 0 };
++    int expired_direct = DAV_FALSE;
+ 
+     if (add_method != DAV_APPEND_LIST) {
+         *direct = NULL;
+@@ -555,60 +559,62 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+     if (!val.dsize)
+         return NULL;
+ 
++    if (!val.dptr) {
++        goto corrupt_record;
++    }
++    end = val.dptr + val.dsize;
++    parsed_direct = *direct;
++    parsed_indirect = *indirect;
++
+     while (offset < val.dsize) {
+         switch (*(val.dptr + offset++)) {
+-        case DAV_LOCK_DIRECT:
+-            /* Create and fill a dav_lock_discovery structure */
++        case DAV_LOCK_DIRECT: {
++            const char *start, *nul;
+ 
++            if (val.dsize - offset < sizeof(dp->f) + sizeof(*dp->locktoken)) {
++                goto corrupt_record;
++            }
+             dp = apr_pcalloc(p, sizeof(*dp));
+             memcpy(dp, val.dptr + offset, sizeof(dp->f));
+             offset += sizeof(dp->f);
+             dp->locktoken = apr_pmemdup(p, val.dptr + offset, sizeof(*dp->locktoken));
+             offset += sizeof(*dp->locktoken);
+-            if (*(val.dptr + offset) == '\0') {
+-                ++offset;
++            start = val.dptr + offset;
++            nul = memchr(start, '\0', end - start);
++            if (!nul) {
++                goto corrupt_record;
+             }
+-            else {
+-                dp->owner = apr_pstrdup(p, val.dptr + offset);
+-                offset += strlen(dp->owner) + 1;
++            if (nul != start) {
++                dp->owner = apr_pstrmemdup(p, start, nul - start);
+             }
+ 
+-            if (*(val.dptr + offset) == '\0') {
+-                ++offset;
++            start = nul + 1;
++            nul = memchr(start, '\0', end - start);
++            if (!nul) {
++                goto corrupt_record;
+             }
+-            else {
+-                dp->auth_user = apr_pstrdup(p, val.dptr + offset);
+-                offset += strlen(dp->auth_user) + 1;
++            if (nul != start) {
++                dp->auth_user = apr_pstrmemdup(p, start, nul - start);
+             }
++            offset = nul + 1 - val.dptr;
+ 
+             if (!dav_fs_lock_expired(dp->f.timeout)) {
+-                dp->next = *direct;
+-                *direct = dp;
++                dp->next = parsed_direct;
++                parsed_direct = dp;
+             }
+             else {
+                 need_save = DAV_TRUE;
+ 
+-                /* Remove timed-out locknull fm .locknull list */
+-                if (*key.dptr == DAV_TYPE_FNAME) {
+-                    const char *fname = key.dptr + 1;
+-                    apr_finfo_t finfo;
+-                    apr_status_t rv;
+-
+-                    /* if we don't see the file, then it's a locknull */
+-                    rv = apr_stat(&finfo, fname, APR_FINFO_MIN | APR_FINFO_LINK, p);
+-                    if (rv != APR_SUCCESS && rv != APR_INCOMPLETE) {
+-                        if ((err = dav_fs_remove_locknull_member(p, fname, &buf)) != NULL) {
+-                            /* ### push a higher-level description? */
+-                            return err;
+-                        }
+-                    }
+-                }
++                expired_direct = DAV_TRUE;
+             }
+             break;
++        }
+ 
+         case DAV_LOCK_INDIRECT:
+-            /* Create and fill a dav_lock_indirect structure */
+-
++            if (val.dsize - offset < sizeof(*ip->locktoken) + sizeof(ip->timeout)
++                                      + sizeof(ip->key.dsize)) {
++                goto corrupt_record;
++            }
+             ip = apr_pcalloc(p, sizeof(*ip));
+             ip->locktoken = apr_pmemdup(p, val.dptr + offset, sizeof(*ip->locktoken));
+             offset += sizeof(*ip->locktoken);
+@@ -616,12 +622,17 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+             offset += sizeof(ip->timeout);
+             memcpy(&ip->key.dsize, val.dptr + offset, sizeof(ip->key.dsize)); /* length of datum */
+             offset += sizeof(ip->key.dsize);
++            if (ip->key.dsize < 2 || ip->key.dsize > val.dsize - offset ||
++                val.dptr[offset] != DAV_TYPE_FNAME ||
++                val.dptr[offset + ip->key.dsize - 1] != '\0') {
++                goto corrupt_record;
++            }
+             ip->key.dptr = apr_pmemdup(p, val.dptr + offset, ip->key.dsize);
+             offset += ip->key.dsize;
+ 
+             if (!dav_fs_lock_expired(ip->timeout)) {
+-                ip->next = *indirect;
+-                *indirect = ip;
++                ip->next = parsed_indirect;
++                parsed_indirect = ip;
+             }
+             else {
+                 need_save = DAV_TRUE;
+@@ -631,22 +642,27 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+             break;
+ 
+         default:
+-            dav_dbm_freedatum(lockdb->info->db, val);
+-
+-            /* ### should use a computed_desc and insert corrupt token data */
+-            --offset;
+-            return dav_new_error(p,
+-                                 HTTP_INTERNAL_SERVER_ERROR,
+-                                 DAV_ERR_LOCK_CORRUPT_DB,
+-                                 apr_psprintf(p,
+-                                             "The lock database was found to "
+-                                             "be corrupt. offset %"
+-                                             APR_SIZE_T_FMT ", c=%02x",
+-                                             offset, val.dptr[offset]));
++            goto corrupt_record;
+         }
+     }
+ 
+     dav_dbm_freedatum(lockdb->info->db, val);
++    *direct = parsed_direct;
++    *indirect = parsed_indirect;
++
++    if (expired_direct && key.dsize > 1 && key.dptr &&
++        *key.dptr == DAV_TYPE_FNAME &&
++        memchr(key.dptr + 1, '\0', key.dsize - 1)) {
++        const char *fname = key.dptr + 1;
++        apr_finfo_t finfo;
++        apr_status_t rv = apr_stat(&finfo, fname, APR_FINFO_MIN | APR_FINFO_LINK, p);
++        if (rv != APR_SUCCESS && rv != APR_INCOMPLETE) {
++            err = dav_fs_remove_locknull_member(p, fname, &buf);
++            if (err) {
++                return err;
++            }
++        }
++    }
+ 
+     /* Clean up this record if we found expired locks */
+     /*
+@@ -658,6 +674,14 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+     }
+ 
+     return NULL;
++
++corrupt_record:
++    if (val.dptr) {
++        dav_dbm_freedatum(lockdb->info->db, val);
++    }
++    return dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, DAV_ERR_LOCK_CORRUPT_DB,
++                         apr_psprintf(p, "Corrupt lock record at offset %"
++                                      APR_SIZE_T_FMT, offset));
+ }
+ 
+ /* resolve <indirect>, returning <*direct> */
+diff --git a/modules/dav/fs/repos.c b/modules/dav/fs/repos.c
+index bd91d1d..793f998 100644
+--- a/modules/dav/fs/repos.c
++++ b/modules/dav/fs/repos.c
+@@ -878,24 +878,31 @@ static apr_status_t tmpfile_cleanup(void *data) {
+         return APR_SUCCESS;
+ }
+ 
+-/* custom mktemp that creates the file with APR_OS_DEFAULT permissions */
++/* Keep APR_OS_DEFAULT permissions for the final file created by PUT. */
+ static apr_status_t dav_fs_mktemp(apr_file_t **fp, char *templ, apr_pool_t *p)
+ {
++    unsigned char random[3];
+     apr_status_t rv;
+-    int num = ((getpid() << 7) + (int)((apr_uintptr_t)templ % (1 << 16)) ) % ( 1 << 23 ) ;
+-    char *numstr = templ + strlen(templ) - 6;
++    int attempt;
++    char *suffix = templ + strlen(templ) - 6;
+ 
+-    ap_assert(numstr >= templ);
+-
+-    do {
+-        num = (num + 1) % ( 1 << 23 );
+-        snprintf(numstr, 7, "%06x", num);
++    for (attempt = 0; attempt < 128; ++attempt) {
++        rv = apr_generate_random_bytes(random, sizeof(random));
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
++        apr_snprintf(suffix, 7, "%02x%02x%02x",
++                     (unsigned int)random[0], (unsigned int)random[1],
++                     (unsigned int)random[2]);
+         rv = apr_file_open(fp, templ,
+                            APR_WRITE | APR_CREATE | APR_BINARY | APR_EXCL,
+                            APR_OS_DEFAULT, p);
+-    } while (APR_STATUS_IS_EEXIST(rv));
+-        
+-    return rv;
++        if (!APR_STATUS_IS_EEXIST(rv)) {
++            return rv;
++        }
++    }
++
++    return APR_EEXIST;
+ }
+ 
+ static dav_error * dav_fs_open_stream(const dav_resource *resource,
+@@ -929,8 +936,10 @@ static dav_error * dav_fs_open_stream(const dav_resource *resource,
+         ds->temppath = apr_pstrcat(p, ap_make_dirstr_parent(p, ds->pathname),
+                                    DAV_FS_TMP_PREFIX "XXXXXX", NULL);
+         rv = dav_fs_mktemp(&ds->f, ds->temppath, ds->p);
+-        apr_pool_cleanup_register(p, ds, tmpfile_cleanup,
+-                                  apr_pool_cleanup_null);
++        if (rv == APR_SUCCESS) {
++            apr_pool_cleanup_register(p, ds, tmpfile_cleanup,
++                                      apr_pool_cleanup_null);
++        }
+     }
+     else if (mode == DAV_MODE_WRITE_SEEKABLE) {
+         rv = apr_file_open(&ds->f, ds->pathname, flags | APR_FOPEN_EXCL,
+@@ -961,11 +970,9 @@ static dav_error * dav_fs_open_stream(const dav_resource *resource,
+ 
+ static dav_error * dav_fs_close_stream(dav_stream *stream, int commit)
+ {
+-    apr_status_t rv;
++    apr_status_t rv = apr_file_close(stream->f);
+ 
+-    apr_file_close(stream->f);
+-
+-    if (!commit) {
++    if (!commit || rv != APR_SUCCESS) {
+         if (stream->temppath) {
+             apr_pool_cleanup_run(stream->p, stream, tmpfile_cleanup);
+         }
+@@ -989,6 +996,10 @@ static dav_error * dav_fs_close_stream(dav_stream *stream, int commit)
+         apr_pool_cleanup_kill(stream->p, stream, tmpfile_cleanup);
+     }
+ 
++    if (rv != APR_SUCCESS) {
++        return dav_new_error(stream->p, MAP_IO2HTTP(rv), rv,
++                             "An error occurred while closing a resource.");
++    }
+     return NULL;
+ }
+ 
+diff --git a/modules/dav/lock/locks.c b/modules/dav/lock/locks.c
+index 869705d..47390f4 100644
+--- a/modules/dav/lock/locks.c
++++ b/modules/dav/lock/locks.c
+@@ -149,7 +149,7 @@ typedef struct dav_lock_indirect
+ /* Stored indirect lock info - lock token and apr_datum_t */
+ #define dav_size_indirect(a) (1 + sizeof(apr_uuid_t) \
+                                 + sizeof(time_t) \
+-                                + sizeof(int) + (a)->key.dsize)
++                                + sizeof((a)->key.dsize) + (a)->key.dsize)
+ 
+ /*
+  * The lockdb structure.
+@@ -564,6 +564,9 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
+     apr_datum_t val = { 0 };
+     dav_lock_discovery *dp;
+     dav_lock_indirect *ip;
++    dav_lock_discovery *parsed_direct;
++    dav_lock_indirect *parsed_indirect;
++    const char *end;
+ 
+     if (add_method != DAV_APPEND_LIST) {
+         *direct = NULL;
+@@ -591,11 +594,21 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
+         return NULL;
+     }
+ 
++    if (!val.dptr) {
++        goto corrupt_record;
++    }
++    end = val.dptr + val.dsize;
++    parsed_direct = *direct;
++    parsed_indirect = *indirect;
++
+     while (offset < val.dsize) {
+         switch (*(val.dptr + offset++)) {
+-        case DAV_LOCK_DIRECT:
+-            /* Create and fill a dav_lock_discovery structure */
++        case DAV_LOCK_DIRECT: {
++            const char *start, *nul;
+ 
++            if (val.dsize - offset < sizeof(dp->f) + sizeof(*dp->locktoken)) {
++                goto corrupt_record;
++            }
+             dp = apr_pcalloc(p, sizeof(*dp));
+ 
+             /* Copy the dav_lock_discovery_fixed portion */
+@@ -605,52 +618,59 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
+             /* Copy the lock token. */
+             dp->locktoken = apr_pmemdup(p, val.dptr + offset, sizeof(*dp->locktoken));
+             offset += sizeof(*dp->locktoken);
+-
+-            /* Do we have an owner field? */
+-            if (*(val.dptr + offset) == '\0') {
+-                ++offset;
++            start = val.dptr + offset;
++            nul = memchr(start, '\0', end - start);
++            if (!nul) {
++                goto corrupt_record;
+             }
+-            else {
+-                apr_size_t len = strlen(val.dptr + offset);
+-                dp->owner = apr_pstrmemdup(p, val.dptr + offset, len);
+-                offset += len + 1;
++            if (nul != start) {
++                dp->owner = apr_pstrmemdup(p, start, nul - start);
+             }
+ 
+-            if (*(val.dptr + offset) == '\0') {
+-                ++offset;
++            start = nul + 1;
++            nul = memchr(start, '\0', end - start);
++            if (!nul) {
++                goto corrupt_record;
+             }
+-            else {
+-                apr_size_t len = strlen(val.dptr + offset);
+-                dp->auth_user = apr_pstrmemdup(p, val.dptr + offset, len);
+-                offset += len + 1;
++            if (nul != start) {
++                dp->auth_user = apr_pstrmemdup(p, start, nul - start);
+             }
++            offset = nul + 1 - val.dptr;
+ 
+             if (!dav_generic_lock_expired(dp->f.timeout)) {
+-                dp->next = *direct;
+-                *direct = dp;
++                dp->next = parsed_direct;
++                parsed_direct = dp;
+             }
+             else {
+                 need_save = DAV_TRUE;
+             }
+             break;
++        }
+ 
+         case DAV_LOCK_INDIRECT:
+-            /* Create and fill a dav_lock_indirect structure */
+-
++            if (val.dsize - offset < sizeof(*ip->locktoken) + sizeof(ip->timeout)
++                                      + sizeof(ip->key.dsize)) {
++                goto corrupt_record;
++            }
+             ip = apr_pcalloc(p, sizeof(*ip));
+             ip->locktoken = apr_pmemdup(p, val.dptr + offset, sizeof(*ip->locktoken));
+             offset += sizeof(*ip->locktoken);
+             memcpy(&ip->timeout, val.dptr + offset, sizeof(ip->timeout));
+             offset += sizeof(ip->timeout);
+             /* length of datum */
+-            ip->key.dsize = *((int *) (val.dptr + offset));
++            memcpy(&ip->key.dsize, val.dptr + offset, sizeof(ip->key.dsize));
+             offset += sizeof(ip->key.dsize);
++            if (ip->key.dsize < 2 || ip->key.dsize > val.dsize - offset ||
++                val.dptr[offset] != DAV_TYPE_FNAME ||
++                val.dptr[offset + ip->key.dsize - 1] != '\0') {
++                goto corrupt_record;
++            }
+             ip->key.dptr = apr_pmemdup(p, val.dptr + offset, ip->key.dsize);
+             offset += ip->key.dsize;
+ 
+             if (!dav_generic_lock_expired(ip->timeout)) {
+-                ip->next = *indirect;
+-                *indirect = ip;
++                ip->next = parsed_indirect;
++                parsed_indirect = ip;
+             }
+             else {
+                 need_save = DAV_TRUE;
+@@ -659,22 +679,13 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
+             break;
+ 
+         default:
+-            apr_dbm_freedatum(lockdb->info->db, val);
+-
+-            /* ### should use a computed_desc and insert corrupt token data */
+-            --offset;
+-            return dav_new_error(p,
+-                                 HTTP_INTERNAL_SERVER_ERROR,
+-                                 DAV_ERR_LOCK_CORRUPT_DB,
+-                                 apr_psprintf(p,
+-                                             "The lock database was found to "
+-                                             "be corrupt. offset %"
+-                                             APR_SIZE_T_FMT ", c=%02x",
+-                                             offset, val.dptr[offset]));
++            goto corrupt_record;
+         }
+     }
+ 
+     apr_dbm_freedatum(lockdb->info->db, val);
++    *direct = parsed_direct;
++    *indirect = parsed_indirect;
+ 
+     /* Clean up this record if we found expired locks */
+     /*
+@@ -686,6 +697,14 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
+     }
+ 
+     return NULL;
++
++corrupt_record:
++    if (val.dptr) {
++        apr_dbm_freedatum(lockdb->info->db, val);
++    }
++    return dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, DAV_ERR_LOCK_CORRUPT_DB,
++                         apr_psprintf(p, "Corrupt lock record at offset %"
++                                      APR_SIZE_T_FMT, offset));
+ }
+ 
+ /* resolve <indirect>, returning <*direct> */
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index df524ab..f16d590 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -87,7 +87,9 @@ DAV_DECLARE(void) dav_check_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+ 
+         pbuf->alloc_len += extra_needed + DAV_BUFFER_PAD;
+         newbuf = apr_palloc(p, pbuf->alloc_len);
+-        memcpy(newbuf, pbuf->buf, pbuf->cur_len);
++        if (pbuf->buf != NULL && pbuf->cur_len > 0) {
++            memcpy(newbuf, pbuf->buf, pbuf->cur_len);
++        }
+         pbuf->buf = newbuf;
+     }
+ }
