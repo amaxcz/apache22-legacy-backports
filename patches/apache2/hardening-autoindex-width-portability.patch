@@ -1,0 +1,28 @@
+Description: Use GCC 4.7-compatible autoindex width clamps
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-17
+
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 563f086..0b2bd2b 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -1553,7 +1553,7 @@ static void output_directories(struct ent **ar, int n,
+             for (x = 0; x < n; x++) {
+                 int t = strlen(ar[x]->name);
+                 if (t > name_width) {
+-                    name_width = MIN(t, MAX_STRING_LEN);
++                    name_width = t > MAX_STRING_LEN ? MAX_STRING_LEN : t;
+                 }
+             }
+         }
+@@ -1563,7 +1563,7 @@ static void output_directories(struct ent **ar, int n,
+                 if (ar[x]->desc != NULL) {
+                     int t = strlen(ar[x]->desc);
+                     if (t > desc_width) {
+-                        desc_width = MIN(t, MAX_STRING_LEN);
++                        desc_width = t > MAX_STRING_LEN ? MAX_STRING_LEN : t;
+                     }
+                 }
+             }

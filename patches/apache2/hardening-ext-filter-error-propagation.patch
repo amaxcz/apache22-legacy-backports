@@ -1,0 +1,52 @@
+Description: Return external filter initialization errors safely
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index 0322da4..80ec576 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -468 +468,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-    ap_assert(rc == APR_SUCCESS);
++    if (rc != APR_SUCCESS) {
++        return rc;
++    }
+@@ -473,2 +475,4 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-                            APR_CHILD_BLOCK);
+-    ap_assert(rc == APR_SUCCESS);
++                            dc->log_stderr > 0 ? APR_CHILD_BLOCK : APR_NO_PIPE);
++    if (rc != APR_SUCCESS) {
++        return rc;
++    }
+@@ -477 +481,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-    ap_assert(rc == APR_SUCCESS);
++    if (rc != APR_SUCCESS) {
++        return rc;
++    }
+@@ -483 +489,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-        ap_assert(rc == APR_SUCCESS);
++        if (rc != APR_SUCCESS) {
++            return rc;
++        }
+@@ -487 +495,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-    ap_assert(rc == APR_SUCCESS);
++    if (rc != APR_SUCCESS) {
++        return rc;
++    }
+@@ -543 +553,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-        ap_assert(rc == APR_SUCCESS);
++        if (rc != APR_SUCCESS) {
++            return rc;
++        }
+@@ -550 +562,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-        ap_assert(rc == APR_SUCCESS);
++        if (rc != APR_SUCCESS) {
++            return rc;
++        }
+@@ -555 +569,3 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
+-        ap_assert(rc == APR_SUCCESS);
++        if (rc != APR_SUCCESS) {
++            return rc;
++        }

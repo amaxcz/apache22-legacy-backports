@@ -1,0 +1,457 @@
+Description: Harden cache and DAV buffer lifetimes
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index 6991efe..301456c 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -872,7 +872,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+             if (x > conf->maxex) {
+                 x = conf->maxex;
+             }
+-            exp = date + x;
++            exp = (x > 0 && date > APR_INT64_MAX - x)
++                      ? APR_INT64_MAX : date + x;
+         }
+         else if ((lastmod != APR_DATE_BAD) && (lastmod < date)) {
+             /* if lastmod == date then you get 0*conf->factor which results in
+@@ -891,10 +892,13 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+             else {
+                 x = (apr_time_t)(age * conf->factor);
+             }
+-            exp = date + x;
++            exp = (x > 0 && date > APR_INT64_MAX - x)
++                      ? APR_INT64_MAX : date + x;
+         }
+         else {
+-            exp = date + conf->defex;
++            exp = (conf->defex > 0
++                   && date > APR_INT64_MAX - conf->defex)
++                      ? APR_INT64_MAX : date + conf->defex;
+         }
+     }
+     info->expire = exp;
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index 9839f13..ed6c449 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -68,6 +68,7 @@ typedef struct mem_cache_object {
+     apr_size_t m_len;
+     void *m;
+     apr_os_file_t fd;
++    int fd_open;
+     apr_int32_t flags;  /* File open flags */
+     long priority;      /**< the priority of this entry */
+     long total_refs;          /**< total number of references this entry has had */
+@@ -213,7 +214,7 @@ static void cleanup_cache_object(cache_object_t *obj)
+         if (mobj->m) {
+             free(mobj->m);
+         }
+-        if (mobj->type == CACHE_TYPE_FILE && mobj->fd) {
++        if (mobj->type == CACHE_TYPE_FILE && mobj->fd_open) {
+ #ifdef WIN32
+             CloseHandle(mobj->fd);
+ #else
+@@ -499,6 +500,7 @@ static int remove_entity(cache_handle_t *h)
+ {
+     cache_object_t *obj = h->cache_obj;
+     cache_object_t *tobj = NULL;
++    int cleanup = 0;
+ 
+     if (sconf->lock) {
+         apr_thread_mutex_lock(sconf->lock);
+@@ -512,12 +514,15 @@ static int remove_entity(cache_handle_t *h)
+     tobj = cache_find(sconf->cache_cache, obj->key);
+     if (tobj == obj &&
+         cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
+-        apr_atomic_dec32(&obj->refcount);
++        cleanup = !apr_atomic_dec32(&obj->refcount);
+     }
+ 
+     if (sconf->lock) {
+         apr_thread_mutex_unlock(sconf->lock);
+     }
++    if (cleanup) {
++        cleanup_cache_object(obj);
++    }
+ 
+     return OK;
+ }
+@@ -616,6 +621,10 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+     cache_object_t *obj = h->cache_obj;
+     mem_cache_object_t *mobj = (mem_cache_object_t*) obj->vobj;
+     apr_table_t *headers_out;
++    apr_pool_t *new_header_pool = NULL;
++    apr_pool_t *old_header_pool;
++    apr_table_t *new_req_hdrs;
++    apr_table_t *new_header_out;
+ 
+     /*
+      * The cache needs to keep track of the following information:
+@@ -627,17 +636,13 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+     if (mobj->lock) {
+         apr_thread_mutex_lock(mobj->lock);
+     }
+-    if (mobj->header_pool) {
+-        apr_pool_destroy(mobj->header_pool);
+-        mobj->header_pool = NULL;
+-    }
+-    if (apr_pool_create(&mobj->header_pool, mobj->pool) != APR_SUCCESS) {
++    if (apr_pool_create(&new_header_pool, mobj->pool) != APR_SUCCESS) {
+         if (mobj->lock) {
+             apr_thread_mutex_unlock(mobj->lock);
+         }
+         return APR_ENOMEM;
+     }
+-    mobj->req_hdrs = deep_table_copy(mobj->header_pool, r->headers_in);
++    new_req_hdrs = deep_table_copy(new_header_pool, r->headers_in);
+ 
+     /* Precompute how much storage we need to hold the headers */
+     headers_out = apr_table_overlay(r->pool, r->headers_out,
+@@ -658,7 +663,16 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+                        r->content_encoding);
+     }
+ 
+-    mobj->header_out = deep_table_copy(mobj->header_pool, headers_out);
++    new_header_out = deep_table_copy(new_header_pool, headers_out);
++
++    /* Publish a complete replacement before releasing the previous pool. */
++    old_header_pool = mobj->header_pool;
++    mobj->header_pool = new_header_pool;
++    mobj->req_hdrs = new_req_hdrs;
++    mobj->header_out = new_header_out;
++    if (old_header_pool) {
++        apr_pool_destroy(old_header_pool);
++    }
+ 
+     /* Init the info struct while readers are excluded by the object lock. */
+     obj->info.status = info->status;
+@@ -732,7 +746,12 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                 return rv;
+             }
+             apr_file_inherit_unset(tmpfile);
+-            apr_os_file_get(&(mobj->fd), tmpfile);
++            rv = apr_os_file_get(&(mobj->fd), tmpfile);
++            if (rv != APR_SUCCESS) {
++                apr_file_close(tmpfile);
++                return rv;
++            }
++            mobj->fd_open = 1;
+ 
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+@@ -776,9 +795,18 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             const char *cl_header = apr_table_get(r->headers_out, "Content-Length");
+             if (cl_header) {
+                 apr_int64_t cl;
++                const unsigned char *pcl = (const unsigned char *)cl_header;
++                if (*pcl == '\0') {
++                    return APR_EGENERAL;
++                }
++                for (; *pcl; ++pcl) {
++                    if (!apr_isdigit(*pcl)) {
++                        return APR_EGENERAL;
++                    }
++                }
+                 errno = 0;
+                 cl = apr_atoi64(cl_header);
+-                if ((errno == 0) && (obj->count != cl)) {
++                if (errno != 0 || cl < 0 || obj->count != cl) {
+                     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                                  "mem_cache: URL %s didn't receive complete response, not caching",
+                                  h->cache_obj->key);
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index 8a279b5..4ee879a 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -641,7 +641,10 @@ static dav_error * dav_propdb_map_namespaces(
+                                      "property database.");
+             }
+ 
+-            dav_check_bufsize(db->pool, &db->ns_table, uri_len + 1);
++            if (!dav_check_bufsize_safe(db->pool, &db->ns_table, uri_len + 1)) {
++                return dav_new_error(db->pool, HTTP_REQUEST_ENTITY_TOO_LARGE,
++                                     0, "DAV namespace URI is too large.");
++            }
+             memcpy(db->ns_table.buf + db->ns_table.cur_len, uri, uri_len + 1);
+             db->ns_table.cur_len += uri_len + 1;
+ 
+diff --git a/modules/dav/fs/repos.c b/modules/dav/fs/repos.c
+index bb1b4f6..bc44523 100644
+--- a/modules/dav/fs/repos.c
++++ b/modules/dav/fs/repos.c
+@@ -44,6 +44,7 @@
+ #define DEBUG_GET_HANDLER       0
+ 
+ #define DAV_FS_COPY_BLOCKSIZE   16384   /* copy 16k at a time */
++#define DAV_TIMEBUF_SIZE        64
+ 
+ /* context needed to identify a resource */
+ struct dav_resource_private {
+@@ -291,32 +292,37 @@ dav_error * dav_fs_dir_file_name(
+ 
+ /* Note: picked up from ap_gm_timestr_822() */
+ /* NOTE: buf must be at least DAV_TIMEBUF_SIZE chars in size */
+-static void dav_format_time(int style, apr_time_t sec, char *buf)
++static int dav_format_time(int style, apr_time_t sec, char *buf)
+ {
+     apr_time_exp_t tms;
++    int n;
+ 
+-    /* ### what to do if fails? */
+-    (void) apr_time_exp_gmt(&tms, sec);
++    if (apr_time_exp_gmt(&tms, sec) != APR_SUCCESS
++        || tms.tm_mon < 0 || tms.tm_mon >= 12
++        || tms.tm_wday < 0 || tms.tm_wday >= 7) {
++        return 0;
++    }
+ 
+     if (style == DAV_STYLE_ISO8601) {
+         /* ### should we use "-00:00" instead of "Z" ?? */
+ 
+         /* 20 chars plus null term */
+-        sprintf(buf, "%.4d-%.2d-%.2dT%.2d:%.2d:%.2dZ",
++        n = apr_snprintf(buf, DAV_TIMEBUF_SIZE, "%.4d-%.2d-%.2dT%.2d:%.2d:%.2dZ",
+                tms.tm_year + 1900, tms.tm_mon + 1, tms.tm_mday,
+                tms.tm_hour, tms.tm_min, tms.tm_sec);
+-        return;
++        return n > 0 && n < DAV_TIMEBUF_SIZE;
+     }
+ 
+     /* RFC 822 date format; as strftime '%a, %d %b %Y %T GMT' */
+ 
+     /* 29 chars plus null term */
+-    sprintf(buf,
++    n = apr_snprintf(buf, DAV_TIMEBUF_SIZE,
+             "%s, %.2d %s %d %.2d:%.2d:%.2d GMT",
+            apr_day_snames[tms.tm_wday],
+            tms.tm_mday, apr_month_snames[tms.tm_mon],
+            tms.tm_year + 1900,
+            tms.tm_hour, tms.tm_min, tms.tm_sec);
++    return n > 0 && n < DAV_TIMEBUF_SIZE;
+ }
+ 
+ /* Copy or move src to dst; src_finfo is used to propagate permissions
+@@ -1546,13 +1552,19 @@ static dav_error * dav_fs_walker(dav_fs_walker_context *fsctx, int depth)
+ 
+     /* put a trailing slash onto the directory, in preparation for appending
+      * files to it as we discovery them within the directory */
+-    dav_check_bufsize(pool, &fsctx->path1, DAV_BUFFER_PAD);
++    if (!dav_check_bufsize_safe(pool, &fsctx->path1, DAV_BUFFER_PAD)) {
++        return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR, 0,
++                             "DAV path buffer size overflow.");
++    }
+     fsctx->path1.buf[fsctx->path1.cur_len++] = '/';
+     fsctx->path1.buf[fsctx->path1.cur_len] = '\0';        /* in pad area */
+ 
+     /* if a secondary path is present, then do that, too */
+     if (fsctx->path2.buf != NULL) {
+-        dav_check_bufsize(pool, &fsctx->path2, DAV_BUFFER_PAD);
++        if (!dav_check_bufsize_safe(pool, &fsctx->path2, DAV_BUFFER_PAD)) {
++            return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR, 0,
++                                 "DAV path buffer size overflow.");
++        }
+         fsctx->path2.buf[fsctx->path2.cur_len++] = '/';
+         fsctx->path2.buf[fsctx->path2.cur_len] = '\0';        /* in pad area */
+     }
+@@ -1970,9 +1982,10 @@ static dav_prop_insert dav_fs_insert_prop(const dav_resource *resource,
+         ** perform the operations that would modify ctime (after we
+         ** create the file), then we should be pretty safe here.
+         */
+-        dav_format_time(DAV_STYLE_ISO8601,
++        if (!dav_format_time(DAV_STYLE_ISO8601,
+                         resource->info->finfo.ctime,
+-                        buf);
++                        buf))
++            return DAV_PROP_INSERT_NOTDEF;
+         value = buf;
+         break;
+ 
+@@ -1981,7 +1994,9 @@ static dav_prop_insert dav_fs_insert_prop(const dav_resource *resource,
+         if (resource->collection)
+             return DAV_PROP_INSERT_NOTDEF;
+ 
+-        (void) sprintf(buf, "%" APR_OFF_T_FMT, resource->info->finfo.size);
++        if (apr_snprintf(buf, sizeof(buf), "%" APR_OFF_T_FMT,
++                         resource->info->finfo.size) >= sizeof(buf))
++            return DAV_PROP_INSERT_NOTDEF;
+         value = buf;
+         break;
+ 
+@@ -1990,9 +2005,10 @@ static dav_prop_insert dav_fs_insert_prop(const dav_resource *resource,
+         break;
+ 
+     case DAV_PROPID_getlastmodified:
+-        dav_format_time(DAV_STYLE_RFC822,
++        if (!dav_format_time(DAV_STYLE_RFC822,
+                         resource->info->finfo.mtime,
+-                        buf);
++                        buf))
++            return DAV_PROP_INSERT_NOTDEF;
+         value = buf;
+         break;
+ 
+diff --git a/modules/dav/main/mod_dav.h b/modules/dav/main/mod_dav.h
+index 0be55e5..aafddc5 100644
+--- a/modules/dav/main/mod_dav.h
++++ b/modules/dav/main/mod_dav.h
+@@ -421,6 +421,8 @@ DAV_DECLARE(void) dav_buffer_init(apr_pool_t *p, dav_buffer *pbuf,
+ /* check that the buffer can accomodate <extra_needed> more bytes */
+ DAV_DECLARE(void) dav_check_bufsize(apr_pool_t *p, dav_buffer *pbuf, 
+                                     apr_size_t extra_needed);
++DAV_DECLARE(int) dav_check_bufsize_safe(apr_pool_t *p, dav_buffer *pbuf,
++                                        apr_size_t extra_needed);
+ 
+ /* append a string to the end of the buffer, adjust length */
+ DAV_DECLARE(void) dav_buffer_append(apr_pool_t *p, dav_buffer *pbuf, 
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index c77a2b2..48cb6de 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -78,20 +78,46 @@ DAV_DECLARE(dav_error*) dav_push_error(apr_pool_t *p, int status,
+     return err;
+ }
+ 
+-DAV_DECLARE(void) dav_check_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+-                                    apr_size_t extra_needed)
++static int dav_check_bufsize_checked(apr_pool_t *p, dav_buffer *pbuf,
++                                     apr_size_t extra_needed)
+ {
+-    /* grow the buffer if necessary */
+-    if (pbuf->cur_len + extra_needed > pbuf->alloc_len) {
+-        char *newbuf;
+-
+-        pbuf->alloc_len += extra_needed + DAV_BUFFER_PAD;
+-        newbuf = apr_palloc(p, pbuf->alloc_len);
+-        if (pbuf->buf != NULL && pbuf->cur_len > 0) {
+-            memcpy(newbuf, pbuf->buf, pbuf->cur_len);
+-        }
+-        pbuf->buf = newbuf;
++    apr_size_t needed, new_len;
++    char *newbuf;
++
++    if (pbuf == NULL || extra_needed > APR_SIZE_MAX - pbuf->cur_len) {
++        return 0;
++    }
++    needed = pbuf->cur_len + extra_needed;
++    if (needed <= pbuf->alloc_len) {
++        return 1;
++    }
++    if (extra_needed > APR_SIZE_MAX - DAV_BUFFER_PAD
++        || pbuf->alloc_len > APR_SIZE_MAX - extra_needed - DAV_BUFFER_PAD) {
++        return 0;
++    }
++    new_len = pbuf->alloc_len + extra_needed + DAV_BUFFER_PAD;
++    if (new_len < needed) {
++        new_len = needed;
++    }
++    newbuf = apr_palloc(p, new_len);
++    if (pbuf->buf != NULL && pbuf->cur_len > 0) {
++        memcpy(newbuf, pbuf->buf, pbuf->cur_len);
+     }
++    pbuf->buf = newbuf;
++    pbuf->alloc_len = new_len;
++    return 1;
++}
++
++DAV_DECLARE(int) dav_check_bufsize_safe(apr_pool_t *p, dav_buffer *pbuf,
++                                        apr_size_t extra_needed)
++{
++    return dav_check_bufsize_checked(p, pbuf, extra_needed);
++}
++
++DAV_DECLARE(void) dav_check_bufsize(apr_pool_t *p, dav_buffer *pbuf,
++                                    apr_size_t extra_needed)
++{
++    (void)dav_check_bufsize_safe(p, pbuf, extra_needed);
+ }
+ 
+ DAV_DECLARE(void) dav_set_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+@@ -103,6 +129,9 @@ DAV_DECLARE(void) dav_set_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+        the PAD will be larger than alloc_len (0) for zeroed structures */
+ 
+     /* grow if we don't have enough for the requested size plus padding */
++    if (size > APR_SIZE_MAX - DAV_BUFFER_PAD) {
++        return;
++    }
+     if (size + DAV_BUFFER_PAD > pbuf->alloc_len) {
+         /* set the new length; min of MINSIZE */
+         pbuf->alloc_len = size + DAV_BUFFER_PAD;
+@@ -119,7 +148,11 @@ DAV_DECLARE(void) dav_set_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+ DAV_DECLARE(void) dav_buffer_init(apr_pool_t *p, dav_buffer *pbuf,
+                                   const char *str)
+ {
+-    dav_set_bufsize(p, pbuf, strlen(str));
++    apr_size_t len = strlen(str);
++    dav_set_bufsize(p, pbuf, len);
++    if (pbuf->buf == NULL || pbuf->cur_len != len) {
++        return;
++    }
+     memcpy(pbuf->buf, str, pbuf->cur_len + 1);
+ }
+ 
+@@ -132,7 +165,9 @@ DAV_DECLARE(void) dav_buffer_append(apr_pool_t *p, dav_buffer *pbuf,
+     if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
+         return;
+     }
+-    dav_check_bufsize(p, pbuf, len + 1);
++    if (!dav_check_bufsize_checked(p, pbuf, len + 1)) {
++        return;
++    }
+     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
+     pbuf->cur_len += len;
+ }
+@@ -146,7 +181,9 @@ DAV_DECLARE(void) dav_buffer_place(apr_pool_t *p, dav_buffer *pbuf,
+     if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
+         return;
+     }
+-    dav_check_bufsize(p, pbuf, len + 1);
++    if (!dav_check_bufsize_checked(p, pbuf, len + 1)) {
++        return;
++    }
+     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
+ }
+ 
+@@ -159,7 +196,9 @@ DAV_DECLARE(void) dav_buffer_place_mem(apr_pool_t *p, dav_buffer *pbuf,
+         pbuf->cur_len > APR_SIZE_MAX - (amt + pad)) {
+         return;
+     }
+-    dav_check_bufsize(p, pbuf, amt + pad);
++    if (!dav_check_bufsize_checked(p, pbuf, amt + pad)) {
++        return;
++    }
+     memcpy(pbuf->buf + pbuf->cur_len, mem, amt);
+ }
+ 
+diff --git a/modules/dav/main/util_lock.c b/modules/dav/main/util_lock.c
+index 26ad65f..6634092 100644
+--- a/modules/dav/main/util_lock.c
++++ b/modules/dav/main/util_lock.c
+@@ -140,7 +140,10 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+         }
+         else {
+             time_t now = time(NULL);
+-            sprintf(tmp, "Second-%lu", (long unsigned int)(lock->timeout - now));
++            unsigned long remaining = lock->timeout > now
++                                          ? (unsigned long)(lock->timeout - now)
++                                          : 0UL;
++            apr_snprintf(tmp, sizeof(tmp), "Second-%lu", remaining);
+             dav_buffer_append(p, pbuf, tmp);
+         }
+ 
+diff --git a/server/request.c b/server/request.c
+index b7d360e..3fd6fc8 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1843,7 +1843,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_dirent(const apr_finfo_t *dirent,
+          */
+         strcat(rnew->filename, "/");
+         if (!rnew->path_info || !*rnew->path_info) {
+-            strcat(rnew->uri, "/");
++            rnew->uri = apr_pstrcat(rnew->pool, rnew->uri, "/", NULL);
+         }
+     }
+ 

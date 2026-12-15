@@ -1,0 +1,81 @@
+Description: Check TLS renegotiation and clean up SSL helper state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/ssl/ssl_engine_io.c b/modules/ssl/ssl_engine_io.c
+index 36ee844..f24bc99 100644
+--- a/modules/ssl/ssl_engine_io.c
++++ b/modules/ssl/ssl_engine_io.c
+@@ -1231,6 +1231,7 @@ static int ssl_io_filter_connect(ssl_filter_ctx_t *filter_ctx)
+              * ssl_io_filter_error will disable the ssl filters when it
+              * sees this status code.
+              */
++            ERR_clear_error();
+             return HTTP_BAD_REQUEST;
+         }
+         else if (ssl_err == SSL_ERROR_SYSCALL) {
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index 8187f30..ae6e013 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -849,8 +849,15 @@ static int ssl_hook_Access_inner(request_rec *r)
+             
+             sslconn->client_cert_expected =
+                 !!(SSL_get_verify_mode(ssl) & SSL_VERIFY_PEER);
+-            SSL_renegotiate(ssl);
+-            SSL_do_handshake(ssl);
++            if (SSL_renegotiate(ssl) != 1 || SSL_do_handshake(ssl) != 1) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "Re-negotiation request failed");
++                ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
++                ERR_clear_error();
++                sslconn->reneg_state = RENEG_REJECT;
++                r->connection->aborted = 1;
++                return HTTP_FORBIDDEN;
++            }
+ 
+             if (SSL_get_state(ssl) != SSL_ST_OK) {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 804a2cd..b092597 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -619,6 +619,10 @@ next_certificate:
+         apr_file_close(writetty);
+         readtty = writetty = NULL;
+     }
++    else {
++        /* builtin stdout wrappers belong to the temporary config pool */
++        writetty = NULL;
++    }
+     return;
+ }
+ 
+@@ -640,15 +644,21 @@ static apr_status_t ssl_pipe_child_create(apr_pool_t *p, const char *progname)
+         char **args;
+         const char *pname;
+ 
+-        apr_tokenize_to_argv(progname, &args, p);
++        rc = apr_tokenize_to_argv(progname, &args, p);
++        if (rc != APR_SUCCESS || args == NULL || args[0] == NULL) {
++            return (rc != APR_SUCCESS) ? rc : APR_EINVAL;
++        }
+         pname = apr_pstrdup(p, args[0]);
+         procnew = (apr_proc_t *)apr_pcalloc(p, sizeof(*procnew));
++        if (procnew == NULL) {
++            return APR_ENOMEM;
++        }
+         rc = apr_proc_create(procnew, pname, (const char * const *)args,
+                              NULL, procattr, p);
+         if (rc == APR_SUCCESS) {
+-            /* XXX: not sure if we aught to...
+-             * apr_pool_note_subprocess(p, procnew, APR_KILL_AFTER_TIMEOUT);
+-             */
++            /* Closing the dialog pipes asks the helper to exit. Track it in
++             * this configuration pool so APR waits for and reaps it. */
++            apr_pool_note_subprocess(p, procnew, APR_KILL_AFTER_TIMEOUT);
+             writetty = procnew->in;
+             readtty = procnew->out;
+         }

@@ -1,0 +1,18 @@
+Description: Use the shared DAV time-buffer bound
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/dav/fs/repos.c b/modules/dav/fs/repos.c
+index bc44523..7904d9b 100644
+--- a/modules/dav/fs/repos.c
++++ b/modules/dav/fs/repos.c
+@@ -44,7 +44,6 @@
+ #define DEBUG_GET_HANDLER       0
+ 
+ #define DAV_FS_COPY_BLOCKSIZE   16384   /* copy 16k at a time */
+-#define DAV_TIMEBUF_SIZE        64
+ 
+ /* context needed to identify a resource */
+ struct dav_resource_private {

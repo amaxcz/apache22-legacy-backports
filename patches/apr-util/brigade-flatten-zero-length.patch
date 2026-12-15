@@ -1,0 +1,14 @@
+Description: Avoid memcpy with NULL source for empty APR-util buckets
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+
+--- a/buckets/apr_brigade.c
++++ b/buckets/apr_brigade.c
+@@ -252 +252,3 @@
+-        memcpy(c, str, str_len);
++        if (str_len) {
++            memcpy(c, str, str_len);
++        }

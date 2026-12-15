@@ -1,0 +1,135 @@
+Description: Validate DBD providers and clear decoded Basic credentials
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/aaa/mod_auth_basic.c b/modules/aaa/mod_auth_basic.c
+index e08b480..9296007 100644
+--- a/modules/aaa/mod_auth_basic.c
++++ b/modules/aaa/mod_auth_basic.c
+@@ -135,12 +135,15 @@ static void auth_basic_secure_bzero(void *p, apr_size_t len)
+ }
+ 
+ static int get_basic_auth(request_rec *r, const char **user,
+-                          const char **pw)
++                          const char **pw, apr_size_t *pw_len)
+ {
+     const char *auth_line;
+     char *decoded_line;
++    char *decoded_start;
+     int length;
+ 
++    *pw_len = 0;
++
+     /* Get the appropriate header */
+     auth_line = apr_table_get(r->headers_in, (PROXYREQ_PROXY == r->proxyreq)
+                                               ? "Proxy-Authorization"
+@@ -165,12 +168,14 @@ static int get_basic_auth(request_rec *r, const char **user,
+     }
+ 
+     decoded_line = apr_palloc(r->pool, apr_base64_decode_len(auth_line) + 1);
++    decoded_start = decoded_line;
+     length = apr_base64_decode(decoded_line, auth_line);
+     /* Null-terminate the string. */
+     decoded_line[length] = '\0';
+ 
+     *user = ap_getword_nulls(r->pool, (const char**)&decoded_line, ':');
+     *pw = decoded_line;
++    *pw_len = (apr_size_t)((decoded_start + length) - decoded_line) + 1;
+ 
+     /* set the user, even though the user is unauthenticated at this point */
+     r->user = (char *) *user;
+@@ -186,6 +191,7 @@ static int authenticate_basic_user(request_rec *r)
+     auth_basic_config_rec *conf = ap_get_module_config(r->per_dir_config,
+                                                        &auth_basic_module);
+     const char *sent_user, *sent_pw, *current_auth;
++    apr_size_t sent_pw_len;
+     int res;
+     authn_status auth_result;
+     authn_provider_list *current_provider;
+@@ -205,7 +211,7 @@ static int authenticate_basic_user(request_rec *r)
+ 
+     r->ap_auth_type = "Basic";
+ 
+-    res = get_basic_auth(r, &sent_user, &sent_pw);
++    res = get_basic_auth(r, &sent_user, &sent_pw, &sent_pw_len);
+     if (res) {
+         return res;
+     }
+@@ -252,8 +258,8 @@ static int authenticate_basic_user(request_rec *r)
+         current_provider = current_provider->next;
+     } while (current_provider);
+ 
+-    if (sent_pw) {
+-        auth_basic_secure_bzero((void *)sent_pw, strlen(sent_pw));
++    if (sent_pw && sent_pw_len) {
++        auth_basic_secure_bzero((void *)sent_pw, sent_pw_len);
+     }
+ 
+     if (auth_result != AUTH_GRANTED) {
+diff --git a/modules/aaa/mod_authn_dbd.c b/modules/aaa/mod_authn_dbd.c
+index 59a00dc..9c92842 100644
+--- a/modules/aaa/mod_authn_dbd.c
++++ b/modules/aaa/mod_authn_dbd.c
+@@ -104,17 +104,23 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
+ 
+     authn_dbd_conf *conf = ap_get_module_config(r->per_dir_config,
+                                                 &authn_dbd_module);
+-    ap_dbd_t *dbd = authn_dbd_acquire_fn(r);
+-    if (dbd == NULL) {
++    ap_dbd_t *dbd;
++
++    if (conf == NULL || conf->user == NULL) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                      "Failed to acquire database connection to look up "
+-                      "user '%s'", user);
++                      "No AuthDBDUserPWQuery has been specified");
+         return AUTH_GENERAL_ERROR;
+     }
+-
+-    if (conf->user == NULL) {
++    if (authn_dbd_acquire_fn == NULL) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                      "No AuthDBDUserPWQuery has been specified");
++                      "mod_dbd does not provide a connection acquire function");
++        return AUTH_GENERAL_ERROR;
++    }
++    dbd = authn_dbd_acquire_fn(r);
++    if (dbd == NULL) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "Failed to acquire database connection to look up "
++                      "user '%s'", user);
+         return AUTH_GENERAL_ERROR;
+     }
+ 
+@@ -198,16 +204,23 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
+ 
+     authn_dbd_conf *conf = ap_get_module_config(r->per_dir_config,
+                                                 &authn_dbd_module);
+-    ap_dbd_t *dbd = authn_dbd_acquire_fn(r);
+-    if (dbd == NULL) {
++    ap_dbd_t *dbd;
++
++    if (conf == NULL || conf->realm == NULL) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                      "Failed to acquire database connection to look up "
+-                      "user '%s:%s'", user, realm);
++                      "No AuthDBDUserRealmQuery has been specified");
+         return AUTH_GENERAL_ERROR;
+     }
+-    if (conf->realm == NULL) {
++    if (authn_dbd_acquire_fn == NULL) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                      "No AuthDBDUserRealmQuery has been specified");
++                      "mod_dbd does not provide a connection acquire function");
++        return AUTH_GENERAL_ERROR;
++    }
++    dbd = authn_dbd_acquire_fn(r);
++    if (dbd == NULL) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "Failed to acquire database connection to look up "
++                      "user '%s:%s'", user, realm);
+         return AUTH_GENERAL_ERROR;
+     }
+     statement = apr_hash_get(dbd->prepared, conf->realm, APR_HASH_KEY_STRING);

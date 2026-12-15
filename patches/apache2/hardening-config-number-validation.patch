@@ -1,0 +1,347 @@
+Description: Reject malformed numeric values in filter, proxy, cache, ident, and rewrite paths
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index daf0eda..5242638 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -17,6 +17,9 @@
+ #define CORE_PRIVATE
+ 
+ #include "mod_cache.h"
++#include <errno.h>
++#include <float.h>
++#include <stdlib.h>
+ 
+ module AP_MODULE_DECLARE_DATA cache_module;
+ APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
+@@ -849,11 +852,18 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+              * an expiration time of now. This causes some problems with
+              * freshness calculations, so we choose the else path...
+              */
+-            apr_time_t x = (apr_time_t) ((date - lastmod) * conf->factor);
++            apr_time_t age = date - lastmod;
++            apr_time_t x;
+ 
+-            if (x > conf->maxex) {
++            /* Clamp before converting the product to apr_time_t: a valid,
++             * finite configuration factor can still make the product exceed
++             * the integer range. */
++            if (conf->factor >= (double)conf->maxex / (double)age) {
+                 x = conf->maxex;
+             }
++            else {
++                x = (apr_time_t)(age * conf->factor);
++            }
+             exp = date + x;
+         }
+         else {
+@@ -1344,12 +1354,16 @@ static const char *set_cache_factor(cmd_parms *parms, void *dummy,
+                                     const char *arg)
+ {
+     cache_server_conf *conf;
++    char *end;
+     double val;
+ 
+     conf =
+         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
+                                                   &cache_module);
+-    if (sscanf(arg, "%lg", &val) != 1) {
++    errno = 0;
++    val = strtod(arg, &end);
++    if (end == arg || *end != '\0' || errno == ERANGE || val != val
++        || val > DBL_MAX || val < 0.0) {
+         return "CacheLastModifiedFactor value must be a float";
+     }
+     conf->factor = val;
+diff --git a/modules/filters/mod_filter.c b/modules/filters/mod_filter.c
+index edc87d6..bba3f2c 100644
+--- a/modules/filters/mod_filter.c
++++ b/modules/filters/mod_filter.c
+@@ -19,6 +19,9 @@
+ #include "apr_lib.h"
+ #include "apr_strings.h"
+ #include "apr_hash.h"
++#include <errno.h>
++#include <limits.h>
++#include <stdlib.h>
+ #include "httpd.h"
+ #include "http_config.h"
+ #include "http_request.h"
+@@ -163,6 +166,24 @@ static int filter_init(ap_filter_t *f)
+     return OK;
+ }
+ 
++static int filter_parse_int(const char *text, int *value)
++{
++    char *end;
++    long parsed;
++
++    if (text == NULL || *text == '\0' || apr_isspace(*text)) {
++        return 0;
++    }
++    errno = 0;
++    parsed = strtol(text, &end, 10);
++    if (errno == ERANGE || end == text || *end != '\0'
++        || parsed < INT_MIN || parsed > INT_MAX) {
++        return 0;
++    }
++    *value = (int)parsed;
++    return 1;
++}
++
+ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
+ {
+     ap_filter_provider_t *provider;
+@@ -240,31 +261,43 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
+                 }
+                 break;
+             case INT_EQ:
+-                if (atoi(str) != provider->match.number) {
+-                    match = 0;
++                {
++                    int number;
++                    if (!filter_parse_int(str, &number)
++                        || number != provider->match.number) {
++                        match = 0;
++                    }
+                 }
+                 break;
+             /* Integer comparisons should be [var] OP [match]
+              * We need to set match = 0 if the condition fails
+              */
+             case INT_LT:
+-                if (atoi(str) >= provider->match.number) {
+-                    match = 0;
++                {
++                    int number;
++                    if (!filter_parse_int(str, &number)
++                        || number >= provider->match.number) match = 0;
+                 }
+                 break;
+             case INT_LE:
+-                if (atoi(str) > provider->match.number) {
+-                    match = 0;
++                {
++                    int number;
++                    if (!filter_parse_int(str, &number)
++                        || number > provider->match.number) match = 0;
+                 }
+                 break;
+             case INT_GT:
+-                if (atoi(str) <= provider->match.number) {
+-                    match = 0;
++                {
++                    int number;
++                    if (!filter_parse_int(str, &number)
++                        || number <= provider->match.number) match = 0;
+                 }
+                 break;
+             case INT_GE:
+-                if (atoi(str) < provider->match.number) {
+-                    match = 0;
++                {
++                    int number;
++                    if (!filter_parse_int(str, &number)
++                        || number < provider->match.number) match = 0;
+                 }
+                 break;
+             case DEFINED:        /* we already handled this:-) */
+@@ -517,6 +550,7 @@ static const char *filter_provider(cmd_parms *cmd, void *CFG, const char *args)
+     const char *rxend;
+     const char *c;
+     char *str;
++    int number;
+     const char *eq;
+     ap_filter_rec_t* frec;
+     ap_filter_rec_t* provider_frec;
+@@ -571,7 +605,10 @@ static const char *filter_provider(cmd_parms *cmd, void *CFG, const char *args)
+         else {
+             provider->match_type = INT_LT;
+         }
+-        provider->match.number = atoi(match);
++        if (!filter_parse_int(match, &number)) {
++            return "FilterProvider: invalid integer match";
++        }
++        provider->match.number = number;
+         break;
+     case '>':
+         if (*match == '=') {
+@@ -581,11 +618,17 @@ static const char *filter_provider(cmd_parms *cmd, void *CFG, const char *args)
+         else {
+             provider->match_type = INT_GT;
+         }
+-        provider->match.number = atoi(match);
++        if (!filter_parse_int(match, &number)) {
++            return "FilterProvider: invalid integer match";
++        }
++        provider->match.number = number;
+         break;
+     case '=':
+         provider->match_type = INT_EQ;
+-        provider->match.number = atoi(match);
++        if (!filter_parse_int(match, &number)) {
++            return "FilterProvider: invalid integer match";
++        }
++        provider->match.number = number;
+         break;
+     case '/':
+         provider->match_type = REGEX_MATCH;
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 0be3eb2..ea492ab 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -2680,9 +2680,33 @@ static void add_cookie(request_rec *r, char *s)
+             httponly = secure ? apr_strtok(NULL, ":", &tok_cntx) : NULL;
+ 
+             if (expires) {
++                char *end;
++                apr_int64_t minutes;
++                apr_time_t delta;
++                apr_time_t expiry_time;
+                 apr_time_exp_t tms;
+-                apr_time_exp_gmt(&tms, r->request_time
+-                                     + apr_time_from_sec((60 * atol(expires))));
++
++                minutes = apr_strtoi64(expires, &end, 10);
++                if (apr_isspace(*expires) || end == expires || *end != '\0'
++                    || minutes > (APR_INT64_MAX / APR_USEC_PER_SEC) / 60
++                    || minutes < -((APR_INT64_MAX / APR_USEC_PER_SEC) / 60)) {
++                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                                  "mod_rewrite: invalid cookie expiration interval");
++                    return;
++                }
++                delta = apr_time_from_sec(minutes * 60);
++                if ((delta > 0 && r->request_time > APR_INT64_MAX - delta)
++                    || (delta < 0 && r->request_time < (-APR_INT64_MAX - 1) - delta)) {
++                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                                  "mod_rewrite: cookie expiration time overflows");
++                    return;
++                }
++                expiry_time = r->request_time + delta;
++                if (apr_time_exp_gmt(&tms, expiry_time) != APR_SUCCESS) {
++                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
++                                  "mod_rewrite: could not format cookie expiration time");
++                    return;
++                }
+                 exp_time = apr_psprintf(r->pool, "%s, %.2d-%s-%.4d "
+                                                  "%.2d:%.2d:%.2d GMT",
+                                         apr_day_snames[tms.tm_wday],
+diff --git a/modules/metadata/mod_ident.c b/modules/metadata/mod_ident.c
+index ed08a1d..e5c51d0 100644
+--- a/modules/metadata/mod_ident.c
++++ b/modules/metadata/mod_ident.c
+@@ -39,8 +39,10 @@
+ 
+ #include "apr.h"
+ #include "apr_network_io.h"
++#include "apr_lib.h"
+ #include "apr_strings.h"
+ #include "apr_optional.h"
++#include <limits.h>
+ 
+ #include <limits.h>
+ 
+@@ -164,6 +166,8 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
+     apr_port_t sav_rmt_port, sav_our_port;
+     apr_size_t i;
+     char *cp;
++    char *port_end;
++    apr_int64_t parsed_port;
+     char buffer[RFC1413_MAXDATA + 1];
+     char user[RFC1413_USERLEN + 1];     /* XXX */
+     apr_size_t buflen;
+@@ -224,9 +228,35 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
+ 
+ /* RFC1413_USERLEN = 512 */
+     ap_xlate_proto_from_ascii(buffer, i);
+-    if (sscanf(buffer, "%hu , %hu : USERID :%*[^:]:%512s", &rmt_port, &our_port,
+-               user) != 3 || sav_rmt_port != rmt_port
+-        || sav_our_port != our_port)
++    cp = buffer;
++    if (apr_isspace(*cp) || *cp == '+')
++        return APR_EINVAL;
++    parsed_port = apr_strtoi64(cp, &port_end, 10);
++    if (port_end == cp || parsed_port < 0 || parsed_port > USHRT_MAX)
++        return APR_EINVAL;
++    rmt_port = (apr_port_t)parsed_port;
++    cp = port_end;
++    while (apr_isspace(*cp)) {
++        ++cp;
++    }
++    if (*cp++ != ',')
++        return APR_EINVAL;
++    while (apr_isspace(*cp)) {
++        ++cp;
++    }
++    if (*cp == '+' || *cp == '-')
++        return APR_EINVAL;
++    parsed_port = apr_strtoi64(cp, &port_end, 10);
++    if (port_end == cp || parsed_port < 0 || parsed_port > USHRT_MAX)
++        return APR_EINVAL;
++    our_port = (apr_port_t)parsed_port;
++    cp = port_end;
++    while (apr_isspace(*cp)) {
++        ++cp;
++    }
++    if (*cp++ != ':'
++        || sscanf(cp, " USERID :%*[^:]:%512s", user) != 1
++        || sav_rmt_port != rmt_port || sav_our_port != our_port)
+         return APR_EINVAL;
+ 
+     /*
+diff --git a/modules/proxy/mod_proxy.c b/modules/proxy/mod_proxy.c
+index e5fc353..30d8153 100644
+--- a/modules/proxy/mod_proxy.c
++++ b/modules/proxy/mod_proxy.c
+@@ -17,6 +17,7 @@
+ #define CORE_PRIVATE
+ 
+ #include "mod_proxy.h"
++#include <errno.h>
+ #include "mod_core.h"
+ #include "apr_optional.h"
+ #include "scoreboard.h"
+@@ -61,10 +62,11 @@ static int proxy_parse_config_int64(const char *arg, apr_int64_t *value)
+     char *end;
+     apr_int64_t parsed;
+ 
+-    if (!arg || !*arg)
++    if (!arg || !*arg || apr_isspace(*arg))
+         return 0;
++    errno = 0;
+     parsed = apr_strtoi64(arg, &end, 10);
+-    if (end == arg || *end)
++    if (errno == ERANGE || end == arg || *end)
+         return 0;
+     *value = parsed;
+     return 1;
+@@ -1314,6 +1316,8 @@ static const char *
+     char *p, *q;
+     char *r, *f, *scheme;
+     ap_regex_t *reg = NULL;
++    char *port_end;
++    apr_int64_t parsed_port;
+     int port;
+ 
+     r = apr_pstrdup(cmd->pool, r1);
+@@ -1331,12 +1335,15 @@ static const char *
+     }
+     q = strchr(p + 3, ':');
+     if (q != NULL) {
+-        if (sscanf(q + 1, "%u", &port) != 1 || port > 65535) {
++        parsed_port = apr_strtoi64(q + 1, &port_end, 10);
++        if (port_end == q + 1 || *port_end != '\0'
++            || parsed_port < 1 || parsed_port > 65535) {
+             if (regex)
+                 return "ProxyRemoteMatch: Bad syntax for a remote proxy server (bad port number)";
+             else
+                 return "ProxyRemote: Bad syntax for a remote proxy server (bad port number)";
+         }
++        port = (int)parsed_port;
+         *q = '\0';
+     }
+     else

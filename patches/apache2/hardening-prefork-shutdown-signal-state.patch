@@ -1,0 +1,16 @@
+Description: Preserve shutdown signals across graceful restart reconfiguration
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-17
+
+diff --git a/server/mpm/prefork/prefork.c b/server/mpm/prefork/prefork.c
+index ea00359..c88ea75 100644
+--- a/server/mpm/prefork/prefork.c
++++ b/server/mpm/prefork/prefork.c
+@@ -1044 +1044,4 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
+-    restart_pending = shutdown_pending = 0;
++    /* A SIGTERM received while the graceful restart was rebuilding its
++     * configuration must not be discarded here.  The static flag is already
++     * zero on initial startup and remains zero after an ordinary restart. */
++    restart_pending = 0;

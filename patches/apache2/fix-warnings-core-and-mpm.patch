@@ -1,0 +1,90 @@
+Description: Fix implicit declarations, signedness, and unused variable warnings in core and MPMs.
+Origin: other
+Forwarded: not-needed
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-11
+
+Index: src/server/config.c
+===================================================================
+--- src.orig/server/config.c	2026-12-11 07:50:36.102023635 +0100
++++ src/server/config.c	2026-12-11 09:20:48.990135859 +0100
+@@ -45,6 +45,10 @@
+ #include "ap_config.h"
+ #include "httpd.h"
+ #include "http_config.h"
++#include "http_connection.h"
++#if APR_HAVE_UNISTD_H
++#include <unistd.h>
++#endif
+ #include "http_protocol.h"
+ #include "http_core.h"
+ #include "http_log.h"      /* for errors in parse_htaccess */
+@@ -1545,8 +1549,8 @@
+ }
+ 
+ static int fname_valid(const char *fname) {
+-    const unsigned char *c = fname;
+-    unsigned char bad_dpkg[] = "*.dpkg*";
++    const unsigned char *c = (const unsigned char *)fname;
++    const char bad_dpkg[] = "*.dpkg*";
+ 
+     if (!apr_isalnum(*c)) {
+         return 0;
+Index: src/server/mpm/experimental/event/fdqueue.c
+===================================================================
+--- src.orig/server/mpm/experimental/event/fdqueue.c	2008-02-26 20:51:29.000000000 +0100
++++ src/server/mpm/experimental/event/fdqueue.c	2026-12-11 09:20:48.990860834 +0100
+@@ -95,7 +95,7 @@
+     ap_push_pool(queue_info, pool_to_recycle);
+ 
+     /* Atomically increment the count of idle workers */
+-    prev_idlers = apr_atomic_inc32(&(queue_info->idlers));
++    prev_idlers = apr_atomic_inc32((apr_uint32_t *)&(queue_info->idlers));
+ 
+     /* If other threads are waiting on a worker, wake one up */
+     if (prev_idlers < 0) {
+@@ -124,14 +124,14 @@
+     int prev_idlers;
+ 
+     /* Atomically decrement the idle worker count, saving the old value */
+-    prev_idlers = apr_atomic_add32(&(queue_info->idlers), -1);
++    prev_idlers = apr_atomic_add32((apr_uint32_t *)&(queue_info->idlers), -1);
+ 
+     /* Block if there weren't any idle workers */
+     if (prev_idlers <= 0) {
+         rv = apr_thread_mutex_lock(queue_info->idlers_mutex);
+         if (rv != APR_SUCCESS) {
+             AP_DEBUG_ASSERT(0);
+-            apr_atomic_inc32(&(queue_info->idlers));    /* back out dec */
++            apr_atomic_inc32((apr_uint32_t *)&(queue_info->idlers));    /* back out dec */
+             return rv;
+         }
+         /* Re-check the idle worker count to guard against a
+Index: src/server/mpm/prefork/prefork.c
+===================================================================
+--- src.orig/server/mpm/prefork/prefork.c	2011-02-10 16:29:07.000000000 +0100
++++ src/server/mpm/prefork/prefork.c	2026-12-11 09:20:48.991724158 +0100
+@@ -806,7 +806,6 @@
+ static void perform_idle_server_maintenance(apr_pool_t *p)
+ {
+     int i;
+-    int to_kill;
+     int idle_count;
+     worker_score *ws;
+     int free_length;
+@@ -817,7 +816,6 @@
+     /* initialize the free_list */
+     free_length = 0;
+ 
+-    to_kill = -1;
+     idle_count = 0;
+     last_non_dead = -1;
+     total_non_dead = 0;
+@@ -851,7 +849,6 @@
+                  * tend to service more hits (and hence are more likely to have
+                  * their data in cpu caches).
+                  */
+-                to_kill = i;
+             }
+ 
+             ++total_non_dead;

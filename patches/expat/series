@@ -1,0 +1,5 @@
+01-CVE-2026-141595-pr1535.patch
+02-CVE-2026-137992-pr1537.patch
+03-CVE-2026-139881-pr1542.patch
+04-CVE-2026-141596-pr1545.patch
+05-sys-getrandom-fallback.patch

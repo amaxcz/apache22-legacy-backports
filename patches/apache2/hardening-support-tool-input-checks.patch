@@ -1,0 +1,81 @@
+Description: Check support utility input bounds and cleanup
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/support/ab.c b/support/ab.c
+index b8519ee..3d5cb19 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -865,2 +865,2 @@ static void output_results(int sig)
+-        if ((done > 1) && (done % 2))
+-            mediancon = (stats[done / 2].ctime + stats[done / 2 + 1].ctime) / 2;
++        if ((done > 1) && !(done % 2))
++            mediancon = (stats[done / 2 - 1].ctime + stats[done / 2].ctime) / 2;
+@@ -872,3 +872,3 @@ static void output_results(int sig)
+-        if ((done > 1) && (done % 2))
+-            mediand = (stats[done / 2].time + stats[done / 2 + 1].time \
+-            -stats[done / 2].ctime - stats[done / 2 + 1].ctime) / 2;
++        if ((done > 1) && !(done % 2))
++            mediand = (stats[done / 2 - 1].time + stats[done / 2].time \
++            -stats[done / 2 - 1].ctime - stats[done / 2].ctime) / 2;
+@@ -880,2 +880,2 @@ static void output_results(int sig)
+-        if ((done > 1) && (done % 2))
+-            medianwait = (stats[done / 2].waittime + stats[done / 2 + 1].waittime) / 2;
++        if ((done > 1) && !(done % 2))
++            medianwait = (stats[done / 2 - 1].waittime + stats[done / 2].waittime) / 2;
+@@ -887,2 +887,2 @@ static void output_results(int sig)
+-        if ((done > 1) && (done % 2))
+-            mediantot = (stats[done / 2].time + stats[done / 2 + 1].time) / 2;
++        if ((done > 1) && !(done % 2))
++            mediantot = (stats[done / 2 - 1].time + stats[done / 2].time) / 2;
+@@ -980,0 +981 @@ static void output_results(int sig)
++                int idx;
+@@ -983,4 +984,6 @@ static void output_results(int sig)
+-                else if (i == 100)
+-                    t = ap_double_ms(stats[done - 1].time);
+-                else
+-                    t = ap_double_ms(stats[(int) (0.5 + done * i / 100.0)].time);
++                else {
++                    idx = (int) (0.5 + done * i / 100.0);
++                    if (done > 0 && idx >= done)
++                        idx = done - 1;
++                    t = ap_double_ms(stats[idx].time);
++                }
+@@ -1217,0 +1221,5 @@ static void start_connect(struct connection * c)
++        if (bio == NULL) {
++            BIO_printf(bio_err, "Could not create SSL socket BIO.\n");
++            ERR_print_errors(bio_err);
++            exit(1);
++        }
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 08ecfc0..1e6da1f 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -521,0 +522,3 @@ static int process_dir(char *path, apr_pool_t *pool, int depth)
++                    else {
++                        apr_file_close(fd);
++                    }
+@@ -1189 +1192,3 @@ int main(int argc, const char * const argv[])
+-        apr_pool_create(&instance, pool);
++        if (apr_pool_create(&instance, pool) != APR_SUCCESS) {
++            return 1;
++        }
+diff --git a/support/htdbm.c b/support/htdbm.c
+index 6e22821..1f1c8fc 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -262,0 +263,3 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
++        apr_datum_t prevkey;
++
++        val.dptr = NULL;
+@@ -264,0 +268,3 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
++            if (val.dptr != NULL)
++                apr_dbm_freedatum(htdbm->dbm, val);
++            apr_dbm_freedatum(htdbm->dbm, key);
+@@ -273,0 +280,2 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
++        apr_dbm_freedatum(htdbm->dbm, val);
++        prevkey = key;
+@@ -274,0 +283 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
++        apr_dbm_freedatum(htdbm->dbm, prevkey);

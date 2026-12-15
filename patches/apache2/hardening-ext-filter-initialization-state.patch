@@ -1,0 +1,44 @@
+Description: Preserve external filter failures
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index 80ec576..623dce5 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -828,6 +828,7 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+         rv = apr_bucket_read(b, &data, &len, APR_BLOCK_READ);
+         if (rv != APR_SUCCESS) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r, "apr_bucket_read()");
++            apr_brigade_destroy(bb_tmp);
+             return rv;
+         }
+ 
+@@ -835,6 +836,7 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+         if (len > 0 &&
+             (rv = pass_data_to_filter(f, data, (apr_size_t)len, bb_tmp))
+                 != APR_SUCCESS) {
++            apr_brigade_destroy(bb_tmp);
+             return rv;
+         }
+     }
+@@ -944,6 +946,17 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+     if (rv != APR_SUCCESS) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                       "ef_unified_filter() failed");
++        if (ctx->dc->onfail == 1) {
++            return ap_pass_brigade(f->next, bb);
++        }
++        apr_brigade_cleanup(bb);
++        APR_BRIGADE_INSERT_TAIL(bb,
++            ap_bucket_error_create(HTTP_INTERNAL_SERVER_ERROR, NULL,
++                                   r->pool, f->c->bucket_alloc));
++        APR_BRIGADE_INSERT_TAIL(bb,
++            apr_bucket_eos_create(f->c->bucket_alloc));
++        ap_pass_brigade(f->next, bb);
++        return AP_FILTER_ERROR;
+     }
+ 
+     if ((rv = ap_pass_brigade(f->next, bb)) != APR_SUCCESS) {

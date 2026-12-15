@@ -1,0 +1,212 @@
+Description: Validate state transitions in Apache support utilities
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/support/ab.c b/support/ab.c
+index 3d5cb19..7e12910 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -539,7 +539,7 @@ static void ssl_proceed_handshake(struct connection *c)
+ 
+     while (do_next) {
+         int ret, ecode;
+-        apr_pollfd_t new_pollfd;
++        apr_pollfd_t new_pollfd = { 0 };
+ 
+         ret = SSL_do_handshake(c->ssl);
+         ecode = SSL_get_error(c->ssl, ret);
+@@ -652,12 +652,23 @@ static void write_request(struct connection * c)
+             if (e_ssl <= 0) {
+                 int ssl_error = SSL_get_error(c->ssl, e_ssl);
+                 if (ssl_error == SSL_ERROR_WANT_WRITE) {
+-                    apr_pollfd_t pollfd;
++                    apr_pollfd_t pollfd = { 0 };
+                     pollfd.desc_type = APR_POLL_SOCKET;
+                     pollfd.reqevents = APR_POLLOUT;
+                     pollfd.desc.s = c->aprsock;
+                     pollfd.client_data = c;
+-                    apr_pollset_add(readbits, &pollfd);
++                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
++                        close_connection(c);
++                    return;
++                }
++                if (ssl_error == SSL_ERROR_WANT_READ) {
++                    apr_pollfd_t pollfd = { 0 };
++                    pollfd.desc_type = APR_POLL_SOCKET;
++                    pollfd.reqevents = APR_POLLIN;
++                    pollfd.desc.s = c->aprsock;
++                    pollfd.client_data = c;
++                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
++                        close_connection(c);
+                     return;
+                 }
+                 BIO_printf(bio_err, "SSL write failed - closing connection\n");
+@@ -686,13 +697,13 @@ static void write_request(struct connection * c)
+     c->state = STATE_READ;
+     c->endwrite = lasttime = apr_time_now();
+     {
+-        apr_pollfd_t remove_pollfd;
++        apr_pollfd_t remove_pollfd = { 0 };
+         remove_pollfd.desc_type = APR_POLL_SOCKET;
+         remove_pollfd.desc.s = c->aprsock;
+         apr_pollset_remove(readbits, &remove_pollfd);
+     }
+     {
+-        apr_pollfd_t new_pollfd;
++        apr_pollfd_t new_pollfd = { 0 };
+         new_pollfd.desc_type = APR_POLL_SOCKET;
+         new_pollfd.reqevents = APR_POLLIN;
+         new_pollfd.desc.s = c->aprsock;
+@@ -1235,7 +1246,7 @@ static void start_connect(struct connection * c)
+ #endif
+     if ((rv = apr_socket_connect(c->aprsock, destsa)) != APR_SUCCESS) {
+         if (APR_STATUS_IS_EINPROGRESS(rv)) {
+-            apr_pollfd_t new_pollfd;
++            apr_pollfd_t new_pollfd = { 0 };
+             c->state = STATE_CONNECTING;
+             c->rwrite = 0;
+             new_pollfd.desc_type = APR_POLL_SOCKET;
+@@ -1246,7 +1257,7 @@ static void start_connect(struct connection * c)
+             return;
+         }
+         else {
+-            apr_pollfd_t remove_pollfd;
++            apr_pollfd_t remove_pollfd = { 0 };
+             remove_pollfd.desc_type = APR_POLL_SOCKET;
+             remove_pollfd.desc.s = c->aprsock;
+             apr_pollset_remove(readbits, &remove_pollfd);
+@@ -1319,7 +1330,7 @@ static void close_connection(struct connection * c)
+     }
+ 
+     {
+-        apr_pollfd_t remove_pollfd;
++        apr_pollfd_t remove_pollfd = { 0 };
+         remove_pollfd.desc_type = APR_POLL_SOCKET;
+         remove_pollfd.desc.s = c->aprsock;
+         apr_pollset_remove(readbits, &remove_pollfd);
+@@ -1450,7 +1461,7 @@ static void read_connection(struct connection * c)
+             }
+             else {
+             /* header is in invalid or too big - close connection */
+-                apr_pollfd_t remove_pollfd;
++                apr_pollfd_t remove_pollfd = { 0 };
+                 remove_pollfd.desc_type = APR_POLL_SOCKET;
+                 remove_pollfd.desc.s = c->aprsock;
+                 apr_pollset_remove(readbits, &remove_pollfd);
+@@ -1821,7 +1832,7 @@ static void test(void)
+             }
+             if (rv & APR_POLLOUT) {
+                 if (c->state == STATE_CONNECTING) {
+-                    apr_pollfd_t remove_pollfd;
++                    apr_pollfd_t remove_pollfd = { 0 };
+                     rv = apr_socket_connect(c->aprsock, destsa);
+                     remove_pollfd.desc_type = APR_POLL_SOCKET;
+                     remove_pollfd.desc.s = c->aprsock;
+@@ -1867,7 +1878,7 @@ static void test(void)
+              * socket back in as APR_POLLIN.
+              */
+                 if (c->state == STATE_READ) {
+-                    apr_pollfd_t new_pollfd;
++                    apr_pollfd_t new_pollfd = { 0 };
+                     new_pollfd.desc_type = APR_POLL_SOCKET;
+                     new_pollfd.reqevents = APR_POLLIN;
+                     new_pollfd.desc.s = c->aprsock;
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 1e6da1f..101f616 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -515,9 +515,11 @@ static int process_dir(char *path, apr_pool_t *pool, int depth)
+                          * so kill the orphaned .data file
+                          */
+                         apr_file_close(fd);
+-                        apr_file_remove(apr_pstrcat(p, path, "/", d->basename,
+-                                                    CACHE_DATA_SUFFIX, NULL),
+-                                        p);
++                        if (!dryrun) {
++                            apr_file_remove(apr_pstrcat(p, path, "/", d->basename,
++                                                        CACHE_DATA_SUFFIX, NULL),
++                                            p);
++                        }
+                     }
+                     else {
+                         apr_file_close(fd);
+@@ -932,7 +934,7 @@ int main(int argc, const char * const argv[])
+     apr_pool_t *pool, *instance;
+     apr_getopt_t *o;
+     apr_finfo_t info;
+-    apr_file_t *pidfile;
++    apr_file_t *pidfile = NULL;
+     int retries, isdaemon, limit_found, intelligent, dowork;
+     char opt;
+     const char *arg;
+@@ -1150,12 +1152,6 @@ int main(int argc, const char * const argv[])
+          usage("Option -l must be greater than zero");
+     }
+ 
+-    if (apr_filepath_get(&path, 0, pool) != APR_SUCCESS) {
+-        usage(apr_psprintf(pool, "Could not get the filepath: %s",
+-                           apr_strerror(status, errmsg, sizeof errmsg)));
+-    }
+-    baselen = strlen(path);
+-
+     if (pidfilename) {
+         log_pid(pool, pidfilename, &pidfile); /* before daemonizing, so we
+                                                * can report errors
+@@ -1168,6 +1164,7 @@ int main(int argc, const char * const argv[])
+         errfile = NULL;
+         if (pidfile) {
+             apr_file_close(pidfile); /* release the parent's PID file handle */
++            pidfile = NULL;
+         }
+         apr_proc_detach(APR_PROC_DETACH_DAEMONIZE);
+         if (pidfilename) {
+@@ -1188,6 +1185,12 @@ int main(int argc, const char * const argv[])
+                            proxypath, apr_strerror(status, errmsg, sizeof errmsg)));
+     }
+ 
++    if ((status = apr_filepath_get(&path, 0, pool)) != APR_SUCCESS) {
++        usage(apr_psprintf(pool, "Could not get the filepath: %s",
++                           apr_strerror(status, errmsg, sizeof errmsg)));
++    }
++    baselen = strlen(path);
++
+     do {
+         if (apr_pool_create(&instance, pool) != APR_SUCCESS) {
+             return 1;
+diff --git a/support/htdbm.c b/support/htdbm.c
+index 1f1c8fc..f9367c1 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -272,6 +272,12 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
+             return APR_EGENERAL;
+         }
+         /* Note: we don't store \0-terminators on our dbm data */
++        if (!val.dptr) {
++            apr_dbm_freedatum(htdbm->dbm, key);
++            fprintf(stderr, "Missing data for a DBM key in %s\n",
++                    htdbm->filename);
++            return APR_EGENERAL;
++        }
+         fprintf(stderr, "    %-32.*s", (int)key.dsize, key.dptr);
+         cmnt = memchr(val.dptr, ':', val.dsize);
+         if (cmnt)
+@@ -279,10 +285,16 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
+         fprintf(stderr, "\n");
+         apr_dbm_freedatum(htdbm->dbm, val);
+         prevkey = key;
++        key.dptr = NULL;
++        key.dsize = 0;
+         rv = apr_dbm_nextkey(htdbm->dbm, &key);
+         apr_dbm_freedatum(htdbm->dbm, prevkey);
+-        if (rv != APR_SUCCESS)
++        if (rv != APR_SUCCESS) {
++            if (key.dptr)
++                apr_dbm_freedatum(htdbm->dbm, key);
+             fprintf(stderr, "Failed getting NextKey\n");
++            return APR_EGENERAL;
++        }
+         ++i;
+     }
+ 

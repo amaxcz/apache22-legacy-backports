@@ -1,0 +1,14 @@
+Description: Use unsigned shifts for APR table index flags
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+
+--- a/tables/apr_tables.c
++++ b/tables/apr_tables.c
+@@ -299,2 +299,2 @@
+-#define TABLE_INDEX_IS_INITIALIZED(t, i) ((t)->index_initialized & (1 << (i)))
+-#define TABLE_SET_INDEX_INITIALIZED(t, i) ((t)->index_initialized |= (1 << (i)))
++#define TABLE_INDEX_IS_INITIALIZED(t, i) ((t)->index_initialized & ((apr_uint32_t)1 << (i)))
++#define TABLE_SET_INDEX_INITIALIZED(t, i) ((t)->index_initialized |= ((apr_uint32_t)1 << (i)))

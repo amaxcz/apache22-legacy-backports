@@ -1,0 +1,364 @@
+Description: Harden core parsing, scoreboard bounds, listener cleanup, and time conversion
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/http/byterange_filter.c b/modules/http/byterange_filter.c
+index 5c86cf7..65c1a34 100644
+--- a/modules/http/byterange_filter.c
++++ b/modules/http/byterange_filter.c
+@@ -238,7 +238,13 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
+          (e != APR_BRIGADE_SENTINEL(bb) && !APR_BUCKET_IS_EOS(e)
+           && e->length != (apr_size_t)-1);
+          e = APR_BUCKET_NEXT(e)) {
+-        clength += e->length;
++        if (e->length > (apr_size_t)(APR_INT64_MAX - clength)) {
++            ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, f->r,
++                          "byterange: response length overflows apr_off_t");
++            ap_remove_output_filter(f);
++            return ap_pass_brigade(f->next, bb);
++        }
++        clength += (apr_off_t)e->length;
+     }
+ 
+     /*
+@@ -474,7 +480,9 @@ static int ap_set_byterange(request_rec *r, apr_off_t clength,
+ 
+         if (dash == cur) {
+             /* In the form "-5" */
+-            if (apr_strtoff(&number, dash+1, &errp, 10) || *errp) {
++            if (!* (dash + 1) || strspn(dash + 1, "0123456789")
++                != strlen(dash + 1)
++                || apr_strtoff(&number, dash+1, &errp, 10) || *errp) {
+                 return 0;
+             }
+             if (number < 1) {
+@@ -485,12 +493,14 @@ static int ap_set_byterange(request_rec *r, apr_off_t clength,
+         }
+         else {
+             *dash++ = '\0';
+-            if (apr_strtoff(&number, cur, &errp, 10) || *errp) {
++            if (!*cur || strspn(cur, "0123456789") != strlen(cur)
++                || apr_strtoff(&number, cur, &errp, 10) || *errp) {
+                 return 0;
+             }
+             start = number;
+             if (*dash) {
+-                if (apr_strtoff(&number, dash, &errp, 10) || *errp) {
++                if (!*dash || strspn(dash, "0123456789") != strlen(dash)
++                    || apr_strtoff(&number, dash, &errp, 10) || *errp) {
+                     return 0;
+                 }
+                 end = number;
+@@ -531,6 +541,11 @@ static int ap_set_byterange(request_rec *r, apr_off_t clength,
+         idx = (indexes_t *)apr_array_push(*indexes);
+         idx->start = start;
+         idx->end = end;
++        if (end - start + 1 > clength - sum_lengths) {
++            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                          "Sum of ranges larger than file, ignoring.");
++            return 0;
++        }
+         sum_lengths += end - start + 1;
+         /* new set again */
+         num_ranges++;
+diff --git a/server/listen.c b/server/listen.c
+index b284d83..2df08fb 100644
+--- a/server/listen.c
++++ b/server/listen.c
+@@ -244,7 +244,7 @@ static apr_status_t close_listeners_on_exec(void *v)
+ static const char *alloc_listener(process_rec *process, char *addr,
+                                   apr_port_t port, const char* proto)
+ {
+-    ap_listen_rec **walk, *last;
++    ap_listen_rec **walk, *last, *first_new = NULL;
+     apr_status_t status;
+     apr_sockaddr_t *sa;
+     int found_listener = 0;
+@@ -324,19 +324,48 @@ static const char *alloc_listener(process_rec *process, char *addr,
+             ap_log_perror(APLOG_MARK, APLOG_CRIT, status, process->pool,
+                           "alloc_listener: failed to get a socket for %s",
+                           addr);
+-            return "Listen setup failed";
++            goto failed;
+         }
+ 
+         /* We need to preserve the order returned by getaddrinfo() */
+         if (last == NULL) {
+-            ap_listeners = last = new;
++            ap_listeners = last = first_new = new;
+         } else {
+             last->next = new;
+             last = new;
++            if (!first_new) {
++                first_new = new;
++            }
+         }
+     }
+ 
+     return NULL;
++
++failed:
++    if (first_new) {
++        ap_listen_rec *cur = first_new;
++        if (first_new == ap_listeners) {
++            ap_listeners = NULL;
++        }
++        else {
++            ap_listen_rec *prev;
++            for (prev = ap_listeners; prev && prev->next != first_new;
++                 prev = prev->next) {
++            }
++            if (prev) {
++                prev->next = NULL;
++            }
++        }
++        while (cur) {
++            ap_listen_rec *next = cur->next;
++            if (cur->sd) {
++                apr_socket_close(cur->sd);
++                cur->sd = NULL;
++            }
++            cur = next;
++        }
++    }
++    return "Listen setup failed";
+ }
+ /* Evaluates to true if the (apr_sockaddr_t *) addr argument is the
+  * IPv4 match-any-address, 0.0.0.0. */
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index 050cf1e..ff77e73 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -428,7 +428,8 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
+     worker_score *ws;
+     process_score *ps;
+ 
+-    if (child_num < 0) {
++    if (!ap_scoreboard_image || child_num < 0 || child_num >= server_limit
++        || thread_num < 0 || thread_num >= thread_limit) {
+         return -1;
+     }
+ 
+@@ -487,7 +488,9 @@ void ap_time_process_request(ap_sb_handle_t *sbh, int status)
+     if (!sbh)
+         return;
+ 
+-    if (sbh->child_num < 0) {
++    if (!ap_scoreboard_image || sbh->child_num < 0
++        || sbh->child_num >= server_limit || sbh->thread_num < 0
++        || sbh->thread_num >= thread_limit) {
+         return;
+     }
+ 
+diff --git a/server/util.c b/server/util.c
+index 9f86276..706b40d 100644
+--- a/server/util.c
++++ b/server/util.c
+@@ -370,7 +370,7 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
+     size_t no;
+     apr_size_t len;
+ 
+-    if (!source)
++    if (!input || !source)
+         return NULL;
+     if (!nmatch)
+         return apr_pstrdup(p, src);
+@@ -390,9 +390,15 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
+         if (no > 9) {                /* Ordinary character. */
+             if (c == '\\' && (*src == '$' || *src == '&'))
+                 src++;
++            if (len == UTIL_SIZE_MAX) {
++                ap_log_error(APLOG_MARK, APLOG_WARNING, 0, NULL,
++                             "integer overflow or out of memory condition.");
++                return NULL;
++            }
+             len++;
+         }
+-        else if (no < nmatch && pmatch[no].rm_so < pmatch[no].rm_eo) {
++        else if (no < nmatch && pmatch[no].rm_so >= 0
++                 && pmatch[no].rm_so < pmatch[no].rm_eo) {
+             if (UTIL_SIZE_MAX - len <= pmatch[no].rm_eo - pmatch[no].rm_so) {
+                 ap_log_error(APLOG_MARK, APLOG_WARNING, 0, NULL,
+                              "integer overflow or out of memory condition." );
+@@ -403,6 +409,12 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
+ 
+     }
+ 
++    if (len == UTIL_SIZE_MAX) {
++        ap_log_error(APLOG_MARK, APLOG_WARNING, 0, NULL,
++                     "integer overflow or out of memory condition.");
++        return NULL;
++    }
++
+     dest = dst = apr_pcalloc(p, len + 1);
+ 
+     /* Now actually fill in the string */
+@@ -422,7 +434,8 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
+                 c = *src++;
+             *dst++ = c;
+         }
+-        else if (no < nmatch && pmatch[no].rm_so < pmatch[no].rm_eo) {
++        else if (no < nmatch && pmatch[no].rm_so >= 0
++                 && pmatch[no].rm_so < pmatch[no].rm_eo) {
+             len = pmatch[no].rm_eo - pmatch[no].rm_so;
+             memcpy(dst, source + pmatch[no].rm_so, len);
+             dst += len;
+@@ -1514,16 +1527,16 @@ AP_DECLARE(int) ap_find_token(apr_pool_t *p, const char *line, const char *tok)
+ AP_DECLARE(int) ap_find_last_token(apr_pool_t *p, const char *line,
+                                    const char *tok)
+ {
+-    int llen, tlen, lidx;
++    apr_size_t llen, tlen, lidx;
+ 
+-    if (!line)
++    if (!line || !tok)
+         return 0;
+ 
+     llen = strlen(line);
+     tlen = strlen(tok);
+     lidx = llen - tlen;
+ 
+-    if (lidx < 0 ||
++    if (llen < tlen ||
+         (lidx > 0 && !(apr_isspace(line[lidx - 1]) || line[lidx - 1] == ',')))
+         return 0;
+ 
+diff --git a/server/util_time.c b/server/util_time.c
+index 172cfa5..a3c9c85 100644
+--- a/server/util_time.c
++++ b/server/util_time.c
+@@ -19,112 +19,13 @@
+ /* Cache for exploded values of recent timestamps
+  */
+ 
+-struct exploded_time_cache_element {
+-    apr_int64_t t;
+-    apr_time_exp_t xt;
+-    apr_int64_t t_validate; /* please see comments in cached_explode() */
+-};
+-
+-/* the "+ 1" is for the current second: */
+-#define TIME_CACHE_SIZE (AP_TIME_RECENT_THRESHOLD + 1)
+-
+-/* Note that AP_TIME_RECENT_THRESHOLD is defined to
+- * be a power of two minus one in util_time.h, so that
+- * we can replace a modulo operation with a bitwise AND
+- * when hashing items into a cache of size
+- * AP_TIME_RECENT_THRESHOLD+1
+- */
+-#define TIME_CACHE_MASK (AP_TIME_RECENT_THRESHOLD)
+-
+-static struct exploded_time_cache_element exploded_cache_localtime[TIME_CACHE_SIZE];
+-static struct exploded_time_cache_element exploded_cache_gmt[TIME_CACHE_SIZE];
+-
+-
+ static apr_status_t cached_explode(apr_time_exp_t *xt, apr_time_t t,
+-                                   struct exploded_time_cache_element *cache,
+                                    int use_gmt)
+ {
+-    apr_int64_t seconds = apr_time_sec(t);
+-    struct exploded_time_cache_element *cache_element =
+-        &(cache[seconds & TIME_CACHE_MASK]);
+-    struct exploded_time_cache_element cache_element_snapshot;
+-
+-    /* The cache is implemented as a ring buffer.  Each second,
+-     * it uses a different element in the buffer.  The timestamp
+-     * in the element indicates whether the element contains the
+-     * exploded time for the current second (vs the time
+-     * 'now - AP_TIME_RECENT_THRESHOLD' seconds ago).  If the
+-     * cached value is for the current time, we use it.  Otherwise,
+-     * we compute the apr_time_exp_t and store it in this
+-     * cache element. Note that the timestamp in the cache
+-     * element is updated only after the exploded time.  Thus
+-     * if two threads hit this cache element simultaneously
+-     * at the start of a new second, they'll both explode the
+-     * time and store it.  I.e., the writers will collide, but
+-     * they'll be writing the same value.
+-     */
+-    if (cache_element->t >= seconds) {
+-        /* There is an intentional race condition in this design:
+-         * in a multithreaded app, one thread might be reading
+-         * from this cache_element to resolve a timestamp from
+-         * TIME_CACHE_SIZE seconds ago at the same time that
+-         * another thread is copying the exploded form of the
+-         * current time into the same cache_element.  (I.e., the
+-         * first thread might hit this element of the ring buffer
+-         * just as the element is being recycled.)  This can
+-         * also happen at the start of a new second, if a
+-         * reader accesses the cache_element after a writer
+-         * has updated cache_element.t but before the writer
+-         * has finished updating the whole cache_element.
+-         *
+-         * Rather than trying to prevent this race condition
+-         * with locks, we allow it to happen and then detect
+-         * and correct it.  The detection works like this:
+-         *   Step 1: Take a "snapshot" of the cache element by
+-         *           copying it into a temporary buffer.
+-         *   Step 2: Check whether the snapshot contains consistent
+-         *           data: the timestamps at the start and end of
+-         *           the cache_element should both match the 'seconds'
+-         *           value that we computed from the input time.
+-         *           If these three don't match, then the snapshot
+-         *           shows the cache_element in the middle of an
+-         *           update, and its contents are invalid.
+-         *   Step 3: If the snapshot is valid, use it.  Otherwise,
+-         *           just give up on the cache and explode the
+-         *           input time.
+-         */
+-        memcpy(&cache_element_snapshot, cache_element,
+-               sizeof(struct exploded_time_cache_element));
+-        if ((seconds != cache_element_snapshot.t) ||
+-            (seconds != cache_element_snapshot.t_validate)) {
+-            /* Invalid snapshot */
+-            if (use_gmt) {
+-                return apr_time_exp_gmt(xt, t);
+-            }
+-            else {
+-                return apr_time_exp_lt(xt, t);
+-            }
+-        }
+-        else {
+-            /* Valid snapshot */
+-            memcpy(xt, &(cache_element_snapshot.xt),
+-                   sizeof(apr_time_exp_t));
+-        }
+-    }
+-    else {
+-        apr_status_t r;
+-        if (use_gmt) {
+-            r = apr_time_exp_gmt(xt, t);
+-        }
+-        else {
+-            r = apr_time_exp_lt(xt, t);
+-        }
+-        if (r != APR_SUCCESS) {
+-            return r;
+-        }
+-        cache_element->t = seconds;
+-        memcpy(&(cache_element->xt), xt, sizeof(apr_time_exp_t));
+-        cache_element->t_validate = seconds;
++    apr_status_t rv = use_gmt ? apr_time_exp_gmt(xt, t)
++                              : apr_time_exp_lt(xt, t);
++    if (rv != APR_SUCCESS) {
++        return rv;
+     }
+     xt->tm_usec = (int)apr_time_usec(t);
+     return APR_SUCCESS;
+@@ -134,13 +35,13 @@ static apr_status_t cached_explode(apr_time_exp_t *xt, apr_time_t t,
+ AP_DECLARE(apr_status_t) ap_explode_recent_localtime(apr_time_exp_t * tm,
+                                                      apr_time_t t)
+ {
+-    return cached_explode(tm, t, exploded_cache_localtime, 0);
++    return cached_explode(tm, t, 0);
+ }
+ 
+ AP_DECLARE(apr_status_t) ap_explode_recent_gmt(apr_time_exp_t * tm,
+                                                apr_time_t t)
+ {
+-    return cached_explode(tm, t, exploded_cache_gmt, 1);
++    return cached_explode(tm, t, 1);
+ }
+ 
+ AP_DECLARE(apr_status_t) ap_recent_ctime(char *date_str, apr_time_t t)

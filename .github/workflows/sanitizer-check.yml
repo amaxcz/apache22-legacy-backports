@@ -1,0 +1,1264 @@
+# Required push/PR checks run focused regressions and the pinned Apache-Test suite under each
+# selected sanitizer. Manual inputs add independent O0/O2, Valgrind, Massif, Heaptrack, or
+# full-stack jobs. Only exact-input dependency trees are cached; test outcomes and profiles are not.
+name: Ubuntu 26.04 Compiler & Sanitizer Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      deep_checks:
+        description: "After the regular CI matrix passes, run the extended -O0/-O2 sanitizer and Valgrind checks"
+        required: false
+        type: boolean
+        default: false
+      massif_profile:
+        description: "Run the manual Massif memory profile"
+        required: false
+        type: boolean
+        default: false
+      heaptrack_profile:
+        description: "Run the manual heaptrack memory profile"
+        required: false
+        type: boolean
+        default: false
+      fullstack_asan_ubsan:
+        description: "Build and run the complete patched dependency stack with Clang ASan/UBSan"
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  vex-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run VEX & documentation consistency linter
+        id: lint
+        run: python3 scripts/lint_vex.py
+      - name: Summarize VEX check
+        if: always()
+        env:
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+        run: |
+          {
+            echo '## VEX and patch inventory'
+            echo "- Main revision: \`$GITHUB_SHA\`"
+            echo "- Linter: \`${LINT_OUTCOME:-not reached}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Build dependencies from pinned inputs once; only exact-key static libraries are restored.
+  static-deps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Checkout main (dependency patches)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+
+      - name: Read pinned upstream tarballs revision
+        id: upstream
+        run: |
+          sha=$(cat repo/upstream-tarballs.sha)
+          case "$sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#sha}" -eq 40 ]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.upstream.outputs.sha }} # upstream-tarballs
+          path: tarballs
+
+      - name: Restore /opt static deps cache
+        id: cache-static
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+
+      - name: Build static pcre, zlib 1.4, openssl 1.1.1zh, and TSan APR/APR-util for Ubuntu 26.04
+        id: build-static-deps
+        if: steps.cache-static.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang libclang-rt-dev libexpat1-dev perl patch
+          mkdir -p /tmp/sbuild /opt/san-static
+          cd tarballs && sha256sum -c SHA256SUMS && cd ..
+
+          # Instrument Expat, APR, and APR-util with the project patch series;
+          # the Apache ASan/UBSan jobs use these instead of Ubuntu libraries.
+          tar -xzf tarballs/expat-2.11.0.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/expat-2.11.0 && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/expat" "$PWD" && \
+            CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined" \
+              LDFLAGS="-fsanitize=address,undefined" ./configure --prefix=/opt/san-static/expat-asan \
+              --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+
+          mkdir -p /tmp/sbuild-gcc-asan
+          tar -xzf tarballs/expat-2.11.0.tar.gz -C /tmp/sbuild-gcc-asan
+          (cd /tmp/sbuild-gcc-asan/expat-2.11.0 && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/expat" "$PWD" && \
+            CC=gcc CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined" \
+              LDFLAGS="-fsanitize=address,undefined" ./configure --prefix=/opt/san-static/expat-gcc-asan \
+              --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+
+          mkdir -p /tmp/sbuild-tsan
+          tar -xzf tarballs/expat-2.11.0.tar.gz -C /tmp/sbuild-tsan
+          (cd /tmp/sbuild-tsan/expat-2.11.0 && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/expat" "$PWD" && \
+            CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=thread" \
+              LDFLAGS="-fsanitize=thread" ./configure --prefix=/opt/san-static/expat-tsan \
+              --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+
+          tar -xzf tarballs/pcre-8.45.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/pcre-8.45 && \
+            ./configure --prefix=/opt/san-static/pcre --enable-static --disable-shared \
+              --enable-utf --enable-unicode-properties --disable-jit --disable-stack-for-recursion \
+              CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" && \
+            make -j"$(nproc)" && make install)
+
+          tar -xzf tarballs/zlib-1.4.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/zlib-1.4 && \
+            CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" ./configure --prefix=/opt/san-static/zlib --static && \
+            make -j"$(nproc)" && make install)
+
+          # APR 1.4.6's getaddrinfo probes call exit() without stdlib.h;
+          # GCC 14 rejects that old probe. Validate libc directly before seeding APR's cache.
+          cat > /tmp/apr-nameinfo-probe.c <<'EOF'
+          #include <netdb.h>
+          #include <stdlib.h>
+          #include <string.h>
+          int main(void) {
+              struct addrinfo hints;
+              struct addrinfo *ai = NULL;
+              char host[NI_MAXHOST];
+              memset(&hints, 0, sizeof(hints));
+              hints.ai_family = AF_INET6;
+              hints.ai_socktype = SOCK_STREAM;
+              hints.ai_flags = AI_NUMERICHOST;
+              if (getaddrinfo("::1", NULL, &hints, &ai) != 0 || !ai)
+                  return 1;
+              if (ai->ai_family != AF_INET6 ||
+                  getnameinfo(ai->ai_addr, ai->ai_addrlen, host, sizeof(host),
+                              NULL, 0, NI_NUMERICHOST) != 0 ||
+                  strcmp(host, "::1") != 0) {
+                  freeaddrinfo(ai);
+                  return 1;
+              }
+              freeaddrinfo(ai);
+              return 0;
+          }
+          EOF
+          gcc -Wall -Wextra -Werror /tmp/apr-nameinfo-probe.c -o /tmp/apr-nameinfo-probe
+          /tmp/apr-nameinfo-probe
+
+          tar -xzf tarballs/openssl-1.1.1zh.tar.gz -C /tmp/sbuild
+          (cd /tmp/sbuild/openssl-1.1.1-1.1.1zh && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/openssl" "$PWD" && \
+            ./Configure linux-x86_64 --prefix=/opt/san-static/openssl --openssldir=/etc/ssl \
+              no-shared no-dso no-dtls no-dtls1 no-dtls1_2 no-cms no-sm2 no-sm3 no-sm4 no-srp no-psk no-comp \
+              -O1 -g -fPIC -fno-omit-frame-pointer && \
+            make -j"$(nproc)" && make install_sw)
+
+          dpkg-source -x tarballs/apr_1.4.6-3+deb7u2.dsc /tmp/sbuild/apr-1.4.6
+          (cd /tmp/sbuild/apr-1.4.6 && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr" "$PWD" && \
+            ac_cv_working_getaddrinfo=yes ac_cv_working_getnameinfo=yes \
+              ac_cv_sizeof_off_t=8 ac_cv_sizeof_struct_iovec=16 ac_cv_sizeof_pid_t=4 ac_cv_struct_rlimit=yes CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -Wno-implicit-function-declaration -Wno-int-conversion -Wno-implicit-int -Wno-return-type" \
+              setarch x86_64 -R ./configure --prefix=/opt/san-static/apr-tsan --enable-threads --disable-shared --enable-static && \
+            make -j"$(nproc)" EXTRA_CFLAGS="-fsanitize=thread" && make install)
+
+          dpkg-source -x tarballs/apr-util_1.4.1-3+deb7u1.dsc /tmp/sbuild/apr-util-1.4.1
+          (cd /tmp/sbuild/apr-util-1.4.1 && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr-util" "$PWD" && \
+            ac_cv_sizeof_off_t=8 CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -Wno-implicit-function-declaration -Wno-int-conversion -Wno-implicit-int -Wno-return-type" \
+              setarch x86_64 -R ./configure --prefix=/opt/san-static/apr-util-tsan --with-apr=/opt/san-static/apr-tsan \
+              --with-expat=/opt/san-static/expat-tsan --with-openssl=/opt/san-static/openssl --disable-shared --enable-static && \
+            make -j"$(nproc)" EXTRA_CFLAGS="-fsanitize=thread" && \
+            mkdir -p /opt/san-static/apr-util-tsan/build-1 && \
+            make install installbuilddir=/opt/san-static/apr-util-tsan/build-1)
+
+          dpkg-source -x tarballs/apr_1.4.6-3+deb7u2.dsc /tmp/sbuild/apr-asan
+          (cd /tmp/sbuild/apr-asan && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr" "$PWD" && \
+            ac_cv_working_getaddrinfo=yes ac_cv_working_getnameinfo=yes \
+              ac_cv_sizeof_off_t=8 ac_cv_sizeof_struct_iovec=16 ac_cv_sizeof_pid_t=4 ac_cv_struct_rlimit=yes CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined" \
+              LDFLAGS="-fsanitize=address,undefined" ./configure --prefix=/opt/san-static/apr-asan \
+              --enable-threads --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+
+          dpkg-source -x tarballs/apr_1.4.6-3+deb7u2.dsc /tmp/sbuild/apr-gcc-asan
+          (cd /tmp/sbuild/apr-gcc-asan && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr" "$PWD" && \
+            ac_cv_working_getaddrinfo=yes ac_cv_working_getnameinfo=yes \
+              ac_cv_sizeof_off_t=8 ac_cv_sizeof_struct_iovec=16 ac_cv_sizeof_pid_t=4 ac_cv_struct_rlimit=yes CC=gcc \
+              CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined" \
+              LDFLAGS="-fsanitize=address,undefined" ./configure --prefix=/opt/san-static/apr-gcc-asan \
+              --enable-threads --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+
+          for apr_prefix in /opt/san-static/apr-tsan /opt/san-static/apr-asan /opt/san-static/apr-gcc-asan; do
+            grep -q '^#define APR_HAVE_IPV6[[:space:]]\+1$' "$apr_prefix/include/apr-1/apr.h" || {
+              echo "APR IPv6 support is required but missing from $apr_prefix" >&2
+              exit 1
+            }
+          done
+
+          dpkg-source -x tarballs/apr-util_1.4.1-3+deb7u1.dsc /tmp/sbuild/apr-util-asan
+          (cd /tmp/sbuild/apr-util-asan && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr-util" "$PWD" && \
+            ac_cv_sizeof_off_t=8 CC=clang CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined" \
+              LDFLAGS="-fsanitize=address,undefined" ./configure --prefix=/opt/san-static/apr-util-asan \
+              --with-apr=/opt/san-static/apr-asan --with-expat=/opt/san-static/expat-asan \
+              --with-openssl=/opt/san-static/openssl --disable-shared --enable-static && \
+            make -j"$(nproc)" && \
+            mkdir -p /opt/san-static/apr-util-asan/build-1 && \
+            make install installbuilddir=/opt/san-static/apr-util-asan/build-1)
+
+          dpkg-source -x tarballs/apr-util_1.4.1-3+deb7u1.dsc /tmp/sbuild/apr-util-gcc-asan
+          (cd /tmp/sbuild/apr-util-gcc-asan && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr-util" "$PWD" && \
+            ac_cv_sizeof_off_t=8 CC=gcc \
+              CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined" \
+              LDFLAGS="-fsanitize=address,undefined" ./configure --prefix=/opt/san-static/apr-util-gcc-asan \
+              --with-apr=/opt/san-static/apr-gcc-asan --with-expat=/opt/san-static/expat-gcc-asan \
+              --with-openssl=/opt/san-static/openssl --disable-shared --enable-static && \
+            make -j"$(nproc)" && \
+            mkdir -p /opt/san-static/apr-util-gcc-asan/build-1 && \
+            make install installbuilddir=/opt/san-static/apr-util-gcc-asan/build-1)
+
+      - name: Summarize sanitizer dependencies
+        if: always()
+        env:
+          CACHE_HIT: ${{ steps.cache-static.outputs.cache-hit }}
+          BUILD_OUTCOME: ${{ steps.build-static-deps.outcome }}
+        run: |
+          {
+            echo '## Sanitizer dependency preparation'
+            echo "- Main revision: \`$GITHUB_SHA\`"
+            echo "- Upstream tarball revision: \`$(git -C tarballs rev-parse HEAD 2>/dev/null || echo unavailable)\`"
+            if [ "$CACHE_HIT" = true ]; then
+              echo '- Static dependency tree: exact-key cache hit'
+            else
+              echo '- Static dependency tree: cache miss; rebuilding pinned dependencies'
+            fi
+            echo "- Build outcome: \`${BUILD_OUTCOME:-not reached}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The required sanitizer matrix runs the complete Apache-Test suite against every build.
+  sanitizers:
+    # Manual profiling/full-stack selections are standalone. Run the matrix on
+    # push/PR, deep-check selection, or a manual run without another profile selection.
+    # Apache-Test is part of every selected lane.
+    if: >-
+      (github.event_name != 'workflow_dispatch' ||
+       inputs.deep_checks == true ||
+       (inputs.massif_profile != true &&
+        inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true))
+    needs: static-deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: gcc-asan-ubsan
+            cc: gcc
+            mpm: prefork
+            san_flags: -fsanitize=address,undefined
+          - id: clang-asan-ubsan
+            cc: clang
+            mpm: prefork
+            san_flags: -fsanitize=address,undefined
+          - id: clang-asan-ubsan-worker
+            cc: clang
+            mpm: worker
+            san_flags: -fsanitize=address,undefined
+          - id: clang-asan-ubsan-event
+            cc: clang
+            mpm: event
+            san_flags: -fsanitize=address,undefined
+          - id: clang-tsan-worker
+            cc: clang
+            mpm: worker
+            san_flags: -fsanitize=thread
+          - id: clang-tsan-event
+            cc: clang
+            mpm: event
+            san_flags: -fsanitize=thread
+          - id: gcc-asan-ubsan-itk
+            cc: gcc
+            mpm: itk
+            san_flags: -fsanitize=address,undefined
+
+    steps:
+      - name: Install Ubuntu 26.04 toolchain & APR dev packages
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf build-essential ca-certificates clang curl git libapr1-dev \
+            libaprutil1-dev libcap-dev libcap2-bin libclang-rt-dev libldap2-dev libtool llvm openssl patch python3 util-linux
+
+      - name: Checkout main (test runner)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+
+      - name: Read the patched-source revision
+        id: source
+        run: |
+          sha=$(cat repo/patched-source.sha)
+          case "$sha" in
+            ''|*[!0-9a-f]*) exit 1 ;;
+          esac
+          test "${#sha}" -eq 40
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.source.outputs.sha }}
+          path: src
+
+      - name: Read pinned upstream tarballs revision
+        id: upstream
+        run: |
+          sha=$(cat repo/upstream-tarballs.sha)
+          case "$sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#sha}" -eq 40 ]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.upstream.outputs.sha }} # upstream-tarballs
+          path: tarballs
+
+      - name: Verify the source matches a clean zero-fuzz patch replay
+        if: matrix.id == 'gcc-asan-ubsan'
+        run: bash repo/scripts/verify-patched-source.sh tarballs src
+
+      - name: Restore /opt/san-static cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+
+      - name: Configure, build, and inspect warnings (${{ matrix.id }})
+        id: compile
+        shell: bash
+        run: |
+          set -e
+          BUILD_DIR="/tmp/build-${{ matrix.id }}"
+          PREFIX="/tmp/prefix-${{ matrix.id }}"
+          rm -rf "$BUILD_DIR" "$PREFIX"
+          cp -a src "$BUILD_DIR"
+          cd "$BUILD_DIR"
+
+          if [ "${{ matrix.mpm }}" = "itk" ]; then
+            mkdir -p /tmp/itk-debian
+            tar -xzf "$GITHUB_WORKSPACE/tarballs/apache2_2.2.22-13+deb7u14.debian.tar.gz" -C /tmp/itk-debian
+            mkdir -p server/mpm/experimental/itk
+            cp server/mpm/prefork/* server/mpm/experimental/itk/
+            mv server/mpm/experimental/itk/prefork.c server/mpm/experimental/itk/itk.c
+            tail -n +2 /tmp/itk-debian/debian/mpm-itk/patches/series | while IFS= read -r p; do
+              patch --batch --forward -p1 < "/tmp/itk-debian/debian/mpm-itk/patches/$p"
+            done
+            autoheader
+            autoconf
+          fi
+
+          # Git does not preserve the generation order of these timestamps.
+          # Compile the same checked-in parser and scanner as the legacy packages.
+          touch modules/ssl/ssl_expr_parse.c modules/ssl/ssl_expr_parse.h
+          touch modules/ssl/ssl_expr_scan.c
+
+          export CC="${{ matrix.cc }}"
+          export CFLAGS="-O1 -g -fno-omit-frame-pointer -Wall -Wextra -Wformat=2 -Wno-unused-parameter -Wno-sign-compare ${{ matrix.san_flags }}"
+          export LDFLAGS="${{ matrix.san_flags }}"
+
+          APR_ARG="--with-apr=/opt/san-static/apr-asan"
+          APU_ARG="--with-apr-util=/opt/san-static/apr-util-asan"
+          EXPAT_PREFIX="/opt/san-static/expat-asan"
+          if [ "${{ matrix.cc }}" = gcc ]; then
+            APR_ARG="--with-apr=/opt/san-static/apr-gcc-asan"
+            APU_ARG="--with-apr-util=/opt/san-static/apr-util-gcc-asan"
+            EXPAT_PREFIX="/opt/san-static/expat-gcc-asan"
+            APU_INCLUDE="/opt/san-static/apr-util-gcc-asan/include/apr-1"
+            test -r "$APU_INCLUDE/apu_version.h"
+            APU_MAJOR=$(awk '/#define APU_MAJOR_VERSION/ { print $3; exit }' "$APU_INCLUDE/apu_version.h")
+            APU_MINOR=$(awk '/#define APU_MINOR_VERSION/ { print $3; exit }' "$APU_INCLUDE/apu_version.h")
+            if [ "$APU_MAJOR" -lt 1 ] || { [ "$APU_MAJOR" -eq 1 ] && [ "$APU_MINOR" -lt 2 ]; }; then
+              echo "APR-util 1.2.0 or later is required; found $APU_MAJOR.$APU_MINOR" >&2
+              exit 1
+            fi
+            export CPPFLAGS="-I$APU_INCLUDE ${CPPFLAGS:-}"
+            # Seed Apache 2.2's legacy preprocessor probe after checking the exact installed header.
+            export ap_cv_apuver12=yes
+          fi
+          if [ "${{ matrix.san_flags }}" = "-fsanitize=thread" ]; then
+            APR_ARG="--with-apr=/opt/san-static/apr-tsan"
+            APU_ARG="--with-apr-util=/opt/san-static/apr-util-tsan"
+            EXPAT_PREFIX="/opt/san-static/expat-tsan"
+          fi
+          export LIBS="${LIBS:-} -L${EXPAT_PREFIX}/lib -lexpat"
+          CGI_ARGS=(--enable-cgi --disable-cgid)
+          case "${{ matrix.mpm }}" in
+            worker|event) CGI_ARGS=(--disable-cgi --enable-cgid) ;;
+          esac
+
+          setarch x86_64 -R ./configure \
+            --prefix="$PREFIX" \
+            --with-mpm="${{ matrix.mpm }}" \
+            "$APR_ARG" \
+            "$APU_ARG" \
+            --with-pcre=/opt/san-static/pcre \
+            --with-z=/opt/san-static/zlib \
+            --with-ssl=/opt/san-static/openssl \
+            --enable-so \
+            --enable-modules=all \
+            --enable-mods-shared=none \
+            --enable-ssl \
+            --enable-proxy \
+            --enable-proxy-http \
+            --enable-proxy-ajp \
+            --enable-proxy-balancer \
+            --enable-cache \
+            --enable-mem-cache \
+            --enable-disk-cache \
+            --enable-headers \
+            --enable-deflate \
+            --enable-dav \
+            --enable-dav-fs \
+            "${CGI_ARGS[@]}" \
+            --enable-usertrack \
+            --enable-unique-id \
+            --enable-substitute \
+            --enable-rewrite || { tail -n 80 config.log; exit 1; }
+
+          make -j"$(nproc)" 2>&1 | tee "/tmp/make-${{ matrix.id }}.log"
+          make install >/dev/null
+
+          mkdir -p /tmp/rpaf-build
+          tar -xzf "$GITHUB_WORKSPACE/tarballs/mod_rpaf-0.8.4.tar.gz" -C /tmp/rpaf-build
+          cd /tmp/rpaf-build/mod_rpaf-0.8.4
+          "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/mod_rpaf" "$PWD"
+          APR_PREFIX=/opt/san-static/apr-asan
+          APU_PREFIX=/opt/san-static/apr-util-asan
+          EXPAT_PREFIX=/opt/san-static/expat-asan
+          if [ "${{ matrix.cc }}" = gcc ]; then
+            APR_PREFIX=/opt/san-static/apr-gcc-asan
+            APU_PREFIX=/opt/san-static/apr-util-gcc-asan
+            EXPAT_PREFIX=/opt/san-static/expat-gcc-asan
+          fi
+          if [ "${{ matrix.san_flags }}" = "-fsanitize=thread" ]; then
+            APR_PREFIX=/opt/san-static/apr-tsan
+            APU_PREFIX=/opt/san-static/apr-util-tsan
+            EXPAT_PREFIX=/opt/san-static/expat-tsan
+          fi
+          # These are the simple whitespace-separated flags exported above; keep
+          # them as arrays so globbing cannot alter compiler arguments.
+          read -r -a RPAF_CFLAGS <<< "$CFLAGS"
+          read -r -a RPAF_LDFLAGS <<< "$LDFLAGS"
+          "${CC}" -shared -fPIC "${RPAF_CFLAGS[@]}" "${RPAF_LDFLAGS[@]}" \
+            -D_REENTRANT -D_GNU_SOURCE \
+            -I"$PREFIX/include" -I"$APR_PREFIX/include/apr-1" \
+            -I"$APU_PREFIX/include/apr-1" -I"$EXPAT_PREFIX/include" \
+            -o "$PREFIX/modules/mod_rpaf.so" mod_rpaf.c
+          cd "$GITHUB_WORKSPACE"
+          echo "=== Compiler warnings (${{ matrix.id }}) ==="
+          grep -E "\.[chyl]:[0-9]+:.*warning:" "/tmp/make-${{ matrix.id }}.log" | sort -u | head -n 50 || true
+
+      - name: Run live sanitizer test suite (${{ matrix.id }})
+        id: focused-tests
+        run: |
+          set -e
+          PREFIX="/tmp/prefix-${{ matrix.id }}"
+          RUN_TIMEOUT=15m
+          if [ "${{ matrix.mpm }}" = itk ]; then
+            # Run the test harness and httpd as www-data. The ITK vhost also
+            # assigns www-data, so this exercises requests without changing UID
+            # and keeps LeakSanitizer enabled for this regular matrix lane.
+            timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
+              runuser -u www-data -- setarch x86_64 -R python3 \
+              repo/scripts/test_sanitizers.py --prefix "$PREFIX" --mpm itk --itk-same-user
+          else
+            timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
+              setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+              --prefix "$PREFIX" --mpm "${{ matrix.mpm }}"
+          fi
+
+      - name: Run SHMCB session cache regression under ASan/UBSan
+        if: matrix.id == 'gcc-asan-ubsan'
+        run: |
+          set -e
+          PREFIX="/tmp/prefix-${{ matrix.id }}"
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix "$PREFIX" --mpm prefork --session-cache shmcb
+
+      - name: Run Apache-Test against sanitizer build (${{ matrix.id }})
+        id: apache-test
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /tmp/prefix-${{ matrix.id }}
+          mode: ${{ matrix.san_flags == '-fsanitize=thread' && 'tsan' || 'asan' }}
+          artifact-name: matrix-${{ matrix.id }}
+
+      - name: Summarize sanitizer lane
+        if: always()
+        env:
+          COMPILER: ${{ matrix.cc }}
+          MPM: ${{ matrix.mpm }}
+          FLAGS: ${{ matrix.san_flags }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+          FOCUSED_OUTCOME: ${{ steps.focused-tests.outcome }}
+          APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
+        run: |
+          {
+            echo '## Sanitizer lane: ${{ matrix.id }}'
+            echo "- Source revision: \`${SOURCE_SHA:-unavailable}\`"
+            echo "- Compiler and flags: \`${COMPILER:-unknown} ${FLAGS:-unknown}\`"
+            echo "- MPM: \`${MPM:-unknown}\`"
+            echo "- Compile and warning inspection: \`${COMPILE_OUTCOME:-not reached}\`"
+            echo "- Focused sanitizer tests: \`${FOCUSED_OUTCOME:-not reached}\`"
+            echo "- Apache-Test action: \`${APACHE_TEST_OUTCOME:-not reached}\`"
+            if [ "$FLAGS" = '-fsanitize=thread' ]; then
+              echo '- LeakSanitizer: not applicable to TSan.'
+            else
+              echo '- LeakSanitizer: enabled for this ASan/UBSan lane.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Manual dependency builds for Memcheck and profiling use this separate patched tree.
+  deep-static-deps:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.deep_checks == true || inputs.massif_profile == true || inputs.heaptrack_profile == true)
+    needs: [vex-lint, static-deps]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Checkout main (dependency patches)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+
+      - name: Read pinned upstream tarballs revision
+        id: upstream
+        run: |
+          sha=$(cat repo/upstream-tarballs.sha)
+          case "$sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#sha}" -eq 40 ]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.upstream.outputs.sha }}
+          path: tarballs
+
+      - name: Restore shared sanitizer dependency cache
+        id: cache-san-static
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+
+      - name: Restore patched Valgrind dependency cache
+        id: cache-deep-vg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/deep-static/vg
+          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+
+      - name: Build patched Expat, APR pool-debug, and APR-util for Valgrind
+        id: build-vg-deps
+        if: steps.cache-deep-vg.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates dpkg-dev libtool patch
+          mkdir -p /tmp/deep-vg /opt/deep-static/vg
+          cd tarballs && sha256sum -c SHA256SUMS && cd ..
+
+          tar -xzf tarballs/expat-2.11.0.tar.gz -C /tmp/deep-vg
+          (cd /tmp/deep-vg/expat-2.11.0 && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/expat" "$PWD" && \
+            CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" ./configure \
+              --prefix=/opt/deep-static/vg/expat --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+
+          dpkg-source -x tarballs/apr_1.4.6-3+deb7u2.dsc /tmp/deep-vg/apr
+          # APR 1.4.6's getaddrinfo probes call exit() without stdlib.h;
+          # GCC 14 rejects that old probe. Validate libc directly before seeding APR's cache.
+          cat > /tmp/apr-nameinfo-probe.c <<'EOF'
+          #include <netdb.h>
+          #include <stdlib.h>
+          #include <string.h>
+          int main(void) {
+              struct addrinfo hints;
+              struct addrinfo *ai = NULL;
+              char host[NI_MAXHOST];
+              memset(&hints, 0, sizeof(hints));
+              hints.ai_family = AF_INET6;
+              hints.ai_socktype = SOCK_STREAM;
+              hints.ai_flags = AI_NUMERICHOST;
+              if (getaddrinfo("::1", NULL, &hints, &ai) != 0 || !ai)
+                  return 1;
+              if (ai->ai_family != AF_INET6 ||
+                  getnameinfo(ai->ai_addr, ai->ai_addrlen, host, sizeof(host),
+                              NULL, 0, NI_NUMERICHOST) != 0 ||
+                  strcmp(host, "::1") != 0) {
+                  freeaddrinfo(ai);
+                  return 1;
+              }
+              freeaddrinfo(ai);
+              return 0;
+          }
+          EOF
+          gcc -Wall -Wextra -Werror /tmp/apr-nameinfo-probe.c -o /tmp/apr-nameinfo-probe
+          /tmp/apr-nameinfo-probe
+          (cd /tmp/deep-vg/apr && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr" "$PWD" && \
+              ac_cv_working_getaddrinfo=yes ac_cv_working_getnameinfo=yes \
+              ac_cv_sizeof_off_t=8 ac_cv_sizeof_struct_iovec=16 ac_cv_sizeof_pid_t=4 ac_cv_struct_rlimit=yes \
+              CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" ./configure \
+              --prefix=/opt/deep-static/vg/apr --enable-threads \
+              --enable-pool-debug=yes \
+              --disable-shared --enable-static && \
+            make -j"$(nproc)" && make install)
+          echo '=== APR getaddrinfo probe details ==='
+          sed -n '/checking for working getaddrinfo/,/checking for negative error/p' /tmp/deep-vg/apr/config.log || true
+          grep -q '^#define APR_HAVE_IPV6[[:space:]]\+1$' /opt/deep-static/vg/apr/include/apr-1/apr.h
+
+          dpkg-source -x tarballs/apr-util_1.4.1-3+deb7u1.dsc /tmp/deep-vg/apr-util
+          (cd /tmp/deep-vg/apr-util && \
+            "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/apr-util" "$PWD" && \
+            CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer" ./configure \
+              --prefix=/opt/deep-static/vg/apr-util --with-apr=/opt/deep-static/vg/apr \
+              --with-expat=/opt/deep-static/vg/expat --with-openssl=/opt/san-static/openssl \
+              --disable-shared --enable-static && \
+            make -j"$(nproc)" && \
+            mkdir -p /opt/deep-static/vg/apr-util/build-1 && \
+            make install installbuilddir=/opt/deep-static/vg/apr-util/build-1)
+
+      - name: Summarize patched Valgrind dependencies
+        if: always()
+        env:
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
+          VG_CACHE_HIT: ${{ steps.cache-deep-vg.outputs.cache-hit }}
+          BUILD_OUTCOME: ${{ steps.build-vg-deps.outcome }}
+        run: |
+          {
+            echo '## Patched Valgrind dependencies'
+            echo "- Upstream source: \`${UPSTREAM_SHA:-not resolved}\`"
+            echo '- Apache sources: patched APR 1.4.6 with pool-debug=yes, APR-util 1.4.1, and Expat 2.11.0'
+            echo "- Shared sanitizer dependencies: \`${SAN_CACHE_HIT:-cache miss or unavailable}\`"
+            echo "- Patched Valgrind dependency cache: \`${VG_CACHE_HIT:-cache miss or unavailable}\`"
+            echo "- Dependency build: \`${BUILD_OUTCOME:-not reached}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Additional O0/O2 ASan/UBSan and Valgrind profiles are manually selectable.
+  deep-checks:
+    if: github.event_name == 'workflow_dispatch' && inputs.deep_checks == true
+    needs: [vex-lint, static-deps, sanitizers, deep-static-deps]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: gcc-o0-asan-ubsan
+            opt: -O0
+            san_flags: -fsanitize=address,undefined
+            mpm: prefork
+          - id: gcc-o2-asan-ubsan
+            opt: -O2
+            san_flags: -fsanitize=address,undefined
+            mpm: prefork
+          - id: gcc-o0-valgrind
+            opt: -O0
+            san_flags: ""
+            mpm: prefork
+            valgrind: true
+    steps:
+      - name: Install compiler, Valgrind & runtime dependencies
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf build-essential ca-certificates clang gcc git libapr1-dev \
+            libaprutil1-dev libldap2-dev libtool openssl patch python3 \
+            util-linux valgrind
+
+      - name: Checkout main (test runner)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+
+      - name: Read the patched-source revision
+        id: source
+        run: |
+          sha=$(cat repo/patched-source.sha)
+          case "$sha" in ''|*[!0-9a-f]*) exit 1 ;; esac
+          test "${#sha}" -eq 40
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.source.outputs.sha }}
+          path: src
+
+      - name: Read pinned upstream tarballs revision
+        id: upstream
+        run: |
+          sha=$(cat repo/upstream-tarballs.sha)
+          case "$sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#sha}" -eq 40 ]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.upstream.outputs.sha }} # upstream-tarballs
+          path: tarballs
+
+      - name: Restore /opt/san-static cache
+        id: cache-san-static
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+
+      - name: Restore patched Valgrind dependency tree
+        id: cache-vg-deps
+        if: matrix.valgrind == true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/deep-static/vg
+          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+
+      - name: Build unstripped Apache with ${{ matrix.opt }} -g2
+        id: build-apache
+        shell: bash
+        env:
+          OPT: ${{ matrix.opt }}
+          SAN_FLAGS: ${{ matrix.san_flags }}
+          VALGRIND: ${{ matrix.valgrind || false }}
+          MPM: ${{ matrix.mpm }}
+          BUILD_ID: ${{ matrix.id }}
+        run: |
+          set -euo pipefail
+          BUILD_DIR="/tmp/build-${BUILD_ID}"
+          PREFIX="/tmp/prefix-${BUILD_ID}"
+          rm -rf "$BUILD_DIR" "$PREFIX"
+          cp -a src "$BUILD_DIR"
+          cd "$BUILD_DIR"
+          touch modules/ssl/ssl_expr_parse.c modules/ssl/ssl_expr_parse.h modules/ssl/ssl_expr_scan.c
+          export CC=gcc
+          export CFLAGS="$OPT -g2 -fno-omit-frame-pointer -Wall -Wextra -Wformat=2 -Wno-unused-parameter -Wno-sign-compare $SAN_FLAGS"
+          export LDFLAGS="$SAN_FLAGS"
+          APR_PREFIX=/opt/san-static/apr-gcc-asan
+          APU_PREFIX=/opt/san-static/apr-util-gcc-asan
+          EXPAT_PREFIX=/opt/san-static/expat-gcc-asan
+          APR_ARG="--with-apr=$APR_PREFIX"
+          APU_ARG="--with-apr-util=$APU_PREFIX"
+          if [ "$VALGRIND" = true ]; then
+            APR_PREFIX=/opt/deep-static/vg/apr
+            APU_PREFIX=/opt/deep-static/vg/apr-util
+            EXPAT_PREFIX=/opt/deep-static/vg/expat
+            APR_ARG="--with-apr=$APR_PREFIX"
+            APU_ARG="--with-apr-util=$APU_PREFIX"
+          fi
+          APU_VERSION_H="$APU_PREFIX/include/apr-1/apu_version.h"
+          test -r "$APU_VERSION_H"
+          APU_MAJOR=$(awk '/#define APU_MAJOR_VERSION/ { print $3; exit }' "$APU_VERSION_H")
+          APU_MINOR=$(awk '/#define APU_MINOR_VERSION/ { print $3; exit }' "$APU_VERSION_H")
+          if ! [[ "$APU_MAJOR" =~ ^[0-9]+$ && "$APU_MINOR" =~ ^[0-9]+$ ]] || \
+            [ "$APU_MAJOR" -lt 1 ] || { [ "$APU_MAJOR" -eq 1 ] && [ "$APU_MINOR" -lt 2 ]; }; then
+            echo "APR-util 1.2.0 or later is required; found ${APU_MAJOR:-unknown}.${APU_MINOR:-unknown}" >&2
+            exit 1
+          fi
+          export CPPFLAGS="-I$APU_PREFIX/include/apr-1 ${CPPFLAGS:-}"
+          # Apache 2.2's legacy probe cannot detect our installed APR-util reliably.
+          export ap_cv_apuver12=yes
+          export LIBS="${LIBS:-} -L${EXPAT_PREFIX}/lib -lexpat"
+          setarch x86_64 -R ./configure \
+            --prefix="$PREFIX" --with-mpm="$MPM" "$APR_ARG" "$APU_ARG" \
+            --with-pcre=/opt/san-static/pcre --with-z=/opt/san-static/zlib \
+            --with-ssl=/opt/san-static/openssl \
+            --enable-so --enable-modules=all --enable-mods-shared=none --enable-ssl \
+            --enable-proxy --enable-proxy-http --enable-proxy-ajp --enable-proxy-balancer \
+            --enable-cache --enable-mem-cache --enable-disk-cache --enable-headers \
+            --enable-deflate --enable-dav --enable-dav-fs --enable-cgi \
+            --enable-usertrack --enable-unique-id --enable-substitute --enable-rewrite \
+            > /tmp/configure-${BUILD_ID}.log 2>&1 || { tail -n 80 /tmp/configure-${BUILD_ID}.log; exit 1; }
+          make -j"$(nproc)" 2>&1 | tee "/tmp/make-${BUILD_ID}.log"
+          make install >/dev/null
+          mkdir -p /tmp/rpaf-${BUILD_ID}
+          tar -xzf "$GITHUB_WORKSPACE/tarballs/mod_rpaf-0.8.4.tar.gz" -C "/tmp/rpaf-${BUILD_ID}"
+          cd "/tmp/rpaf-${BUILD_ID}/mod_rpaf-0.8.4"
+          "$GITHUB_WORKSPACE/repo/scripts/apply-patch-series.sh" "$GITHUB_WORKSPACE/repo/patches/mod_rpaf" "$PWD"
+          if [ "$VALGRIND" = true ]; then
+            APR_PREFIX=/opt/deep-static/vg/apr
+            APU_PREFIX=/opt/deep-static/vg/apr-util
+          fi
+          # CFLAGS/LDFLAGS are project-controlled, whitespace-separated lists.
+          read -r -a RPAF_CFLAGS <<< "$CFLAGS"
+          read -r -a RPAF_LDFLAGS <<< "$LDFLAGS"
+          gcc -shared -fPIC "${RPAF_CFLAGS[@]}" "${RPAF_LDFLAGS[@]}" \
+            -D_REENTRANT -D_GNU_SOURCE \
+            -I"$PREFIX/include" -I"$APR_PREFIX/include/apr-1" -I"$APR_PREFIX/include/apr-1.0" \
+            -I"$APU_PREFIX/include/apr-1" -I"$APU_PREFIX/include/apr-1.0" \
+            -I"$EXPAT_PREFIX/include" \
+            -o "$PREFIX/modules/mod_rpaf.so" mod_rpaf.c
+          cd "$GITHUB_WORKSPACE"
+          echo "=== Compiler warnings ($BUILD_ID) ==="
+          grep -E '\.[chyl]:[0-9]+:.*warning:' "/tmp/make-${BUILD_ID}.log" | sort -u | head -n 100 || true
+
+      - name: Run Valgrind memcheck suite (${{ matrix.id }})
+        id: focused-vg
+        if: matrix.valgrind == true
+        run: |
+          set -e
+          install -d -m 700 /tmp/vg-logs
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix "/tmp/prefix-${{ matrix.id }}" --mpm "${{ matrix.mpm }}" \
+            --session-cache shmcb --valgrind --valgrind-log-dir /tmp/vg-logs
+
+      - name: Run Apache-Test under Valgrind (${{ matrix.id }})
+        id: apache-test-vg
+        if: matrix.valgrind == true
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /tmp/prefix-${{ matrix.id }}
+          mode: valgrind
+          artifact-name: deep-${{ matrix.id }}
+
+      - name: Preserve per-process Valgrind reports (${{ matrix.id }})
+        id: upload-vg
+        if: always() && matrix.valgrind == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: valgrind-reports-${{ matrix.id }}
+          path: /tmp/vg-logs/valgrind-*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Run O${{ matrix.opt }} ASan + UBSan suite (${{ matrix.id }})
+        id: focused-asan
+        if: matrix.valgrind != true
+        run: |
+          set -e
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix "/tmp/prefix-${{ matrix.id }}" --mpm "${{ matrix.mpm }}" \
+            --session-cache shmcb
+
+      - name: Run Apache-Test under ASan/UBSan (${{ matrix.id }})
+        id: apache-test-asan
+        if: matrix.valgrind != true
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /tmp/prefix-${{ matrix.id }}
+          mode: asan
+          artifact-name: deep-${{ matrix.id }}
+
+      - name: Summarize deep-check lane
+        if: always()
+        env:
+          LANE: ${{ matrix.id }}
+          OPT: ${{ matrix.opt }}
+          MPM: ${{ matrix.mpm }}
+          VALGRIND: ${{ matrix.valgrind || false }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          BUILD_OUTCOME: ${{ steps.build-apache.outcome }}
+          FOCUSED_VG_OUTCOME: ${{ steps.focused-vg.outcome }}
+          FOCUSED_ASAN_OUTCOME: ${{ steps.focused-asan.outcome }}
+          APACHE_TEST_VG_OUTCOME: ${{ steps.apache-test-vg.outcome }}
+          APACHE_TEST_ASAN_OUTCOME: ${{ steps.apache-test-asan.outcome }}
+          VG_ARTIFACT_OUTCOME: ${{ steps.upload-vg.outcome }}
+          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
+          VG_CACHE_HIT: ${{ steps.cache-vg-deps.outputs.cache-hit }}
+        run: |
+          {
+            echo '## Deep sanitizer lane'
+            echo "- Lane: \`${LANE}\`; compiler: \`gcc\`; optimization: \`${OPT}\`; MPM: \`${MPM}\`"
+            echo "- Patched source: \`${SOURCE_SHA}\`"
+            echo "- Mode: \`$([ "$VALGRIND" = true ] && echo Valgrind || echo ASan/UBSan)\`"
+            echo "- Exact sanitizer dependency cache: \`${SAN_CACHE_HIT:-miss or unavailable}\`; patched Valgrind dependency cache: \`${VG_CACHE_HIT:-not applicable}\`"
+            echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused suite: \`${FOCUSED_VG_OUTCOME:-${FOCUSED_ASAN_OUTCOME:-not applicable}}\`"
+            echo "- Apache-Test: \`${APACHE_TEST_VG_OUTCOME:-${APACHE_TEST_ASAN_OUTCOME:-not applicable}}\`"
+            echo "- Valgrind reports artifact upload: \`${VG_ARTIFACT_OUTCOME:-not applicable}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Each profile drives both the focused tests and Apache-Test under the selected profiler.
+  massif-profile:
+    if: github.event_name == 'workflow_dispatch' && inputs.massif_profile == true
+    needs: [vex-lint, static-deps, deep-static-deps]
+    runs-on: ubuntu-latest
+    # Leave room for the action's 45-minute Apache-Test limit plus build and artifact cleanup.
+    timeout-minutes: 60
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Install build and profiling tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf build-essential ca-certificates gcc libldap2-dev libtool openssl patch \
+            python3 util-linux valgrind
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+      - name: Read pinned source and tarball revisions
+        id: pins
+        run: |
+          set -euo pipefail
+          source_sha=$(cat repo/patched-source.sha)
+          upstream_sha=$(cat repo/upstream-tarballs.sha)
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'source_sha=%s\nupstream_sha=%s\n' "$source_sha" "$upstream_sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.source_sha }}
+          path: src
+      - name: Checkout pinned upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.upstream_sha }}
+          path: tarballs
+      - name: Restore shared sanitizer dependencies
+        id: cache-san-static
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+      - name: Restore patched Valgrind dependencies
+        id: cache-vg-deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/deep-static/vg
+          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+      - name: Build Apache for profiling
+        id: build-apache
+        run: TARBALL_DIR="$GITHUB_WORKSPACE/tarballs" bash repo/scripts/build_profile_httpd.sh "$GITHUB_WORKSPACE/repo" "$GITHUB_WORKSPACE/src" /tmp/profile-httpd
+      - name: Run Massif profile
+        id: profile
+        run: |
+          install -d -m 700 /tmp/massif-profiles
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix /tmp/profile-httpd --mpm prefork --session-cache shmcb \
+            --openssl-bin /opt/san-static/openssl/bin/openssl \
+            --profile-tool massif --profile-output-dir /tmp/massif-profiles
+      - name: Run Apache-Test under Massif
+        id: apache-test
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /tmp/profile-httpd
+          mode: massif
+          artifact-name: massif
+      - name: Render Massif summaries
+        id: render
+        if: always()
+        run: |
+          for profile in /tmp/massif-profiles/massif.*.out; do
+            [ -f "$profile" ] || continue
+            ms_print "$profile" > "$profile.txt"
+          done
+      - name: Upload Massif profiles and summaries
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: massif-memory-profile
+          path: /tmp/massif-profiles/*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Summarize Massif job
+        if: always()
+        env:
+          SOURCE_SHA: ${{ steps.pins.outputs.source_sha }}
+          UPSTREAM_SHA: ${{ steps.pins.outputs.upstream_sha }}
+          BUILD_OUTCOME: ${{ steps.build-apache.outcome }}
+          PROFILE_OUTCOME: ${{ steps.profile.outcome }}
+          APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
+          RENDER_OUTCOME: ${{ steps.render.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
+          VG_CACHE_HIT: ${{ steps.cache-vg-deps.outputs.cache-hit }}
+        run: |
+          {
+            echo '## Massif profile'
+            echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`; upstream inputs: \`${UPSTREAM_SHA:-not resolved}\`"
+            echo '- Instrumentation: Valgrind Massif; Apache MPM: prefork'
+            echo "- Exact dependency caches: sanitizer \`${SAN_CACHE_HIT:-miss or unavailable}\`; patched APR pool-debug tree \`${VG_CACHE_HIT:-miss or unavailable}\`"
+            echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused profile suite: \`${PROFILE_OUTCOME:-not reached}\`"
+            echo "- Apache-Test under Massif: \`${APACHE_TEST_OUTCOME:-not reached}\`"
+            echo "- Summary rendering: \`${RENDER_OUTCOME:-not reached}\`; profile artifact upload: \`${UPLOAD_OUTCOME:-not reached}\`"
+            echo '- Artifacts: `massif-memory-profile` and `apache-test-massif` (when produced)'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  heaptrack-profile:
+    if: github.event_name == 'workflow_dispatch' && inputs.heaptrack_profile == true
+    needs: [vex-lint, static-deps, deep-static-deps]
+    runs-on: ubuntu-latest
+    # Leave room for the action's 45-minute Apache-Test limit plus build and artifact cleanup.
+    timeout-minutes: 60
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Install build and profiling tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf build-essential ca-certificates gcc heaptrack libc6-dbg libldap2-dev libtool openssl patch \
+            python3 util-linux
+          # Resolve libc/ld.so frames while heaptrack interprets the event stream.
+          heaptrack_print --version
+          dpkg-query -W libc6 libc6-dbg heaptrack
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+      - name: Read pinned source and tarball revisions
+        id: pins
+        run: |
+          set -euo pipefail
+          source_sha=$(cat repo/patched-source.sha)
+          upstream_sha=$(cat repo/upstream-tarballs.sha)
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'source_sha=%s\nupstream_sha=%s\n' "$source_sha" "$upstream_sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.source_sha }}
+          path: src
+      - name: Checkout pinned upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.upstream_sha }}
+          path: tarballs
+      - name: Restore shared sanitizer dependencies
+        id: cache-san-static
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/san-static
+          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+      - name: Restore patched Valgrind dependencies
+        id: cache-vg-deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/deep-static/vg
+          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+      - name: Build Apache for profiling
+        id: build-apache
+        run: TARBALL_DIR="$GITHUB_WORKSPACE/tarballs" bash repo/scripts/build_profile_httpd.sh "$GITHUB_WORKSPACE/repo" "$GITHUB_WORKSPACE/src" /tmp/profile-httpd
+      - name: Run heaptrack profile
+        id: profile
+        run: |
+          install -d -m 700 /tmp/heaptrack-profiles
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix /tmp/profile-httpd --mpm prefork --session-cache shmcb \
+            --openssl-bin /opt/san-static/openssl/bin/openssl \
+            --profile-tool heaptrack --profile-output-dir /tmp/heaptrack-profiles
+      - name: Run Apache-Test under heaptrack
+        id: apache-test
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /tmp/profile-httpd
+          mode: heaptrack
+          artifact-name: heaptrack
+      - name: Render heaptrack summaries
+        id: render
+        if: always()
+        run: |
+          set -euo pipefail
+          found=0
+          for profile in /tmp/heaptrack-profiles/heaptrack*; do
+            [ -f "$profile" ] || continue
+            case "$profile" in *.txt|*.folded) continue ;; esac
+            if [ ! -s "$profile" ]; then
+              echo "Heaptrack profile is empty: $profile" >&2
+              exit 1
+            fi
+            # Include allocation backtraces for blocks still live at exit so
+            # the reported leak total can be attributed during review.
+            # Export every recorded stack's live bytes, without the text report's
+            # top-N truncation. Keep unknown stacks for review; do not suppress them.
+            heaptrack_print --print-leaks=1 \
+              --print-flamegraph "$profile.leaks.folded" \
+              --flamegraph-cost-type leaked "$profile" > "$profile.txt"
+            test -s "$profile.leaks.folded"
+            if grep -Eq '^calls to allocation functions: [1-9][0-9]*([[:space:]]|$)' "$profile.txt"; then
+              found=1
+            fi
+          done
+          if [ "$found" -ne 1 ]; then
+            echo "Heaptrack produced no allocation events for the server or its workers" >&2
+            exit 1
+          fi
+      - name: Upload heaptrack profiles and summaries
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: heaptrack-memory-profile
+          path: /tmp/heaptrack-profiles/*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Summarize heaptrack job
+        if: always()
+        env:
+          SOURCE_SHA: ${{ steps.pins.outputs.source_sha }}
+          UPSTREAM_SHA: ${{ steps.pins.outputs.upstream_sha }}
+          BUILD_OUTCOME: ${{ steps.build-apache.outcome }}
+          PROFILE_OUTCOME: ${{ steps.profile.outcome }}
+          APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
+          RENDER_OUTCOME: ${{ steps.render.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
+          VG_CACHE_HIT: ${{ steps.cache-vg-deps.outputs.cache-hit }}
+        run: |
+          {
+            echo '## Heaptrack profile'
+            echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`; upstream inputs: \`${UPSTREAM_SHA:-not resolved}\`"
+            echo '- Instrumentation: Heaptrack; Apache MPM: prefork'
+            echo "- Exact dependency caches: sanitizer \`${SAN_CACHE_HIT:-miss or unavailable}\`; patched APR pool-debug tree \`${VG_CACHE_HIT:-miss or unavailable}\`"
+            echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused profile suite: \`${PROFILE_OUTCOME:-not reached}\`"
+            echo "- Apache-Test under Heaptrack: \`${APACHE_TEST_OUTCOME:-not reached}\`"
+            echo "- Summary rendering: \`${RENDER_OUTCOME:-not reached}\`; profile artifact upload: \`${UPLOAD_OUTCOME:-not reached}\`"
+            echo '- Artifacts: `heaptrack-memory-profile` and `apache-test-heaptrack` (when produced)'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Build Apache and all patched dependencies with one Clang sanitizer runtime.
+  fullstack-asan-ubsan:
+    if: github.event_name == 'workflow_dispatch' && inputs.fullstack_asan_ubsan == true
+    needs: [vex-lint]
+    runs-on: ubuntu-latest
+    # Full dependency compilation precedes Apache-Test, which has its own 45-minute limit.
+    timeout-minutes: 90
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Install Clang and build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang dpkg-dev libclang-rt-dev libldap2-dev libtool \
+            openssl patch perl python3 util-linux
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+      - name: Read pinned source and tarball revisions
+        id: pins
+        run: |
+          set -euo pipefail
+          source_sha=$(cat repo/patched-source.sha)
+          upstream_sha=$(cat repo/upstream-tarballs.sha)
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'source_sha=%s\nupstream_sha=%s\n' "$source_sha" "$upstream_sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.source_sha }}
+          path: src
+      - name: Checkout pinned upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.upstream_sha }}
+          path: tarballs
+      - name: Build the complete Clang ASan/UBSan stack
+        id: build-stack
+        run: |
+          TARBALL_DIR="$GITHUB_WORKSPACE/tarballs" bash repo/scripts/build_fullstack_sanitizer.sh \
+            "$GITHUB_WORKSPACE/repo" "$GITHUB_WORKSPACE/src" /opt/fullstack-asan
+      - name: Run the complete-stack sanitizer suite
+        id: focused-tests
+        run: |
+          export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:halt_on_error=1:detect_stack_use_after_return=1"
+          export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix /opt/fullstack-asan/httpd --mpm prefork --session-cache shmcb \
+            --openssl-bin /opt/fullstack-asan/openssl/bin/openssl
+      - name: Run Apache-Test under full-stack Clang ASan/UBSan
+        id: apache-test
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /opt/fullstack-asan/httpd
+          mode: fullstack
+          artifact-name: fullstack
+          openssl-cli: /opt/fullstack-asan/openssl/bin/openssl
+      - name: Summarize full-stack sanitizer job
+        if: always()
+        env:
+          SOURCE_SHA: ${{ steps.pins.outputs.source_sha }}
+          UPSTREAM_SHA: ${{ steps.pins.outputs.upstream_sha }}
+          BUILD_OUTCOME: ${{ steps.build-stack.outcome }}
+          FOCUSED_OUTCOME: ${{ steps.focused-tests.outcome }}
+          APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
+        run: |
+          {
+            echo '## Full-stack Clang ASan/UBSan'
+            echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`; upstream inputs: \`${UPSTREAM_SHA:-not resolved}\`"
+            echo '- Instrumentation: Clang ASan + UBSan across Apache, APR pool-debug, APR-util, Expat, PCRE, zlib, and OpenSSL; use-after-scope enabled'
+            echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused suite: \`${FOCUSED_OUTCOME:-not reached}\`"
+            echo "- Apache-Test under full-stack instrumentation: \`${APACHE_TEST_OUTCOME:-not reached}\`"
+            echo '- Apache-Test artifact: `apache-test-fullstack` (when produced)'
+          } >> "$GITHUB_STEP_SUMMARY"

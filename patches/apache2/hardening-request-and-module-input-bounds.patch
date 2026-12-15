@@ -1,0 +1,169 @@
+Description: Bound parser and module input lengths
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/filters/mod_charset_lite.c b/modules/filters/mod_charset_lite.c
+index d3be5db..85da931 100644
+--- a/modules/filters/mod_charset_lite.c
++++ b/modules/filters/mod_charset_lite.c
+@@ -527 +527 @@ static void log_xlate_error(ap_filter_t *f, apr_status_t rv)
+-                         "%02X", (unsigned)ctx->buf[cur]);
++                         "%02X", (unsigned char)ctx->buf[cur]);
+diff --git a/modules/filters/mod_include.c b/modules/filters/mod_include.c
+index 510c4f0..b7838dc 100644
+--- a/modules/filters/mod_include.c
++++ b/modules/filters/mod_include.c
+@@ -705 +705 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
+-    apr_size_t outlen = 0, inlen, span;
++    apr_size_t outlen = 0, inlen, span, copylen;
+@@ -738,2 +738,5 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
+-            memcpy(out, in, (out+span <= eout) ? span : (eout-out));
+-            out += span;
++            copylen = span;
++            if (copylen > (apr_size_t)(eout - out))
++                copylen = eout - out;
++            memcpy(out, in, copylen);
++            out += copylen;
+@@ -838,2 +841,5 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
+-                        memcpy(out, val, (out+len <= eout) ? len : (eout-out));
+-                        out += len;
++                        copylen = len;
++                        if (copylen > (apr_size_t)(eout - out))
++                            copylen = eout - out;
++                        memcpy(out, val, copylen);
++                        out += copylen;
+@@ -865,2 +871,5 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
+-                memcpy(out, p, (out+span <= eout) ? span : (eout-out));
+-                out += span;
++                copylen = span;
++                if (copylen > (apr_size_t)(eout - out))
++                    copylen = eout - out;
++                memcpy(out, p, copylen);
++                out += copylen;
+@@ -899,3 +908,5 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
+-                memcpy(out, result->string, (out+result->len <= ep)
+-                                            ? result->len : (ep-out));
+-                out += result->len;
++                copylen = result->len;
++                if (copylen > (apr_size_t)(ep - out))
++                    copylen = ep - out;
++                memcpy(out, result->string, copylen);
++                out += copylen;
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index b95874d..1cbddf0 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -1469,2 +1469 @@ static char *terminate_description(autoindex_config_rec *d, char *desc,
+-                    maxsize = 0;
+-                    break;
++                    return desc;
+@@ -1480,2 +1479 @@ static char *terminate_description(autoindex_config_rec *d, char *desc,
+-                     maxsize = 0;
+-                     break;
++                     return desc;
+diff --git a/modules/metadata/mod_expires.c b/modules/metadata/mod_expires.c
+index 9145343..1bbc01b 100644
+--- a/modules/metadata/mod_expires.c
++++ b/modules/metadata/mod_expires.c
+@@ -156,0 +157 @@
++#include <errno.h>
+@@ -415,0 +417,2 @@ static int set_expiration_fields(request_rec *r, const char *code,
++    apr_int64_t parsed_sec;
++    char *endptr;
+@@ -428 +431,7 @@ static int set_expiration_fields(request_rec *r, const char *code,
+-        additional_sec = atoi(&code[1]);
++        errno = 0;
++        parsed_sec = apr_strtoi64(&code[1], &endptr, 10);
++        if (errno || endptr == &code[1] || *endptr != '\0' ||
++            parsed_sec < INT_MIN || parsed_sec > INT_MAX) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++        additional_sec = (int)parsed_sec;
+@@ -436 +445,7 @@ static int set_expiration_fields(request_rec *r, const char *code,
+-        additional_sec = atoi(&code[1]);
++        errno = 0;
++        parsed_sec = apr_strtoi64(&code[1], &endptr, 10);
++        if (errno || endptr == &code[1] || *endptr != '\0' ||
++            parsed_sec < INT_MIN || parsed_sec > INT_MAX) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++        additional_sec = (int)parsed_sec;
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index fb2da3f..7625b0b 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -642,2 +642,2 @@ static char *rsl_strdup(request_rec *r, int start_frag, int start_pos, int len)
+-                && cur_pos >= start_pos
+-                && res_pos <= len) {
++                && (cur_frag > start_frag || cur_pos >= start_pos)
++                && res_pos < len) {
+@@ -645 +645 @@ static char *rsl_strdup(request_rec *r, int start_frag, int start_pos, int len)
+-                if (res_pos > len) {
++                if (res_pos >= len) {
+@@ -860,0 +861 @@ static int magic_process(request_rec *r)
++        (void) apr_file_close(fd);
+@@ -864,0 +866 @@ static int magic_process(request_rec *r)
++    (void) apr_file_close(fd);
+@@ -877 +878,0 @@ static int magic_process(request_rec *r)
+-    (void) apr_file_close(fd);
+@@ -1118,0 +1120,5 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
++            if (l[1] == '\0') {
++                ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
++                            MODNAME ": missing indirect offset type");
++                return -1;
++            }
+@@ -1146 +1152 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
+-        if (*t++ != ')') {
++        if (*t != ')') {
+@@ -1148,0 +1155 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
++            return -1;
+@@ -1150 +1157 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
+-        l = t;
++        l = t + 1;
+@@ -1852 +1859 @@ static int mcheck(request_rec *r, union VALUETYPE *p, struct magic *m)
+-    if ((m->value.s[0] == 'x') && (m->value.s[1] == '\0')) {
++    if (m->reln == 'x') {
+diff --git a/server/config.c b/server/config.c
+index 7ac54c4..954b2b4 100644
+--- a/server/config.c
++++ b/server/config.c
+@@ -38,0 +39,3 @@
++#include <errno.h>
++#include <limits.h>
++
+@@ -1284,0 +1288 @@ AP_DECLARE_NONSTD(const char *) ap_set_int_slot(cmd_parms *cmd,
++    long value;
+@@ -1287 +1291,2 @@ AP_DECLARE_NONSTD(const char *) ap_set_int_slot(cmd_parms *cmd,
+-    *(int *)((char*)struct_ptr + offset) = strtol(arg, &endptr, 10);
++    errno = 0;
++    value = strtol(arg, &endptr, 10);
+@@ -1289 +1294,2 @@ AP_DECLARE_NONSTD(const char *) ap_set_int_slot(cmd_parms *cmd,
+-    if ((*arg == '\0') || (*endptr != '\0')) {
++    if ((*arg == '\0') || (*endptr != '\0') || errno == ERANGE ||
++        value < INT_MIN || value > INT_MAX) {
+@@ -1293,0 +1300,3 @@ AP_DECLARE_NONSTD(const char *) ap_set_int_slot(cmd_parms *cmd,
++    else {
++        *(int *)((char*)struct_ptr + offset) = (int)value;
++    }
+diff --git a/server/protocol.c b/server/protocol.c
+index 406d98f..bd01635 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -377,2 +377,2 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
+-            /* If we see an EOS, don't bother doing anything more. */
+-            if (APR_BUCKET_IS_EOS(e)) {
++            /* Metadata buckets and empty buckets have no input character. */
++            if (APR_BUCKET_IS_METADATA(e)) {
+@@ -386,0 +387,3 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
++            if (len == 0) {
++                break;
++            }
+diff --git a/server/util_script.c b/server/util_script.c
+index 12a2047..36a3a60 100644
+--- a/server/util_script.c
++++ b/server/util_script.c
+@@ -569 +569 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
+-                while ((*getsfunc) (w, MAX_STRING_LEN - 1, getsfunc_data)) {
++                while ((*getsfunc) (w, MAX_STRING_LEN - 1, getsfunc_data) > 0) {

@@ -1,0 +1,213 @@
+Description: Bound SSI subrequests and release completed include pools
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/filters/mod_include.c b/modules/filters/mod_include.c
+index 647cd99..c068e42 100644
+--- a/modules/filters/mod_include.c
++++ b/modules/filters/mod_include.c
+@@ -445,6 +445,8 @@ static void debug_dump_tree(include_ctx_t *ctx, parse_node_t *root)
+ /* global module structure */
+ module AP_MODULE_DECLARE_DATA include_module;
+ 
++static int ssi_count_subrequest(request_rec *r);
++
+ /* function handlers for include directives */
+ static apr_hash_t *include_handlers;
+ 
+@@ -1503,6 +1505,10 @@ static int parse_expr(include_ctx_t *ctx, const char *expr, int *was_error)
+             current->right->token.value =
+                 ap_ssi_parse_string(ctx, current->right->token.value, NULL, 0,
+                                     SSI_EXPAND_DROP_NAME);
++            if (!ssi_count_subrequest(r)) {
++                *was_error = 1;
++                return 0;
++            }
+             rr = ap_sub_req_lookup_uri(current->right->token.value, r, NULL);
+             /* 400 and higher are considered access denied */
+             if (rr->status < HTTP_BAD_REQUEST) {
+@@ -1605,9 +1611,15 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
+         else {
+             /* note: it is okay to pass NULL for the "next filter" since
+                we never attempt to "run" this sub request. */
+-            rr = ap_sub_req_lookup_file(newpath, r, NULL);
++            if (!ssi_count_subrequest(r)) {
++                error_fmt = "SSI include subrequest limit exceeded for \"%s\" "
++                            "in parsed file %s";
++            }
++            else {
++                rr = ap_sub_req_lookup_file(newpath, r, NULL);
++            }
+ 
+-            if (rr->status == HTTP_OK && rr->finfo.filetype != 0) {
++            if (rr && rr->status == HTTP_OK && rr->finfo.filetype != 0) {
+                 to_send = rr->filename;
+                 if ((rv = apr_stat(finfo, to_send,
+                     APR_FINFO_GPROT | APR_FINFO_MIN, rr->pool)) != APR_SUCCESS
+@@ -1616,7 +1628,7 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
+                         "in parsed file %s";
+                 }
+             }
+-            else {
++            else if (!error_fmt) {
+                 error_fmt = "unable to lookup information about \"%s\" "
+                             "in parsed file %s";
+             }
+@@ -1635,6 +1647,13 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
+     else if (!strcmp(tag, "virtual")) {
+         /* note: it is okay to pass NULL for the "next filter" since
+            we never attempt to "run" this sub request. */
++        if (!ssi_count_subrequest(r)) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "mod_include: SSI include subrequest limit exceeded "
++                          "for \"%s\" in parsed file %s", tag_val,
++                          r->filename);
++            return -1;
++        }
+         rr = ap_sub_req_lookup_uri(tag_val, r, NULL);
+ 
+         if (rr->status == HTTP_OK && rr->finfo.filetype != 0) {
+@@ -1658,6 +1677,91 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
+     }
+ }
+ 
++/* Bound total SSI includes and synchronous nesting per top-level request. */
++#define SSI_MAX_INCLUDE_SUBREQUESTS 128
++#define SSI_MAX_INCLUDE_DEPTH 32
++#define SSI_INCLUDE_COUNT_NOTE "mod_include_include_count"
++#define SSI_INCLUDE_DEPTH_NOTE "mod_include_include_depth"
++
++static request_rec *ssi_main_request(request_rec *r)
++{
++    return r->main ? r->main : r;
++}
++
++static int ssi_count_subrequest(request_rec *r)
++{
++    request_rec *base_req = ssi_main_request(r);
++    const char *count_str;
++    int count;
++
++    if (!base_req->notes) {
++        base_req->notes = apr_table_make(base_req->pool, 4);
++    }
++    count_str = apr_table_get(base_req->notes, SSI_INCLUDE_COUNT_NOTE);
++    count = count_str ? (int)apr_atoi64(count_str) : 0;
++    if (count >= SSI_MAX_INCLUDE_SUBREQUESTS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "mod_include: SSI include subrequest limit exceeded");
++        return 0;
++    }
++    apr_table_setn(base_req->notes, SSI_INCLUDE_COUNT_NOTE,
++                   apr_psprintf(base_req->pool, "%d", count + 1));
++    return 1;
++}
++
++static int ssi_begin_include(request_rec *r)
++{
++    request_rec *base_req = ssi_main_request(r);
++    const char *depth_str;
++    int depth;
++
++    if (!ssi_count_subrequest(r)) {
++        return 0;
++    }
++    depth_str = apr_table_get(base_req->notes, SSI_INCLUDE_DEPTH_NOTE);
++    depth = depth_str ? (int)apr_atoi64(depth_str) : 0;
++    if (depth >= SSI_MAX_INCLUDE_DEPTH) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "mod_include: SSI include nesting limit exceeded");
++        return 0;
++    }
++    apr_table_setn(base_req->notes, SSI_INCLUDE_DEPTH_NOTE,
++                   apr_psprintf(base_req->pool, "%d", depth + 1));
++    return 1;
++}
++
++static void ssi_end_include(request_rec *r)
++{
++    request_rec *base_req = ssi_main_request(r);
++    const char *depth_str = apr_table_get(base_req->notes,
++                                          SSI_INCLUDE_DEPTH_NOTE);
++    int depth = depth_str ? (int)apr_atoi64(depth_str) : 0;
++
++    if (depth > 0) {
++        apr_table_setn(base_req->notes, SSI_INCLUDE_DEPTH_NOTE,
++                       apr_psprintf(base_req->pool, "%d", depth - 1));
++    }
++}
++
++static void ssi_destroy_include_subreq(request_rec *parent, request_rec *sub)
++{
++    request_rec *base_req = ssi_main_request(parent);
++
++    /* Nested SSI handlers share the base environment table. Copy it into
++     * the base pool before destroying the subrequest pool, preserving any
++     * variables set by the included document without retaining that pool. */
++    if (base_req->subprocess_env &&
++        sub->subprocess_env == base_req->subprocess_env) {
++        apr_table_t *old_env = base_req->subprocess_env;
++        apr_table_t *new_env = apr_table_copy(base_req->pool, old_env);
++        base_req->subprocess_env = new_env;
++        if (parent->subprocess_env == old_env) {
++            parent->subprocess_env = new_env;
++        }
++    }
++    ap_destroy_sub_req(sub);
++}
++
+ /*
+  * <!--#include virtual|file="..." [virtual|file="..."] ... -->
+  */
+@@ -1689,6 +1793,7 @@ static apr_status_t handle_include(include_ctx_t *ctx, ap_filter_t *f,
+         request_rec *rr = NULL;
+         char *error_fmt = NULL;
+         char *parsed_string;
++        int include_started = 0;
+ 
+         ap_ssi_get_tag_and_value(ctx, &tag, &tag_val, SSI_VALUE_DECODED);
+         if (!tag || !tag_val) {
+@@ -1704,7 +1809,14 @@ static apr_status_t handle_include(include_ctx_t *ctx, ap_filter_t *f,
+ 
+         parsed_string = ap_ssi_parse_string(ctx, tag_val, NULL, 0,
+                                             SSI_EXPAND_DROP_NAME);
+-        if (tag[0] == 'f') {
++        if (!ssi_begin_include(r)) {
++            error_fmt = "SSI include subrequest limit exceeded for \"%s\" "
++                        "in parsed file %s";
++        }
++        else {
++            include_started = 1;
++        }
++        if (!error_fmt && tag[0] == 'f') {
+             char *newpath;
+             apr_status_t rv;
+ 
+@@ -1720,7 +1832,7 @@ static apr_status_t handle_include(include_ctx_t *ctx, ap_filter_t *f,
+                 rr = ap_sub_req_lookup_file(newpath, r, f->next);
+             }
+         }
+-        else {
++        else if (!error_fmt) {
+             rr = ap_sub_req_lookup_uri(parsed_string, r, f->next);
+         }
+ 
+@@ -1753,10 +1865,12 @@ static apr_status_t handle_include(include_ctx_t *ctx, ap_filter_t *f,
+             SSI_CREATE_ERROR_BUCKET(ctx, f, bb);
+         }
+ 
+-        /* Do *not* destroy the subrequest here; it may have allocated
+-         * variables in this r->subprocess_env in the subrequest's
+-         * r->pool, so that pool must survive as long as this request.
+-         * Yes, this is a memory leak. */
++        if (rr) {
++            ssi_destroy_include_subreq(r, rr);
++        }
++        if (include_started) {
++            ssi_end_include(r);
++        }
+ 
+         if (error_fmt) {
+             break;

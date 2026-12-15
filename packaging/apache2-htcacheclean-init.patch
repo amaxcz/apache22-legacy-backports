@@ -1,0 +1,34 @@
+Description: Run htcacheclean as the configured Apache user by default.
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Forwarded: not-needed
+Last-Update: 2026-12-13
+
+--- a/debian/apache2.2-common.apache2.init
++++ b/debian/apache2.2-common.apache2.init
+@@ -98,2 +98,24 @@
+-	$HTCACHECLEAN $HTCACHECLEAN_OPTIONS -d$HTCACHECLEAN_DAEMON_INTERVAL \
+-			-i -p$HTCACHECLEAN_PATH -l$HTCACHECLEAN_SIZE
++	HTCACHECLEAN_USER=$(. "$APACHE_ENVVARS" >/dev/null 2>&1 || :; echo "${APACHE_RUN_USER:-www-data}")
++	HTCACHECLEAN_HAS_U=0
++	for _opt in $HTCACHECLEAN_OPTIONS; do
++		case "$_opt" in
++			-?*)
++				_flags=${_opt#-}
++				while :; do
++					case "$_flags" in
++						[iDnvrt]*) _flags=${_flags#?} ;;
++						*) break ;;
++					esac
++				done
++				case "$_flags" in
++					u*) HTCACHECLEAN_HAS_U=1; break ;;
++				esac
++				;;
++		esac
++	done
++	HTCACHECLEAN_USER_ARG=""
++	if [ "$HTCACHECLEAN_HAS_U" -eq 0 ]; then
++		HTCACHECLEAN_USER_ARG="-u${HTCACHECLEAN_USER:-www-data}"
++	fi
++	$HTCACHECLEAN $HTCACHECLEAN_OPTIONS -d$HTCACHECLEAN_DAEMON_INTERVAL \
++			-i -p"$HTCACHECLEAN_PATH" -l"$HTCACHECLEAN_SIZE" ${HTCACHECLEAN_USER_ARG:+"$HTCACHECLEAN_USER_ARG"}

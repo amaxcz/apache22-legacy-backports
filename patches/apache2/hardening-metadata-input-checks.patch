@@ -1,0 +1,116 @@
+Description: Handle metadata and cookie inputs safely
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/metadata/mod_cern_meta.c b/modules/metadata/mod_cern_meta.c
+index 99c0a1f..0f66ccd 100644
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -230,7 +230,7 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
+         }
+ 
+         if (w[0] == '\0') {
+-            return OK;
++            break;
+         }
+ 
+         /* if we see a bogus header don't ignore it. Shout and scream */
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 7625b0b..d0a1634 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -857,7 +857,9 @@ static int magic_process(request_rec *r)
+      * try looking at the first HOWMANY bytes
+      */
+     nbytes = sizeof(buf) - 1;
+-    if ((result = apr_file_read(fd, (char *) buf, &nbytes)) != APR_SUCCESS) {
++    result = apr_file_read(fd, (char *) buf, &nbytes);
++    if (result != APR_SUCCESS &&
++        !(APR_STATUS_IS_EOF(result) && nbytes == 0)) {
+         (void) apr_file_close(fd);
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, result, r,
+                     MODNAME ": read failed: %s", r->filename);
+@@ -865,6 +867,10 @@ static int magic_process(request_rec *r)
+     }
+     (void) apr_file_close(fd);
+ 
++    if (APR_STATUS_IS_EOF(result) && nbytes == 0) {
++        return DECLINED;
++    }
++
+     if (nbytes == 0) {
+         return DECLINED;
+     }
+diff --git a/modules/metadata/mod_usertrack.c b/modules/metadata/mod_usertrack.c
+index 7eec102..1e23d2a 100644
+--- a/modules/metadata/mod_usertrack.c
++++ b/modules/metadata/mod_usertrack.c
+@@ -54,6 +54,8 @@
+ #include "apr.h"
+ #include "apr_lib.h"
+ #include "apr_strings.h"
++#include <errno.h>
++#include <limits.h>
+ 
+ #define APR_WANT_STRFUNC
+ #include "apr_want.h"
+@@ -302,16 +304,26 @@ static const char *set_cookie_exp(cmd_parms *parms, void *dummy,
+                                   const char *arg)
+ {
+     cookie_log_state *cls;
+-    time_t factor, modifier = 0;
+-    time_t num = 0;
+-    char *word;
++    apr_int64_t factor, modifier = 0;
++    apr_int64_t num;
++    char *word, *end;
+ 
+     cls  = ap_get_module_config(parms->server->module_config,
+                                 &usertrack_module);
+     /* The simple case first - all numbers (we assume) */
+-    if (apr_isdigit(arg[0]) && apr_isdigit(arg[strlen(arg) - 1])) {
+-        cls->expires = atol(arg);
+-        return NULL;
++    if (apr_isdigit((unsigned char)arg[0])) {
++        errno = 0;
++        num = apr_strtoi64(arg, &end, 10);
++        if (errno) {
++            return "bad expires code, numeric value is out of range";
++        }
++        if (!*end) {
++            if (num > INT_MAX) {
++                return "bad expires code, numeric value is out of range";
++            }
++            cls->expires = (int)num;
++            return NULL;
++        }
+     }
+ 
+     /*
+@@ -328,9 +340,9 @@ static const char *set_cookie_exp(cmd_parms *parms, void *dummy,
+     /* {<num> <type>}* */
+     while (word[0]) {
+         /* <num> */
+-        if (apr_isdigit(word[0]))
+-            num = atoi(word);
+-        else
++        errno = 0;
++        num = apr_strtoi64(word, &end, 10);
++        if (errno || end == word || *end || num < 0)
+             return "bad expires code, numeric value expected.";
+ 
+         /* <type> */
+@@ -356,7 +368,10 @@ static const char *set_cookie_exp(cmd_parms *parms, void *dummy,
+         else
+             return "bad expires code, unrecognized type";
+ 
+-        modifier = modifier + factor * num;
++        if (num && factor > (INT_MAX - modifier) / num) {
++            return "bad expires code, duration is out of range";
++        }
++        modifier += factor * num;
+ 
+         /* next <num> */
+         word = ap_getword_conf(parms->pool, &arg);

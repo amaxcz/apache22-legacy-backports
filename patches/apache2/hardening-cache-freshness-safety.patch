@@ -1,0 +1,156 @@
+Description: Validate cache directives and cache entry state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/cache/cache_pqueue.c b/modules/cache/cache_pqueue.c
+index df54e87..c4813da 100644
+--- a/modules/cache/cache_pqueue.c
++++ b/modules/cache/cache_pqueue.c
+@@ -206,11 +206,12 @@ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
+ {
+     apr_ssize_t posn;
+ 
+-    if (!q || !d || q->size <= 1 || !q->get || !q->pri || !q->set) {
++    if (!q || !d || q->size <= 1 || !q->get || !q->pri || !q->set ||
++        !q->d) {
+         return APR_EINVAL;
+     }
+     posn = q->get(d);
+-    if (posn <= 0 || posn >= q->size) {
++    if (posn <= 0 || posn >= q->size || q->d[posn] != d) {
+         return APR_EINVAL;
+     }
+     --q->size;
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index 78e9f24..e860dae 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -27,6 +27,26 @@ extern APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
+ 
+ extern module AP_MODULE_DECLARE_DATA cache_module;
+ 
++static apr_int64_t cache_parse_delta(const char *value)
++{
++    char *end;
++    apr_int64_t parsed;
++
++    if (value == NULL || !apr_isdigit((unsigned char)*value)) {
++        return -1;
++    }
++    errno = 0;
++    parsed = apr_strtoi64(value, &end, 10);
++    while (*end == ' ' || *end == '\t') {
++        ++end;
++    }
++    if (errno || *end || parsed < 0) {
++        return -1;
++    }
++    /* Leave headroom for the freshness expression's additions. */
++    return parsed > APR_INT64_MAX / 4 ? APR_INT64_MAX / 4 : parsed;
++}
++
+ /* Determine if "url" matches the hostname, scheme and port and path
+  * in "filter". All but the path comparisons are case-insensitive.
+  */
+@@ -490,12 +510,27 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+     const char *expstr = NULL;
+     char *val;
+     apr_time_t age_c = 0;
++    cache_info info_snapshot;
+     cache_info *info = &(h->cache_obj->info);
++    APR_OPTIONAL_FN_TYPE(ap_mem_cache_recall_info) *recall_info = NULL;
++    cache_request_rec *cache = (cache_request_rec *)
++        ap_get_module_config(r->request_config, &cache_module);
+     const char *warn_head;
+     cache_server_conf *conf =
+       (cache_server_conf *)ap_get_module_config(r->server->module_config,
+                                                 &cache_module);
+ 
++    if (cache && cache->provider_name &&
++        !strcmp(cache->provider_name, "mem")) {
++        recall_info = APR_RETRIEVE_OPTIONAL_FN(ap_mem_cache_recall_info);
++        if (recall_info == NULL ||
++            recall_info(h, &info_snapshot) != APR_SUCCESS) {
++            /* A mem-cache snapshot is required for a synchronized read. */
++            return 0;
++        }
++        info = &info_snapshot;
++    }
++
+     /*
+      * We now want to check if our cached data is still fresh. This depends
+      * on a few things, in this order:
+@@ -589,7 +624,7 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+     /* extract s-maxage */
+     if (cc_cresp && ap_cache_liststr(r->pool, cc_cresp, "s-maxage", &val)
+         && val != NULL) {
+-        smaxage = apr_atoi64(val);
++        smaxage = cache_parse_delta(val);
+     }
+     else {
+         smaxage = -1;
+@@ -599,7 +634,7 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+     if (!conf->ignorecachecontrol
+         && cc_req && ap_cache_liststr(r->pool, cc_req, "max-age", &val)
+         && val != NULL) {
+-        maxage_req = apr_atoi64(val);
++        maxage_req = cache_parse_delta(val);
+     }
+     else {
+         maxage_req = -1;
+@@ -608,7 +643,7 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+     /* extract max-age from response */
+     if (cc_cresp && ap_cache_liststr(r->pool, cc_cresp, "max-age", &val)
+         && val != NULL) {
+-        maxage_cresp = apr_atoi64(val);
++        maxage_cresp = cache_parse_delta(val);
+     }
+     else {
+         maxage_cresp = -1;
+@@ -630,7 +665,10 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+     /* extract max-stale */
+     if (cc_req && ap_cache_liststr(r->pool, cc_req, "max-stale", &val)) {
+         if(val != NULL) {
+-            maxstale = apr_atoi64(val);
++            maxstale = cache_parse_delta(val);
++            if (maxstale < 0) {
++                maxstale = 0;
++            }
+         }
+         else {
+             /*
+@@ -652,7 +690,10 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+     if (!conf->ignorecachecontrol
+         && cc_req && ap_cache_liststr(r->pool, cc_req, "min-fresh", &val)
+         && val != NULL) {
+-        minfresh = apr_atoi64(val);
++        minfresh = cache_parse_delta(val);
++        if (minfresh < 0) {
++            minfresh = APR_INT64_MAX / 4;
++        }
+     }
+     else {
+         minfresh = 0;
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 8a74b97..df742ad 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -537,9 +537,14 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+     }
+ 
+     rc = apr_file_info_get(&finfo, APR_FINFO_SIZE, dobj->fd);
+-    if (rc == APR_SUCCESS) {
+-        dobj->file_size = finfo.size;
++    if (rc != APR_SUCCESS) {
++        apr_file_close(dobj->hfd);
++        dobj->hfd = NULL;
++        apr_file_close(dobj->fd);
++        dobj->fd = NULL;
++        return DECLINED;
+     }
++    dobj->file_size = finfo.size;
+ 
+     /* Read the bytes to setup the cache_info fields */
+     rc = file_cache_recall_mydata(dobj->hfd, info, dobj, r);

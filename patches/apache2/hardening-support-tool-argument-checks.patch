@@ -1,0 +1,153 @@
+Description: Validate command-line arguments in Apache support utilities
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/support/ab.c b/support/ab.c
+index f83722d..b8519ee 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -124,6 +124,7 @@
+ 
+ #include "apr.h"
+ #include "apr_signal.h"
++#include <signal.h>
+ #include "apr_strings.h"
+ #include "apr_network_io.h"
+ #include "apr_file_io.h"
+@@ -1015,6 +1016,14 @@ static void output_results(int sig)
+     }
+ }
+ 
++static volatile sig_atomic_t caught_sigint;
++
++static void catch_sigint(int sig)
++{
++    (void)sig;
++    caught_sigint = 1;
++}
++
+ /* --------------------------------------------------------- */
+ 
+ /* calculate and output results in HTML  */
+@@ -1733,7 +1742,7 @@ static void test(void)
+ 
+ #ifdef SIGINT 
+     /* Output the results if the user terminates the run early. */
+-    apr_signal(SIGINT, output_results);
++    apr_signal(SIGINT, catch_sigint);
+ #endif
+ 
+     /* initialise lots of requests */
+@@ -1749,7 +1758,11 @@ static void test(void)
+         n = concurrency;
+         do {
+         status = apr_pollset_poll(readbits, aprtimeout, &n, &pollresults);
+-        } while (APR_STATUS_IS_EINTR(status));
++        } while (APR_STATUS_IS_EINTR(status) && !caught_sigint);
++        if (caught_sigint) {
++            lasttime = apr_time_now();
++            break;
++        }
+         if (status != APR_SUCCESS)
+             apr_err("apr_poll", status);
+ 
+@@ -1806,6 +1819,12 @@ static void test(void)
+                     remove_pollfd.desc.s = c->aprsock;
+                     apr_pollset_remove(readbits, &remove_pollfd);
+                     if (rv != APR_SUCCESS) {
++#ifdef USE_SSL
++                        if (c->ssl) {
++                            SSL_free(c->ssl);
++                            c->ssl = NULL;
++                        }
++#endif
+                         apr_socket_close(c->aprsock);
+                         err_conn++;
+                         if (bad++ > 10) {
+diff --git a/support/htdbm.c b/support/htdbm.c
+index 242eaba..6e22821 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -555,6 +555,9 @@ int main(int argc, const char * const argv[])
+         h->userpass = apr_pstrdup(pool, argv[i+2]);
+     }
+ 
++    if (cmd == HTDBM_NOFILE && (!h->username || (!h->userpass && !need_pwd)))
++        htdbm_usage();
++
+     if (need_pwd) {
+         l = sizeof(pwi);
+         if (apr_password_get("Enter password        : ", pwi, &l) != APR_SUCCESS) {
+diff --git a/support/rotatelogs.c b/support/rotatelogs.c
+index 18650c0..9a295cf 100644
+--- a/support/rotatelogs.c
++++ b/support/rotatelogs.c
+@@ -64,6 +64,32 @@
+ #define MAX_PATH        1024
+ #endif
+ 
++static apr_status_t write_all(apr_file_t *file, const char *data,
++                              apr_size_t length, apr_size_t *written)
++{
++    apr_size_t offset = 0;
++    apr_status_t rv = APR_SUCCESS;
++
++    while (offset < length) {
++        apr_size_t count = length - offset;
++
++        rv = apr_file_write(file, data + offset, &count);
++        if (APR_STATUS_IS_EINTR(rv)) {
++            continue;
++        }
++        offset += count;
++        if (rv != APR_SUCCESS) {
++            break;
++        }
++        if (count == 0) {
++            rv = APR_EGENERAL;
++            break;
++        }
++    }
++    *written = offset;
++    return offset == length ? APR_SUCCESS : rv;
++}
++
+ static void usage(const char *argv0, const char *reason)
+ {
+     if (reason) {
+@@ -348,19 +374,7 @@ int main (int argc, const char * const argv[])
+          * then we have nothing to write, so skip this.
+          */
+         if (!bypass_io) {
+-            nWrite = nRead;
+-            rv = apr_file_write(nLogFD, buf, &nWrite);
+-            if (rv == APR_SUCCESS && nWrite != nRead) {
+-                /* buffer partially written, which for rotatelogs means we encountered
+-                 * an error such as out of space or quota or some other limit reached;
+-                 * try to write the rest so we get the real error code
+-                 */
+-                apr_size_t nWritten = nWrite;
+-
+-                nRead  = nRead - nWritten;
+-                nWrite = nRead;
+-                rv = apr_file_write(nLogFD, buf + nWritten, &nWrite);
+-            }
++            rv = write_all(nLogFD, buf, nRead, &nWrite);
+             if (nWrite != nRead) {
+                 char strerrbuf[120];
+                 apr_off_t cur_offset;
+diff --git a/support/suexec.c b/support/suexec.c
+index 9531f22..3e213d1 100644
+--- a/support/suexec.c
++++ b/support/suexec.c
+@@ -365,7 +365,7 @@ int main(int argc, char *argv[])
+      */
+     {
+         size_t cmdlen = strlen(cmd);
+-        if ((cmd[0] == '/') || !strcmp(cmd, "..")
++        if (cmdlen == 0 || (cmd[0] == '/') || !strcmp(cmd, "..")
+             || !strncmp(cmd, "../", 3) || strstr(cmd, "/../") != NULL
+             || (cmdlen >= 3 && !strcmp(cmd + cmdlen - 3, "/.."))) {
+             log_err("invalid command (%s)\n", cmd);

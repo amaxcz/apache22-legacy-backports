@@ -1,0 +1,161 @@
+Description: Harden proxy protocol and request edge cases
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-16
+
+diff --git a/modules/proxy/ajp_link.c b/modules/proxy/ajp_link.c
+index 2f2688d..6e5cc9e 100644
+--- a/modules/proxy/ajp_link.c
++++ b/modules/proxy/ajp_link.c
+@@ -65,10 +65,12 @@ static apr_status_t ilink_read(apr_socket_t *sock, apr_byte_t *buf,
+         if (status == APR_EOF)
+             return status;          /* socket closed. */
+         else if (APR_STATUS_IS_EAGAIN(status))
+-            continue;
++            return status;
+         else if (status != APR_SUCCESS)
+             return status;          /* any error. */
+ 
++        if (length == 0)
++            return APR_EOF;
+         rdlen += length;
+         length = len - rdlen;
+     }
+@@ -112,14 +114,14 @@ apr_status_t ajp_ilink_receive(apr_socket_t *sock, ajp_msg_t *msg)
+         ap_log_error(APLOG_MARK, APLOG_ERR, status, NULL,
+                      "ajp_ilink_receive() error while receiving message body "
+                      "of length %" APR_SIZE_T_FMT,
+-                     hlen);
++                     blen);
+         return AJP_EBAD_MESSAGE;
+     }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, NULL,
+                  "ajp_ilink_receive() received packet len=%" APR_SIZE_T_FMT
+                  "type=%d",
+-                  blen, (int)msg->buf[hlen]);
++                  blen, blen ? (int)msg->buf[hlen] : -1);
+ 
+     return APR_SUCCESS;
+ }
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index f3afcb4..8fe59e6 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -649,7 +649,7 @@ static int proxy_balancer_post_request(proxy_worker *worker,
+ 
+     /* This counter is shared across child processes.  Release it before
+      * taking optional balancer locks, so a lock failure cannot leak busy. */
+-    if (worker) {
++    if (worker && worker->s) {
+         apr_size_t busy;
+         do {
+             busy = PROXY_SHARED_READ(worker->s->busy);
+@@ -670,7 +670,7 @@ static int proxy_balancer_post_request(proxy_worker *worker,
+         int i;
+         for (i = 0; i < balancer->errstatuses->nelts; i++) {
+             int val = ((int *)balancer->errstatuses->elts)[i];
+-            if (r->status == val) {
++            if (r->status == val && worker && worker->s) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+                              "proxy: BALANCER: (%s).  Forcing recovery for worker (%s), failonstatus %d",
+                              balancer->name, worker->name, val);
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index f1443e2..4a3362e 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -795,6 +795,7 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
+ 
+     if (conf->preserve_host == 0) {
+         if (!uri->hostname) {
++            r->headers_in = saved_headers_in;
+             return HTTP_BAD_REQUEST;
+         }
+         if (ap_strchr_c(uri->hostname, ':')) { /* if literal IPv6 address */
+diff --git a/modules/proxy/mod_proxy_scgi.c b/modules/proxy/mod_proxy_scgi.c
+index 82c2274..23510a1 100644
+--- a/modules/proxy/mod_proxy_scgi.c
++++ b/modules/proxy/mod_proxy_scgi.c
+@@ -247,7 +247,7 @@ static int send_headers(request_rec *r, proxy_conn_rec *conn)
+     const apr_array_header_t *env_table;
+     const apr_table_entry_t *env;
+     int j;
+-    apr_size_t len, bodylen_size;
++    apr_size_t len, bodylen_size, keylen, vallen;
+     apr_size_t headerlen =   sizeof(CONTENT_LENGTH)
+                            + sizeof(SCGI_MAGIC)
+                            + sizeof(SCGI_PROTOCOL_VERSION);
+@@ -267,19 +267,31 @@ static int send_headers(request_rec *r, proxy_conn_rec *conn)
+     env_table = apr_table_elts(r->subprocess_env);
+     env = (apr_table_entry_t *)env_table->elts;
+     for (j=0; j<env_table->nelts; ++j) {
++        if (!env[j].key || !env[j].val)
++            continue;
+         if (   (!strcmp(env[j].key, GATEWAY_INTERFACE))
+             || (!strcmp(env[j].key, CONTENT_LENGTH))
+             || (!strcmp(env[j].key, SCGI_MAGIC))) {
+             continue;
+         }
+-        headerlen += strlen(env[j].key) + strlen(env[j].val) + 2;
++        keylen = strlen(env[j].key);
++        vallen = strlen(env[j].val);
++        if (vallen > APR_SIZE_MAX - 2 ||
++            keylen > APR_SIZE_MAX - vallen - 2 ||
++            headerlen > APR_SIZE_MAX - keylen - vallen - 2)
++            return HTTP_INTERNAL_SERVER_ERROR;
++        headerlen += keylen + vallen + 2;
+     }
+     bodylen = apr_psprintf(r->pool, "%" APR_OFF_T_FMT, r->remaining);
+     bodylen_size = strlen(bodylen) + 1;
++    if (headerlen > APR_SIZE_MAX - bodylen_size)
++        return HTTP_INTERNAL_SERVER_ERROR;
+     headerlen += bodylen_size;
+ 
+     ns_len = apr_psprintf(r->pool, "%" APR_SIZE_T_FMT ":", headerlen);
+     len = strlen(ns_len);
++    if (headerlen > APR_SIZE_MAX - len - 1)
++        return HTTP_INTERNAL_SERVER_ERROR;
+     headerlen += len + 1; /* 1 == , */
+     cp = buf = apr_palloc(r->pool, headerlen);
+     memcpy(cp, ns_len, len);
+@@ -295,6 +307,8 @@ static int send_headers(request_rec *r, proxy_conn_rec *conn)
+     cp += sizeof(SCGI_PROTOCOL_VERSION);
+ 
+     for (j=0; j<env_table->nelts; ++j) {
++        if (!env[j].key || !env[j].val)
++            continue;
+         if (   (!strcmp(env[j].key, GATEWAY_INTERFACE))
+             || (!strcmp(env[j].key, CONTENT_LENGTH))
+             || (!strcmp(env[j].key, SCGI_MAGIC))) {
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index a52cb0c..8bead12 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -600,7 +600,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
+             return 0;       /* no digit at start of quad */
+         }
+ 
+-        ip_addr[quads] = strtol(addr, &tmp, 0);
++        ip_addr[quads] = strtol(addr, &tmp, 10);
+ 
+         if (tmp == addr) {  /* expected a digit, found something else */
+             return 0;
+@@ -627,7 +627,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
+ 
+         ++addr;
+ 
+-        bits = strtol(addr, &tmp, 0);
++        bits = strtol(addr, &tmp, 10);
+ 
+         if (tmp == addr) {   /* expected a digit, found something else */
+             return 0;
+@@ -665,7 +665,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
+         }
+     }
+ 
+-    This->mask.s_addr = htonl(APR_INADDR_NONE << (32 - bits));
++    This->mask.s_addr = bits ? htonl(APR_INADDR_NONE << (32 - bits)) : 0;
+ 
+     if (*addr == '\0' && (This->addr.s_addr & ~This->mask.s_addr) != 0) {
+         ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,

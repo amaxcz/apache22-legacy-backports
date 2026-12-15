@@ -1,0 +1,1502 @@
+Description: Harden module request handling and resource cleanup
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 8f2d5f1..132dba0 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -423,10 +423,19 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+             }
+         }
+         else if (!strncasecmp(w, "IconWidth=", 10)) {
++            char *endp;
++            apr_int64_t size;
++
+             if (action == '-') {
+                 return "Cannot combine '-' with IconWidth=n";
+             }
+-            d_cfg->icon_width = atoi(&w[10]);
++            errno = 0;
++            size = apr_strtoi64(&w[10], &endp, 10);
++            if (errno || !apr_isdigit((unsigned char)w[10]) || *endp ||
++                size < 0 || size > INT_MAX) {
++                return "IconWidth value must be between 0 and INT_MAX";
++            }
++            d_cfg->icon_width = (int)size;
+         }
+         else if (!strcasecmp(w, "IconHeight")) {
+             if (action != '-') {
+@@ -437,10 +446,19 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+             }
+         }
+         else if (!strncasecmp(w, "IconHeight=", 11)) {
++            char *endp;
++            apr_int64_t size;
++
+             if (action == '-') {
+                 return "Cannot combine '-' with IconHeight=n";
+             }
+-            d_cfg->icon_height = atoi(&w[11]);
++            errno = 0;
++            size = apr_strtoi64(&w[11], &endp, 10);
++            if (errno || !apr_isdigit((unsigned char)w[11]) || *endp ||
++                size < 0 || size > INT_MAX) {
++                return "IconHeight value must be between 0 and INT_MAX";
++            }
++            d_cfg->icon_height = (int)size;
+         }
+         else if (!strcasecmp(w, "NameWidth")) {
+             if (action != '-') {
+@@ -454,16 +472,21 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+             if (action == '-') {
+                 return "Cannot combine '-' with NameWidth=n";
+             }
+-            if (w[10] == '*') {
++            if (!strcmp(&w[10], "*")) {
+                 d_cfg->name_adjust = K_ADJUST;
+             }
+             else {
+-                int width = atoi(&w[10]);
++                char *endp = NULL;
++                apr_int64_t width;
++
++                errno = 0;
++                width = apr_strtoi64(&w[10], &endp, 10);
+ 
+-                if (width && (width < 5)) {
++                if (errno || !apr_isdigit((unsigned char)w[10]) || *endp
++                    || width < 5 || width > INT_MAX) {
+                     return "NameWidth value must be greater than 5";
+                 }
+-                d_cfg->name_width = width;
++                d_cfg->name_width = (int)width;
+                 d_cfg->name_adjust = K_NOADJUST;
+             }
+         }
+@@ -479,16 +502,21 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
+             if (action == '-') {
+                 return "Cannot combine '-' with DescriptionWidth=n";
+             }
+-            if (w[17] == '*') {
++            if (!strcmp(&w[17], "*")) {
+                 d_cfg->desc_adjust = K_ADJUST;
+             }
+             else {
+-                int width = atoi(&w[17]);
++                char *endp = NULL;
++                apr_int64_t width;
++
++                errno = 0;
++                width = apr_strtoi64(&w[17], &endp, 10);
+ 
+-                if (width && (width < 12)) {
++                if (errno || !apr_isdigit((unsigned char)w[17]) || *endp
++                    || width < 12 || width > INT_MAX) {
+                     return "DescriptionWidth value must be greater than 12";
+                 }
+-                d_cfg->desc_width = width;
++                d_cfg->desc_width = (int)width;
+                 d_cfg->desc_adjust = K_NOADJUST;
+             }
+         }
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -130,8 +130,17 @@ static const char *set_scriptlog_length(cmd_parms *cmd, void *dummy,
+     server_rec *s = cmd->server;
+     cgi_server_conf *conf = ap_get_module_config(s->module_config,
+                                                  &cgi_module);
++    char *endp = NULL;
++    apr_int64_t val;
++
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (!apr_isdigit((unsigned char)*arg) || !endp || *endp || errno ||
++        val < 0 || val > LONG_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogLength value: ", arg, NULL);
++    }
+ 
+-    conf->logbytes = atol(arg);
++    conf->logbytes = (long)val;
+     return NULL;
+ }
+ 
+@@ -141,8 +150,17 @@ static const char *set_scriptlog_buffer(cmd_parms *cmd, void *dummy,
+     server_rec *s = cmd->server;
+     cgi_server_conf *conf = ap_get_module_config(s->module_config,
+                                                  &cgi_module);
++    char *endp = NULL;
++    apr_int64_t val;
++
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (!apr_isdigit((unsigned char)*arg) || !endp || *endp || errno ||
++        val < 0 || val > INT_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogBuffer value: ", arg, NULL);
++    }
+ 
+-    conf->bufbytes = atoi(arg);
++    conf->bufbytes = (apr_size_t)val;
+     return NULL;
+ }
+ 
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -140,6 +140,10 @@ static int is_scriptaliased(request_rec *r)
+ #define SSI_REQ    2
+ #define GETPID_REQ 3 /* get the pid of script created for prior request */
+ 
++#define CGID_MAX_FIELD (128 * 1024)
++#define CGID_MAX_ENV_COUNT 32768
++#define CGID_MAX_ENV_BYTES (8 * 1024 * 1024)
++
+ #define ERRFN_USERDATA_KEY         "CGIDCHILDERRFN"
+ 
+ /* DEFAULT_CGID_LISTENBACKLOG controls the max depth on the unix socket's
+@@ -312,37 +316,42 @@ static void cgid_maint(int reason, void *data, apr_wait_t status)
+ static apr_status_t sock_read(int fd, void *vbuf, size_t buf_size)
+ {
+     char *buf = vbuf;
+-    int rc;
+-    size_t bytes_read = 0;
+ 
+-    do {
+-        do {
+-            rc = read(fd, buf + bytes_read, buf_size - bytes_read);
+-        } while (rc < 0 && errno == EINTR);
+-        switch(rc) {
+-        case -1:
++    while (buf_size) {
++        ssize_t rc = read(fd, buf, buf_size);
++        if (rc < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
+             return errno;
+-        case 0: /* unexpected */
++        }
++        if (rc == 0) {
+             return ECONNRESET;
+-        default:
+-            bytes_read += rc;
+         }
+-    } while (bytes_read < buf_size);
++        buf += rc;
++        buf_size -= rc;
++    }
+ 
+     return APR_SUCCESS;
+ }
+ 
+-/* deal with signals
+- */
+-static apr_status_t sock_write(int fd, const void *buf, size_t buf_size)
++static apr_status_t sock_write(int fd, const void *vbuf, size_t buf_size)
+ {
+-    int rc;
++    const char *buf = vbuf;
+ 
+-    do {
+-        rc = write(fd, buf, buf_size);
+-    } while (rc < 0 && errno == EINTR);
+-    if (rc < 0) {
+-        return errno;
++    while (buf_size) {
++        ssize_t rc = write(fd, buf, buf_size);
++        if (rc < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            return errno;
++        }
++        if (rc == 0) {
++            return EPIPE;
++        }
++        buf += rc;
++        buf_size -= rc;
+     }
+ 
+     return APR_SUCCESS;
+@@ -351,27 +360,41 @@ static apr_status_t sock_write(int fd, const void *buf, size_t buf_size)
+ static apr_status_t sock_writev(int fd, request_rec *r, int count, ...)
+ {
+     va_list ap;
+-    int rc;
++    ssize_t written;
+     struct iovec *vec;
+     int i;
+-    int total_bytes = 0;
+ 
+-    vec = (struct iovec *)apr_palloc(r->pool, count * sizeof(struct iovec));
++    vec = apr_palloc(r->pool, count * sizeof(*vec));
+     va_start(ap, count);
+     for (i = 0; i < count; i++) {
+         vec[i].iov_base = va_arg(ap, caddr_t);
+-        vec[i].iov_len  = va_arg(ap, apr_size_t);
+-        total_bytes += vec[i].iov_len;
++        vec[i].iov_len = va_arg(ap, apr_size_t);
+     }
+     va_end(ap);
+ 
+     do {
+-        rc = writev(fd, vec, count);
+-    } while (rc < 0 && errno == EINTR);
+-    if (rc < 0) {
++        written = writev(fd, vec, count);
++    } while (written < 0 && errno == EINTR);
++    if (written < 0) {
+         return errno;
+     }
+ 
++    for (i = 0; i < count; ++i) {
++        apr_size_t offset = written;
++        apr_status_t rv;
++
++        if (offset >= vec[i].iov_len) {
++            written -= vec[i].iov_len;
++            continue;
++        }
++        rv = sock_write(fd, (const char *)vec[i].iov_base + offset,
++                        vec[i].iov_len - offset);
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
++        written = 0;
++    }
++
+     return APR_SUCCESS;
+ }
+ 
+@@ -381,6 +404,7 @@ static apr_status_t get_req(int fd, request_rec *r, char **argv0, char ***env,
+     int i;
+     char **environ;
+     core_request_config *temp_core;
++    apr_size_t env_bytes = 0;
+     void **rconf;
+     apr_status_t stat;
+ 
+@@ -391,16 +415,27 @@ static apr_status_t get_req(int fd, request_rec *r, char **argv0, char ***env,
+     if (stat != APR_SUCCESS) {
+         return stat;
+     }
++    if (req->ppid != parent_pid) {
++        return APR_EINVAL;
++    }
+     r->server->loglevel = req->loglevel;
+     if (req->req_type == GETPID_REQ) {
+         /* no more data sent for this request */
+         return APR_SUCCESS;
+     }
+ 
++    if ((req->req_type != CGI_REQ && req->req_type != SSI_REQ) ||
++        req->core_module_index != core_module.module_index ||
++        req->env_count < 0 || req->env_count > CGID_MAX_ENV_COUNT ||
++        req->filename_len > CGID_MAX_FIELD || req->argv0_len > CGID_MAX_FIELD ||
++        req->uri_len > CGID_MAX_FIELD || req->args_len > CGID_MAX_FIELD) {
++        return APR_EINVAL;
++    }
++
+     /* handle module indexes and such */
+     rconf = (void **) apr_pcalloc(r->pool, sizeof(void *) * (total_modules + DYNAMIC_MODULE_LIMIT));
+ 
+-    temp_core = (core_request_config *)apr_palloc(r->pool, sizeof(core_module));
++    temp_core = apr_pcalloc(r->pool, sizeof(*temp_core));
+     rconf[req->core_module_index] = (void *)temp_core;
+     r->request_config = (ap_conf_vector_t *)rconf;
+     ap_set_module_config(r->request_config, &cgid_module, (void *)&req->ugid);
+@@ -430,6 +465,10 @@ static apr_status_t get_req(int fd, request_rec *r, char **argv0, char ***env,
+         if ((stat = sock_read(fd, &curlen, sizeof(curlen))) != APR_SUCCESS) {
+             return stat;
+         }
++        if (curlen > CGID_MAX_FIELD || curlen + 1 > CGID_MAX_ENV_BYTES - env_bytes) {
++            return APR_EINVAL;
++        }
++        env_bytes += curlen + 1;
+         environ[i] = apr_pcalloc(r->pool, curlen + 1);
+         if ((stat = sock_read(fd, environ[i], curlen)) != APR_SUCCESS) {
+             return stat;
+@@ -481,6 +520,7 @@ static apr_status_t send_req(int fd, request_rec *r, char *argv0, char **env,
+     int i;
+     cgid_req_t req = {0};
+     apr_status_t stat;
++    apr_size_t env_bytes = 0;
+     ap_unix_identity_t * ugid = ap_run_get_suexec_identity(r);
+ 
+     if (ugid == NULL) {
+@@ -494,13 +534,22 @@ static apr_status_t send_req(int fd, request_rec *r, char *argv0, char **env,
+     req.conn_id = r->connection->id;
+     req.core_module_index = core_module.module_index;
+     for (req.env_count = 0; env[req.env_count]; req.env_count++) {
+-        continue;
++        apr_size_t curlen = strlen(env[req.env_count]);
++        if (req.env_count >= CGID_MAX_ENV_COUNT || curlen > CGID_MAX_FIELD ||
++            curlen + 1 > CGID_MAX_ENV_BYTES - env_bytes) {
++            return APR_EINVAL;
++        }
++        env_bytes += curlen + 1;
+     }
+     req.filename_len = strlen(r->filename);
+     req.argv0_len = strlen(argv0);
+     req.uri_len = strlen(r->uri);
+     req.args_len = r->args ? strlen(r->args) : 0;
+     req.loglevel = r->server->loglevel;
++    if (req.filename_len > CGID_MAX_FIELD || req.argv0_len > CGID_MAX_FIELD ||
++        req.uri_len > CGID_MAX_FIELD || req.args_len > CGID_MAX_FIELD) {
++        return APR_EINVAL;
++    }
+ 
+     /* Write the request header */
+     if (req.args_len) {
+@@ -633,10 +682,12 @@ static int cgid_server(void *data)
+     rc = bind(sd, (struct sockaddr *)&unix_addr, sizeof(unix_addr));
+     umask(omask); /* can't fail, so can't clobber errno */
+     if (rc < 0) {
+-        ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
++        rv = errno;
++        close(sd);
++        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
+                      "Couldn't bind unix domain socket %s",
+                      sockname);
+-        return errno;
++        return rv;
+     }
+ 
+     /* Not all flavors of unix use the current umask for AF_UNIX perms */
+@@ -645,25 +696,36 @@ static int cgid_server(void *data)
+         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, main_server,
+                      "Couldn't set permissions on unix domain socket %s",
+                      sockname);
++        close(sd);
+         return rv;
+     }
+ 
+     if (listen(sd, DEFAULT_CGID_LISTENBACKLOG) < 0) {
+-        ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
++        rv = errno;
++        close(sd);
++        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
+                      "Couldn't listen on unix domain socket");
+-        return errno;
++        return rv;
+     }
+ 
+     if (!geteuid()) {
+         if (chown(sockname, unixd_config.user_id, -1) < 0) {
+-            ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
++            rv = errno;
++            close(sd);
++            ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
+                          "Couldn't change owner of unix domain socket %s",
+                          sockname);
+-            return errno;
++            return rv;
+         }
+     }
+ 
+-    unixd_setup_child(); /* if running as root, switch to configured user/group */
++    if (unixd_setup_child()) { /* if running as root, switch to configured user/group */
++        rv = errno;
++        close(sd);
++        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, main_server,
++                     "cgid: couldn't drop privileges");
++        return rv ? rv : 1;
++    }
+ 
+     while (!daemon_should_exit) {
+         int errfileno = STDERR_FILENO;
+@@ -712,20 +774,12 @@ static int cgid_server(void *data)
+             continue;
+         }
+ 
+-        if (cgid_req.ppid != parent_pid) {
+-            ap_log_error(APLOG_MARK, APLOG_CRIT, 0, main_server,
+-                         "CGI request received from wrong server instance; "
+-                         "see ScriptSock directive");
+-            close(sd2);
+-            continue;
+-        }
+-
+         if (cgid_req.req_type == GETPID_REQ) {
+             pid_t pid;
+ 
+             pid = (pid_t)((long)apr_hash_get(script_hash, &cgid_req.conn_id, sizeof(cgid_req.conn_id)));
+-            if (write(sd2, &pid, sizeof(pid)) != sizeof(pid)) {
+-                ap_log_error(APLOG_MARK, APLOG_ERR, 0,
++            if ((stat = sock_write(sd2, &pid, sizeof(pid))) != APR_SUCCESS) {
++                ap_log_error(APLOG_MARK, APLOG_ERR, stat,
+                              main_server,
+                              "Error writing pid %" APR_PID_T_FMT " to handler", pid);
+             }
+@@ -772,6 +826,7 @@ static int cgid_server(void *data)
+              */
+             ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
+                          "couldn't set child process attributes: %s", r->filename);
++            close(sd2);
+         }
+         else {
+             apr_pool_userdata_set(r, ERRFN_USERDATA_KEY, apr_pool_cleanup_null, ptrans);
+@@ -837,6 +892,7 @@ static int cgid_server(void *data)
+             }
+         }
+     }
++    close(sd);
+     return -1; /* should be <= 0 to distinguish from startup errors */
+ }
+ 
+@@ -905,6 +961,11 @@ static int cgid_init(apr_pool_t *p, apr_pool_t *plog, apr_pool_t *ptemp,
+ 
+         parent_pid = getpid();
+         sockname = ap_server_root_relative(p, sockname);
++        if (!sockname || strlen(sockname) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, 0, main_server,
++                         "ScriptSock path is invalid or too long");
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+         ret = cgid_start(p, main_server, procnew);
+         if (ret != OK ) {
+             return ret;
+@@ -968,8 +1029,17 @@ static const char *set_scriptlog_length(cmd_parms *cmd, void *dummy, const char
+     server_rec *s = cmd->server;
+     cgid_server_conf *conf = ap_get_module_config(s->module_config,
+                                                   &cgid_module);
++    char *endp = NULL;
++    apr_int64_t val;
+ 
+-    conf->logbytes = atol(arg);
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (!apr_isdigit((unsigned char)*arg) || !endp || *endp || errno ||
++        val < 0 || val > LONG_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogLength value: ", arg, NULL);
++    }
++
++    conf->logbytes = (long)val;
+     return NULL;
+ }
+ 
+@@ -978,8 +1048,17 @@ static const char *set_scriptlog_buffer(cmd_parms *cmd, void *dummy, const char
+     server_rec *s = cmd->server;
+     cgid_server_conf *conf = ap_get_module_config(s->module_config,
+                                                   &cgid_module);
++    char *endp = NULL;
++    apr_int64_t val;
++
++    errno = 0;
++    val = apr_strtoi64(arg, &endp, 10);
++    if (!apr_isdigit((unsigned char)*arg) || !endp || *endp || errno ||
++        val < 0 || val > INT_MAX) {
++        return apr_pstrcat(cmd->pool, "Invalid ScriptLogBuffer value: ", arg, NULL);
++    }
+ 
+-    conf->bufbytes = atoi(arg);
++    conf->bufbytes = (apr_size_t)val;
+     return NULL;
+ }
+ 
+@@ -994,9 +1073,8 @@ static const char *set_script_socket(cmd_parms *cmd, void *dummy, const char *ar
+     sockname = ap_append_pid(cmd->pool, arg, ".");
+     sockname = ap_server_root_relative(cmd->pool, sockname);
+ 
+-    if (!sockname) {
+-        return apr_pstrcat(cmd->pool, "Invalid ScriptSock path",
+-                           arg, NULL);
++    if (!sockname || strlen(sockname) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
++        return "ScriptSock path is invalid or too long";
+     }
+ 
+     return NULL;
+@@ -1182,6 +1260,10 @@ static int connect_to_daemon(int *sdptr, request_rec *r,
+     int connect_tries;
+     apr_interval_time_t sliding_timer;
+ 
++    if (!sockname || strlen(sockname) >= sizeof(unix_addr.sun_path)) {
++        return log_scripterror(r, conf, HTTP_INTERNAL_SERVER_ERROR, APR_EINVAL,
++                               "ScriptSock path is invalid or too long");
++    }
+     memset(&unix_addr, 0, sizeof(unix_addr));
+     unix_addr.sun_family = AF_UNIX;
+     apr_cpystrn(unix_addr.sun_path, sockname, sizeof unix_addr.sun_path);
+--- a/modules/generators/mod_status.c
++++ b/modules/generators/mod_status.c
+@@ -376,7 +376,7 @@ static int status_handler(request_rec *r)
+                             proc_tu = tmp_tu;
+                             proc_ts = tmp_ts;
+                             proc_tcu = tmp_tcu;
+-                            proc_tcs = proc_tcs;
++                            proc_tcs = tmp_tcs;
+                         }
+                     }
+ #endif /* HAVE_TIMES */
+--- a/modules/loggers/mod_log_config.c
++++ b/modules/loggers/mod_log_config.c
+@@ -255,6 +255,7 @@ typedef struct {
+     apr_size_t outcnt;
+     char outbuf[LOG_BUFSIZE];
+     apr_anylock_t mutex;
++    apr_status_t mutex_status;
+ } buffered_log;
+ 
+ typedef struct {
+@@ -977,15 +978,21 @@ static const char *process_item(request_rec *r, request_rec *orig,
+     return cp ? cp : "-";
+ }
+ 
+-static void flush_log(buffered_log *buf)
++static apr_status_t flush_log(buffered_log *buf)
+ {
+     if (buf->outcnt && buf->handle != NULL) {
+-        apr_file_write(buf->handle, buf->outbuf, &buf->outcnt);
+-        buf->outcnt = 0;
++        apr_size_t written = 0;
++        apr_status_t rv = apr_file_write_full(buf->handle, buf->outbuf,
++                                              buf->outcnt, &written);
++        buf->outcnt -= written;
++        if (buf->outcnt && written) {
++            memmove(buf->outbuf, buf->outbuf + written, buf->outcnt);
++        }
++        return rv;
+     }
++    return APR_SUCCESS;
+ }
+ 
+-
+ static int config_log_transaction(request_rec *r, config_log_state *cls,
+                                   apr_array_header_t *default_format)
+ {
+@@ -1045,8 +1052,14 @@ static int config_log_transaction(request_rec *r, config_log_state *cls,
+                 "log writer isn't correctly setup");
+          return HTTP_INTERNAL_SERVER_ERROR;
+     }
+-    (void)log_writer(r, cls->log_writer, strs, strl, format->nelts, len);
+-    /* xxx: do we return an error on log_writer? */
++    {
++        apr_status_t rv = log_writer(r, cls->log_writer, strs, strl,
++                                     format->nelts, len);
++        if (rv != APR_SUCCESS) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "could not write access log %s", cls->fname);
++        }
++    }
+     return OK;
+ }
+ 
+@@ -1328,8 +1341,28 @@ static apr_status_t flush_all_logs(void *data)
+         if (log_list) {
+             clsarray = (config_log_state *) log_list->elts;
+             for (i = 0; i < log_list->nelts; ++i) {
++                apr_status_t rv, unlock_rv;
++
+                 buf = clsarray[i].log_writer;
+-                flush_log(buf);
++                if (!buf) {
++                    continue;
++                }
++                rv = buf->mutex_status;
++                if (rv == APR_SUCCESS) {
++                    rv = APR_ANYLOCK_LOCK(&buf->mutex);
++                }
++                if (rv == APR_SUCCESS) {
++                    rv = flush_log(buf);
++                    unlock_rv = APR_ANYLOCK_UNLOCK(&buf->mutex);
++                    if (rv == APR_SUCCESS) {
++                        rv = unlock_rv;
++                    }
++                }
++                if (rv != APR_SUCCESS) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                                 "could not flush access log %s",
++                                 clsarray[i].fname);
++                }
+             }
+         }
+     }
+@@ -1371,8 +1404,6 @@ static void init_child(apr_pool_t *p, server_rec *s)
+         int i;
+         buffered_log **array = (buffered_log **)all_buffered_logs->elts;
+ 
+-        apr_pool_cleanup_register(p, s, flush_all_logs, flush_all_logs);
+-
+         for (i = 0; i < all_buffered_logs->nelts; i++) {
+             buffered_log *this = array[i];
+ 
+@@ -1384,19 +1415,21 @@ static void init_child(apr_pool_t *p, server_rec *s)
+                 rv = apr_thread_mutex_create(&this->mutex.lock.tm,
+                                              APR_THREAD_MUTEX_DEFAULT,
+                                              p);
++                this->mutex_status = rv;
+                 if (rv != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+-                                 "could not initialize buffered log mutex, "
+-                                 "transfer log may become corrupted");
+-                    this->mutex.type = apr_anylock_none;
++                                 "could not initialize buffered log mutex");
+                 }
+             }
+             else
+ #endif
+             {
+                 this->mutex.type = apr_anylock_none;
++                this->mutex_status = APR_SUCCESS;
+             }
+         }
++        /* Flush before mutex destruction, and only in the owning child. */
++        apr_pool_cleanup_register(p, s, flush_all_logs, apr_pool_cleanup_null);
+     }
+ }
+ 
+@@ -1445,7 +1478,7 @@ static apr_status_t ap_default_log_writer( request_rec *r,
+         s += strl[i];
+     }
+ 
+-    rv = apr_file_write((apr_file_t*)handle, str, &len);
++    rv = apr_file_write_full((apr_file_t *)handle, str, len, NULL);
+ 
+     return rv;
+ }
+@@ -1508,36 +1541,38 @@ static apr_status_t ap_buffered_log_writer(request_rec *r,
+     apr_status_t rv;
+     buffered_log *buf = (buffered_log*)handle;
+ 
++    if (buf->mutex_status != APR_SUCCESS) {
++        return buf->mutex_status;
++    }
+     if ((rv = APR_ANYLOCK_LOCK(&buf->mutex)) != APR_SUCCESS) {
+         return rv;
+     }
+ 
+-    if (len + buf->outcnt > LOG_BUFSIZE) {
+-        flush_log(buf);
++    if (len > LOG_BUFSIZE - buf->outcnt) {
++        rv = flush_log(buf);
+     }
+-    if (len >= LOG_BUFSIZE) {
+-        apr_size_t w;
+-
+-        str = apr_palloc(r->pool, len + 1);
+-        for (i = 0, s = str; i < nelts; ++i) {
+-            memcpy(s, strs[i], strl[i]);
+-            s += strl[i];
++    if (rv == APR_SUCCESS) {
++        if (len >= LOG_BUFSIZE) {
++            str = apr_palloc(r->pool, len);
++            for (i = 0, s = str; i < nelts; ++i) {
++                memcpy(s, strs[i], strl[i]);
++                s += strl[i];
++            }
++            rv = apr_file_write_full(buf->handle, str, len, NULL);
+         }
+-        w = len;
+-        rv = apr_file_write(buf->handle, str, &w);
+-
+-    }
+-    else {
+-        for (i = 0, s = &buf->outbuf[buf->outcnt]; i < nelts; ++i) {
+-            memcpy(s, strs[i], strl[i]);
+-            s += strl[i];
++        else {
++            for (i = 0, s = &buf->outbuf[buf->outcnt]; i < nelts; ++i) {
++                memcpy(s, strs[i], strl[i]);
++                s += strl[i];
++            }
++            buf->outcnt += len;
+         }
+-        buf->outcnt += len;
+-        rv = APR_SUCCESS;
+     }
+ 
+-    APR_ANYLOCK_UNLOCK(&buf->mutex);
+-    return rv;
++    {
++        apr_status_t unlock_rv = APR_ANYLOCK_UNLOCK(&buf->mutex);
++        return rv == APR_SUCCESS ? unlock_rv : rv;
++    }
+ }
+ 
+ static int log_pre_config(apr_pool_t *p, apr_pool_t *plog, apr_pool_t *ptemp)
+--- a/modules/loggers/mod_log_forensic.c
++++ b/modules/loggers/mod_log_forensic.c
+@@ -31,6 +31,10 @@
+ #include "http_log.h"
+ #include "apr_strings.h"
+ #include "apr_atomic.h"
++#include "apr_global_mutex.h"
++#ifdef AP_NEED_SET_MUTEX_PERMS
++#include "unixd.h"
++#endif
+ #include "http_protocol.h"
+ #include "test_char.h"
+ #if APR_HAVE_UNISTD_H
+@@ -45,6 +49,7 @@ typedef struct fcfg {
+ } fcfg;
+ 
+ static apr_uint32_t next_id;
++static apr_global_mutex_t *forensic_mutex;
+ 
+ static void *make_forensic_log_scfg(apr_pool_t *p, server_rec *s)
+ {
+@@ -104,17 +109,69 @@ static int open_log(server_rec *s, apr_pool_t *p)
+ }
+ 
+ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
+-                     server_rec *s)
++                    server_rec *s)
+ {
+-    for ( ; s ; s = s->next) {
+-        if (!open_log(s, p)) {
++    server_rec *server;
++    apr_status_t rv;
++
++    forensic_mutex = NULL;
++    for (server = s; server; server = server->next) {
++        fcfg *cfg = ap_get_module_config(server->module_config,
++                                        &log_forensic_module);
++        if (!open_log(server, p)) {
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
++        if (cfg->fd && !forensic_mutex) {
++            rv = apr_global_mutex_create(&forensic_mutex, NULL,
++                                         APR_LOCK_DEFAULT, p);
++#ifdef AP_NEED_SET_MUTEX_PERMS
++            if (rv == APR_SUCCESS) {
++                rv = unixd_set_global_mutex_perms(forensic_mutex);
++            }
++#endif
++            if (rv != APR_SUCCESS) {
++                ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
++                             "could not initialize forensic log mutex");
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
++        }
+     }
+ 
+     return OK;
+ }
+ 
++static void forensic_child_init(apr_pool_t *p, server_rec *s)
++{
++    if (forensic_mutex) {
++        apr_status_t rv = apr_global_mutex_child_init(&forensic_mutex, NULL, p);
++        if (rv != APR_SUCCESS) {
++            forensic_mutex = NULL;
++            ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
++                         "could not attach forensic log mutex");
++        }
++    }
++}
++
++static apr_status_t write_forensic_record(apr_file_t *fd, const char *data,
++                                          apr_size_t length)
++{
++    apr_status_t rv, unlock_rv;
++    apr_size_t written;
++
++    if (!forensic_mutex) {
++        return APR_EGENERAL;
++    }
++    rv = apr_global_mutex_lock(forensic_mutex);
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
++    rv = apr_file_write_full(fd, data, length, &written);
++    if (rv == APR_SUCCESS && written != length) {
++        rv = APR_EGENERAL;
++    }
++    unlock_rv = apr_global_mutex_unlock(forensic_mutex);
++    return rv == APR_SUCCESS ? unlock_rv : rv;
++}
+ 
+ /* e is the first _invalid_ location in q
+    N.B. returns the terminating NUL.
+@@ -185,7 +242,6 @@ static int log_before(request_rec *r)
+                                      &log_forensic_module);
+     const char *id;
+     hlog h;
+-    apr_size_t n;
+     apr_status_t rv;
+ 
+     if (!cfg->fd || r->prev) {
+@@ -198,7 +254,6 @@ static int log_before(request_rec *r)
+         id = apr_psprintf(r->pool, "%" APR_PID_T_FMT ":%lx:%x", getpid(), 
+                           time(NULL), apr_atomic_inc32(&next_id));
+     }
+-    ap_set_module_config(r->request_config, &log_forensic_module, (char *)id);
+ 
+     h.p = r->pool;
+     h.count = 0;
+@@ -221,10 +276,14 @@ static int log_before(request_rec *r)
+     ap_assert(h.pos < h.end);
+     *h.pos++ = '\n';
+ 
+-    n = h.count-1;
+-    rv = apr_file_write(cfg->fd, h.log, &n);
+-    ap_assert(rv == APR_SUCCESS && n == h.count-1);
++    rv = write_forensic_record(cfg->fd, h.log, h.pos - h.log);
++    if (rv != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "could not write forensic request record");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+ 
++    ap_set_module_config(r->request_config, &log_forensic_module, (char *)id);
+     apr_table_setn(r->notes, "forensic-id", id);
+ 
+     return OK;
+@@ -237,7 +296,6 @@ static int log_after(request_rec *r)
+     const char *id = ap_get_module_config(r->request_config,
+                                           &log_forensic_module);
+     char *s;
+-    apr_size_t l, n;
+     apr_status_t rv;
+ 
+     if (!cfg->fd || id == NULL) {
+@@ -245,9 +303,12 @@ static int log_after(request_rec *r)
+     }
+ 
+     s = apr_pstrcat(r->pool, "-", id, "\n", NULL);
+-    l = n = strlen(s);
+-    rv = apr_file_write(cfg->fd, s, &n);
+-    ap_assert(rv == APR_SUCCESS && n == l);
++    rv = write_forensic_record(cfg->fd, s, strlen(s));
++    if (rv != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "could not write forensic completion record");
++        return DECLINED;
++    }
+ 
+     return OK;
+ }
+@@ -273,6 +334,7 @@ static void register_hooks(apr_pool_t *p)
+     static const char * const pre[] = { "mod_unique_id.c", NULL };
+ 
+     ap_hook_open_logs(log_init,NULL,NULL,APR_HOOK_MIDDLE);
++    ap_hook_child_init(forensic_child_init,NULL,NULL,APR_HOOK_MIDDLE);
+     ap_hook_post_read_request(log_before,pre,NULL,APR_HOOK_REALLY_FIRST);
+     ap_hook_log_transaction(log_after,NULL,NULL,APR_HOOK_REALLY_LAST);
+ }
+--- a/modules/mappers/mod_alias.c
++++ b/modules/mappers/mod_alias.c
+@@ -346,7 +346,14 @@ static char *try_alias_list(request_rec *r, apr_array_header_t *aliases,
+         int l;
+ 
+         if (p->regexp) {
+-            if (!ap_regexec(p->regexp, r->uri, AP_MAX_REG_MATCH, regm, 0)) {
++            int rc = ap_regexec(p->regexp, r->uri, AP_MAX_REG_MATCH, regm, 0);
++            if (rc != 0 && rc != AP_REG_NOMATCH) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "Error evaluating AliasMatch regular expression");
++                *status = HTTP_INTERNAL_SERVER_ERROR;
++                return NULL;
++            }
++            if (rc == 0) {
+                 if (p->real) {
+                     found = ap_pregsub(r->pool, p->real, r->uri,
+                                        AP_MAX_REG_MATCH, regm);
+@@ -423,7 +430,12 @@ static int translate_alias_redir(request_rec *r)
+         return DECLINED;
+     }
+ 
+-    if ((ret = try_alias_list(r, serverconf->redirects, 1, &status)) != NULL) {
++    status = 0;
++    ret = try_alias_list(r, serverconf->redirects, 1, &status);
++    if (!ret && status == HTTP_INTERNAL_SERVER_ERROR) {
++        return status;
++    }
++    if (ret != NULL) {
+         if (ap_is_HTTP_REDIRECT(status)) {
+             char *orig_target = ret;
+             if (ret[0] == '/') {
+@@ -455,7 +467,12 @@ static int translate_alias_redir(request_rec *r)
+         return status;
+     }
+ 
+-    if ((ret = try_alias_list(r, serverconf->aliases, 0, &status)) != NULL) {
++    status = 0;
++    ret = try_alias_list(r, serverconf->aliases, 0, &status);
++    if (!ret && status == HTTP_INTERNAL_SERVER_ERROR) {
++        return status;
++    }
++    if (ret != NULL) {
+         r->filename = ret;
+         return OK;
+     }
+@@ -473,7 +490,12 @@ static int fixup_redir(request_rec *r)
+ 
+     /* It may have changed since last time, so try again */
+ 
+-    if ((ret = try_alias_list(r, dirconf->redirects, 1, &status)) != NULL) {
++    status = 0;
++    ret = try_alias_list(r, dirconf->redirects, 1, &status);
++    if (!ret && status == HTTP_INTERNAL_SERVER_ERROR) {
++        return status;
++    }
++    if (ret != NULL) {
+         if (ap_is_HTTP_REDIRECT(status)) {
+             if (ret[0] == '/') {
+                 char *orig_target = ret;
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -1166,7 +1166,7 @@ static int read_types_multi(negotiation_state *neg)
+         /* Double check, we still don't multi-resolve non-ordinary files
+          */
+         if (sub_req->finfo.filetype != APR_REG) {
+-            /* XXX sub req not destroyed -- may be a bug/unintentional ? */
++            ap_destroy_sub_req(sub_req);
+             continue;
+         }
+ 
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -3791,7 +3791,11 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
+ 
+     default:
+         /* it is really a regexp pattern, so apply it */
+-        rc = !ap_regexec(p->regexp, input, AP_MAX_REG_MATCH, regmatch, 0);
++        rc = ap_regexec(p->regexp, input, AP_MAX_REG_MATCH, regmatch, 0);
++        if (rc && rc != AP_REG_NOMATCH) {
++            return -1;
++        }
++        rc = !rc;
+ 
+         /* update briRC backref info */
+         if (rc && !(p->flags & CONDFLAG_NOTMATCH)) {
+@@ -3901,7 +3905,14 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
+     rewritelog((r, 3, ctx->perdir, "applying pattern '%s' to uri '%s'",
+                 p->pattern, ctx->uri));
+ 
+-    rc = !ap_regexec(p->regexp, ctx->uri, AP_MAX_REG_MATCH, regmatch, 0);
++    rc = ap_regexec(p->regexp, ctx->uri, AP_MAX_REG_MATCH, regmatch, 0);
++    if (rc && rc != AP_REG_NOMATCH) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "Error evaluating RewriteRule regular expression");
++        r->status = HTTP_INTERNAL_SERVER_ERROR;
++        return RULE_RC_STATUS_SET;
++    }
++    rc = !rc;
+     if (! (( rc && !(p->flags & RULEFLAG_NOTMATCH)) ||
+            (!rc &&  (p->flags & RULEFLAG_NOTMATCH))   ) ) {
+         return RULE_RC_NOMATCH;
+@@ -3935,6 +3946,12 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
+         rewritecond_entry *c = &conds[i];
+ 
+         rc = apply_rewrite_cond(c, ctx);
++        if (rc < 0) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                          "Error evaluating RewriteCond regular expression");
++            r->status = HTTP_INTERNAL_SERVER_ERROR;
++            return RULE_RC_STATUS_SET;
++        }
+         /*
+          * Reset vary_this if the novary flag is set for this condition.
+          */
+--- a/modules/mappers/mod_speling.c
++++ b/modules/mappers/mod_speling.c
+@@ -196,7 +196,8 @@ static int check_speling(request_rec *r)
+     spconfig *cfg;
+     char *good, *bad, *postgood, *url;
+     apr_finfo_t dirent;
+-    int filoc, dotloc, urlen, pglen;
++    int filoc, dotloc;
++    apr_size_t urlen, pglen;
+     apr_array_header_t *candidates = NULL;
+     apr_dir_t          *dir;
+ 
+@@ -253,6 +254,9 @@ static int check_speling(request_rec *r)
+     pglen = strlen(postgood);
+ 
+     /* Check to see if the URL pieces add up */
++    if (pglen > urlen) {
++        return DECLINED;
++    }
+     if (strcmp(postgood, r->uri + (urlen - pglen))) {
+         return DECLINED;
+     }
+--- a/modules/mappers/mod_vhost_alias.c
++++ b/modules/mappers/mod_vhost_alias.c
+@@ -275,7 +275,7 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
+     const char *p;
+ 
+     ndots = 0;
+-    dots[ndots++] = name-1; /* slightly naughty */
++    dots[ndots++] = NULL;
+     for (p = name; *p; ++p){
+         if (*p == '.' && ndots < MAXDOTS) {
+             dots[ndots++] = p;
+@@ -337,7 +337,7 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
+             }
+         }
+         /* note that N and M are one-based indices, not zero-based */
+-        start = dots[0]+1; /* ptr to the first character */
++        start = name; /* ptr to the first character */
+         end = dots[ndots]; /* ptr to the character after the last one */
+         if (N != 0) {
+             if (N > ndots) {
+@@ -345,14 +345,14 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
+                 end = start+1;
+             }
+             else if (!Nd) {
+-                start = dots[N-1]+1;
++                start = dots[N-1] ? dots[N-1]+1 : name;
+                 if (!Np) {
+                     end = dots[N];
+                 }
+             }
+             else {
+                 if (!Np) {
+-                    start = dots[ndots-N]+1;
++                    start = dots[ndots-N] ? dots[ndots-N]+1 : name;
+                 }
+                 end = dots[ndots-N+1];
+             }
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -244,9 +244,9 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
+             char *tmp;
+             /* Nuke trailing whitespace */
+ 
+-            char *endp = l + strlen(l) - 1;
+-            while (endp > l && apr_isspace(*endp))
+-            *endp-- = '\0';
++            apr_size_t len = strlen(l);
++            while (len > 0 && apr_isspace(l[len - 1]))
++                l[--len] = '\0';
+ 
+             tmp = apr_pstrdup(r->pool, l);
+             ap_content_type_tolower(tmp);
+--- a/modules/metadata/mod_headers.c
++++ b/modules/metadata/mod_headers.c
+@@ -327,7 +327,7 @@ static char *parse_format_tag(apr_pool_t *p, format_tag *tag, const char **sa)
+         return NULL;
+     }
+ 
+-    tag->arg = '\0';
++    tag->arg = NULL;
+     /* grab the argument if there is one */
+     if (*s == '{') {
+         ++s;
+@@ -559,30 +559,88 @@ static char* process_tags(header_entry *hdr, request_rec *r)
+ static const char *process_regexp(header_entry *hdr, const char *value,
+                                   apr_pool_t *pool)
+ {
+-    unsigned int nmatch = 10;
+-    ap_regmatch_t pmatch[10];
+-    const char *subs;
+-    const char *remainder;
+-    char *ret;
+-    int diffsz;
+-    if (ap_regexec(hdr->regex, value, nmatch, pmatch, 0)) {
+-        /* no match, nothing to do */
+-        return value;
++    ap_regmatch_t matches[10];
++    apr_size_t remaining = strlen(value);
++    apr_size_t limit = remaining > 1048576 ? remaining : 1048576;
++    apr_size_t size = 0;
++    apr_array_header_t *parts = NULL;
++    const char *cursor = value;
++    int flags = 0;
++    unsigned int edits = 0;
++    struct iovec tail;
++
++    while (edits < 65536) {
++        const char *substitution;
++        apr_size_t start, end, len;
++        struct iovec *part;
++        int rc = ap_regexec(hdr->regex, cursor, 10, matches, flags);
++
++        if (rc == AP_REG_NOMATCH) {
++            break;
++        }
++        if (rc || matches[0].rm_so < 0 || matches[0].rm_eo < matches[0].rm_so
++            || (apr_size_t)matches[0].rm_eo > remaining) {
++            return NULL;
++        }
++
++        substitution = ap_pregsub(pool, hdr->subs, cursor, 10, matches);
++        if (!substitution) {
++            return NULL;
++        }
++        start = matches[0].rm_so;
++        end = matches[0].rm_eo;
++        len = strlen(substitution);
++        if (start > limit - size || len > limit - size - start) {
++            return NULL;
++        }
++        if (!parts) {
++            parts = apr_array_make(pool, 8, sizeof(struct iovec));
++        }
++        if (start) {
++            part = apr_array_push(parts);
++            part->iov_base = (void *)cursor;
++            part->iov_len = start;
++        }
++        if (len) {
++            part = apr_array_push(parts);
++            part->iov_base = (void *)substitution;
++            part->iov_len = len;
++        }
++        size += start + len;
++        cursor += end;
++        remaining -= end;
++        ++edits;
++
++        if (hdr->action == hdr_edit) {
++            break;
++        }
++        flags = AP_REG_NOTBOL;
++        if (start == end) {
++            if (!remaining) {
++                break;
++            }
++            if (size == limit) {
++                return NULL;
++            }
++            part = apr_array_push(parts);
++            part->iov_base = (void *)cursor++;
++            part->iov_len = 1;
++            ++size;
++            --remaining;
++        }
+     }
+-    subs = ap_pregsub(pool, hdr->subs, value, nmatch, pmatch);
+-    diffsz = strlen(subs) - (pmatch[0].rm_eo - pmatch[0].rm_so);
+-    if (hdr->action == hdr_edit) {
+-        remainder = value + pmatch[0].rm_eo;
++
++    if (!parts) {
++        return value;
+     }
+-    else { /* recurse to edit multiple matches if applicable */
+-        remainder = process_regexp(hdr, value + pmatch[0].rm_eo, pool);
+-        diffsz += strlen(remainder) - strlen(value + pmatch[0].rm_eo);
++    if (edits == 65536 || remaining > limit - size) {
++        return NULL;
+     }
+-    ret = apr_palloc(pool, strlen(value) + 1 + diffsz);
+-    memcpy(ret, value, pmatch[0].rm_so);
+-    strcpy(ret + pmatch[0].rm_so, subs);
+-    strcat(ret, remainder);
+-    return ret;
++    tail.iov_base = (void *)cursor;
++    tail.iov_len = remaining;
++    *(struct iovec *)apr_array_push(parts) = tail;
++    return apr_pstrcatv(pool, (const struct iovec *)parts->elts,
++                        parts->nelts, NULL);
+ }
+ 
+ static int echo_header(echo_do *v, const char *key, const char *val)
+@@ -601,7 +659,12 @@ static int edit_header(void *v, const char *key, const char *val)
+ {
+     edit_do *ed = (edit_do *)v;
+ 
+-    apr_table_addn(ed->t, key, process_regexp(ed->hdr, val, ed->p));
++    const char *edited = process_regexp(ed->hdr, val, ed->p);
++
++    if (!edited) {
++        return 0;
++    }
++    apr_table_addn(ed->t, key, edited);
+     return 1;
+ }
+ 
+@@ -715,10 +778,15 @@ static void do_headers_fixup(request_rec *r, apr_table_t *headers,
+                 ed.p = r->pool;
+                 ed.hdr = hdr;
+                 ed.t = apr_table_make(r->pool, 5);
+-                apr_table_do(edit_header, (void *) &ed, headers, hdr->header,
+-                             NULL);
+-                apr_table_unset(headers, hdr->header);
+-                apr_table_do(add_them_all, (void *) headers, ed.t, NULL);
++                if (apr_table_do(edit_header, &ed, headers, hdr->header, NULL)) {
++                    apr_table_unset(headers, hdr->header);
++                    apr_table_do(add_them_all, headers, ed.t, NULL);
++                }
++                else {
++                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                                  "Unable to apply regular expression to header %s",
++                                  hdr->header);
++                }
+             }
+             break;
+         }
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -784,14 +784,14 @@ static int magic_rsl_to_request(request_rec *r)
+     }
+ 
+     /* save the info in the request record */
+-    if (state == rsl_subtype || state == rsl_encoding ||
++    if (state == rsl_subtype || state == rsl_separator ||
+         state == rsl_encoding) {
+         char *tmp;
+         tmp = rsl_strdup(r, type_frag, type_pos, type_len);
+         /* XXX: this could be done at config time I'm sure... but I'm
+          * confused by all this magic_rsl stuff. -djg */
+         ap_content_type_tolower(tmp);
+-        ap_set_content_type_ex(r, tmp, 1);
++        ap_set_content_type_ex(r, tmp, 0);
+     }
+     if (state == rsl_encoding) {
+         char *tmp;
+@@ -1330,6 +1330,7 @@ static char *getstr(server_rec *serv, register char *s, register char *p,
+             switch (c = *s++) {
+ 
+             case '\0':
++                --s;
+                 goto out;
+ 
+             default:
+@@ -2190,12 +2191,13 @@ static int uncompress(request_rec *r, int method,
+     if ((rv = create_uncompress_child(&parm, sub_context, &pipe_out)) != APR_SUCCESS) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                     MODNAME ": couldn't spawn uncompress process: %s", r->uri);
++        apr_pool_destroy(sub_context);
+         return -1;
+     }
+ 
+     *newch = (unsigned char *) apr_palloc(r->pool, n);
+     rv = apr_file_read(pipe_out, *newch, &n);
+-    if (n == 0) {
++    if ((rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) || n == 0) {
+         apr_pool_destroy(sub_context);
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+             MODNAME ": read failed from uncompress of %s", r->filename);
+@@ -2330,7 +2332,8 @@ static int revision_suffix(request_rec *r)
+ 
+     /* extract content type/encoding/language from sub-request */
+     if (sub->content_type) {
+-        ap_set_content_type_ex(r, apr_pstrdup(r->pool, sub->content_type), 1);
++        ap_set_content_type_ex(r, apr_pstrdup(r->pool, sub->content_type),
++                               AP_REQUEST_IS_TRUSTED_CT(sub));
+ #if MIME_MAGIC_DEBUG
+         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                     MODNAME ": subrequest %s got %s",
+--- a/modules/metadata/mod_setenvif.c
++++ b/modules/metadata/mod_setenvif.c
+@@ -470,6 +470,7 @@ static int match_headers(request_rec *r)
+     val = NULL;
+     for (i = 0; i < sconf->conditionals->nelts; ++i) {
+         sei_entry *b = &entries[i];
++        int rc;
+ 
+         /* Optimize the case where a bunch of directives in a row use the
+          * same header.  Remember we don't need to strcmp the two header
+@@ -510,9 +511,13 @@ static int match_headers(request_rec *r)
+                     elts = (const apr_table_entry_t *) arr->elts;
+                     val = NULL;
+                     for (j = 0; j < arr->nelts; ++j) {
+-                        if (!ap_regexec(b->pnamereg, elts[j].key, 0, NULL, 0)) {
++                        rc = ap_regexec(b->pnamereg, elts[j].key, 0, NULL, 0);
++                        if (!rc) {
+                             val = elts[j].val;
+                         }
++                        else if (rc != AP_REG_NOMATCH) {
++                            goto regex_error;
++                        }
+                     }
+                 }
+                 else {
+@@ -537,9 +542,16 @@ static int match_headers(request_rec *r)
+             val_len = 0;
+         }
+ 
+-        if ((b->pattern && apr_strmatch(b->pattern, val, val_len)) ||
+-            (!b->pattern && !ap_regexec(b->preg, val, AP_MAX_REG_MATCH, regm,
+-                                        0))) {
++        if (b->pattern) {
++            rc = apr_strmatch(b->pattern, val, val_len) ? 0 : AP_REG_NOMATCH;
++        }
++        else {
++            rc = ap_regexec(b->preg, val, AP_MAX_REG_MATCH, regm, 0);
++        }
++        if (rc && rc != AP_REG_NOMATCH) {
++            goto regex_error;
++        }
++        if (!rc) {
+             const apr_array_header_t *arr = apr_table_elts(b->features);
+             elts = (const apr_table_entry_t *) arr->elts;
+ 
+@@ -566,6 +578,11 @@ static int match_headers(request_rec *r)
+     }
+ 
+     return DECLINED;
++
++regex_error:
++    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                  "Error evaluating SetEnvIf regular expression");
++    return HTTP_INTERNAL_SERVER_ERROR;
+ }
+ 
+ static void register_hooks(apr_pool_t *p)
+--- a/modules/metadata/mod_unique_id.c
++++ b/modules/metadata/mod_unique_id.c
+@@ -23,7 +23,8 @@
+ 
+ #define APR_WANT_BYTEFUNC   /* for htons() et al */
+ #include "apr_want.h"
+-#include "apr_general.h"    /* for APR_OFFSETOF                */
++#include "apr_general.h"
++#include "apr_atomic.h"    /* for APR_OFFSETOF                */
+ #include "apr_network_io.h"
+ 
+ #include "httpd.h"
+@@ -119,6 +120,7 @@ typedef struct {
+ static unsigned global_in_addr;
+ 
+ static unique_id_rec cur_unique_id;
++static apr_uint32_t unique_id_counter;
+ 
+ /*
+  * Number of elements in the structure unique_id_rec.
+@@ -251,6 +253,7 @@ static void unique_id_child_init(apr_pool_t *p, server_rec *s)
+     /* Some systems have very low variance on the low end of their system
+      * counter, defend against that.
+      */
++    apr_atomic_set32(&unique_id_counter, (apr_uint32_t)(apr_time_usec(tv) / 10));
+     cur_unique_id.counter = (unsigned short)(apr_time_usec(tv) / 10);
+ 
+     /*
+@@ -288,7 +291,6 @@ static int gen_unique_id(request_rec *r)
+         unsigned char pad[2];
+     } paddedbuf;
+     unsigned char *x,*y;
+-    unsigned short counter;
+     const char *e;
+     int i,j,k;
+ 
+@@ -302,7 +304,7 @@ static int gen_unique_id(request_rec *r)
+ 
+     new_unique_id.in_addr = cur_unique_id.in_addr;
+     new_unique_id.pid = cur_unique_id.pid;
+-    new_unique_id.counter = cur_unique_id.counter;
++    new_unique_id.counter = htons((apr_uint16_t)apr_atomic_inc32(&unique_id_counter));
+ 
+     new_unique_id.stamp = htonl((unsigned int)apr_time_sec(r->request_time));
+     new_unique_id.thread_index = htonl((unsigned int)r->connection->id);
+@@ -341,10 +343,7 @@ static int gen_unique_id(request_rec *r)
+     /* set the environment variable */
+     apr_table_setn(r->subprocess_env, "UNIQUE_ID", str);
+ 
+-    /* and increment the identifier for the next call */
+-
+-    counter = ntohs(new_unique_id.counter) + 1;
+-    cur_unique_id.counter = htons(counter);
++    /* counter was incremented atomically above */
+ 
+     return DECLINED;
+ }
+--- a/modules/metadata/mod_usertrack.c
++++ b/modules/metadata/mod_usertrack.c
+@@ -105,9 +105,20 @@ static void make_cookie(request_rec *r)
+ 
+     dcfg = ap_get_module_config(r->per_dir_config, &usertrack_module);
+ 
+-    /* XXX: hmm, this should really tie in with mod_unique_id */
+-    apr_snprintf(cookiebuf, sizeof(cookiebuf), "%s.%" APR_TIME_T_FMT, rname,
+-                 apr_time_now());
++    {
++        unsigned char rnd[8];
++        if (apr_generate_random_bytes(rnd, sizeof(rnd)) == APR_SUCCESS) {
++            apr_snprintf(cookiebuf, sizeof(cookiebuf),
++                         "%s.%" APR_TIME_T_FMT ".%02x%02x%02x%02x%02x%02x%02x%02x",
++                         rname, apr_time_now(),
++                         rnd[0], rnd[1], rnd[2], rnd[3],
++                         rnd[4], rnd[5], rnd[6], rnd[7]);
++        }
++        else {
++            apr_snprintf(cookiebuf, sizeof(cookiebuf), "%s.%" APR_TIME_T_FMT, rname,
++                         apr_time_now());
++        }
++    }
+ 
+     if (cls->expires) {
+ 
+--- a/modules/metadata/mod_version.c
++++ b/modules/metadata/mod_version.c
+@@ -54,6 +54,9 @@
+  *
+  */
+ 
++#include <errno.h>
++#include <limits.h>
++
+ #include "apr.h"
+ #include "apr_strings.h"
+ #include "apr_lib.h"
+@@ -73,42 +76,36 @@ static ap_version_t httpd_version;
+ /*
+  * compare the supplied version with the core one
+  */
+-static int compare_version(char *version_string, const char **error)
++static int compare_version(const char *version_string, const char **error)
+ {
+-    char *p = version_string, *ep;
++    const char *p = version_string;
+     int version[3] = {0, 0, 0};
+-    int c = 0;
++    int c;
+ 
+     *error = "Version appears to be invalid. It must have the format "
+              "major[.minor[.patch]] where major, minor and patch are "
+              "numbers.";
+ 
+-    if (!apr_isdigit(*p)) {
+-        return 0;
+-    }
++    for (c = 0; c < 3; ++c) {
++        char *end;
++        apr_int64_t number;
+ 
+-    /* parse supplied version */
+-    ep = version_string + strlen(version_string);
+-    while (p <= ep && c < 3) {
+-        if (*p == '.') {
+-            *p = '\0';
++        if (*p < '0' || *p > '9') {
++            return 0;
+         }
+-
+-        if (!*p) {
+-            version[c++] = atoi(version_string);
+-            version_string = ++p;
+-            continue;
++        errno = 0;
++        number = apr_strtoi64(p, &end, 10);
++        if (errno || number < 0 || number > INT_MAX) {
++            return 0;
+         }
+-
+-        if (!apr_isdigit(*p)) {
++        version[c] = (int)number;
++        if (!*end) {
+             break;
+         }
+-
+-        ++p;
+-    }
+-
+-    if (p < ep) { /* syntax error */
+-        return 0;
++        if (*end != '.' || c == 2) {
++            return 0;
++        }
++        p = end + 1;
+     }
+ 
+     *error = NULL;
+@@ -160,10 +157,12 @@ static int match_version(apr_pool_t *pool, char *version_string,
+                             httpd_version.patch,
+                             httpd_version.add_string);
+ 
+-    rc = !ap_regexec(compiled, to_match, 0, NULL, 0);
+-
++    rc = ap_regexec(compiled, to_match, 0, NULL, 0);
+     ap_pregfree(pool, compiled);
+-    return rc;
++    if (rc != 0 && rc != AP_REG_NOMATCH) {
++        *error = "Unable to execute regular expression";
++    }
++    return rc == 0;
+ }
+ 
+ /*

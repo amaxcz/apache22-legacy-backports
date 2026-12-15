@@ -1,0 +1,19 @@
+Description: Free an LDAP URL cache node when copying its URL fails
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/ldap/util_ldap_cache.c b/modules/ldap/util_ldap_cache.c
+index 0e3b865..784a289 100644
+--- a/modules/ldap/util_ldap_cache.c
++++ b/modules/ldap/util_ldap_cache.c
+@@ -52,7 +52,7 @@ void *util_ldap_url_node_copy(util_ald_cache_t *cache, void *c)
+ 
+     if (node) {
+         if (!(node->url = util_ald_strdup(cache, n->url))) {
+-            util_ald_free(cache, node->url);
++            util_ald_free(cache, node);
+             return NULL;
+         }
+         node->search_cache = n->search_cache;

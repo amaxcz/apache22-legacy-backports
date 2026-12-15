@@ -1,0 +1,112 @@
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-15
+
+Description: Reject invalid numeric cache lifetime and metadata settings instead of accepting partial conversions.
+
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index df33c84..daf0eda 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -1308,11 +1308,16 @@ static const char *set_cache_maxex(cmd_parms *parms, void *dummy,
+                                    const char *arg)
+ {
+     cache_server_conf *conf;
++    char *end;
++    apr_int64_t seconds = apr_strtoi64(arg, &end, 10);
++
++    if (!*arg || *end || seconds < 0 || seconds > APR_INT64_MAX / MSEC_ONE_SEC)
++        return "CacheMaxExpire must be a non-negative number of seconds";
+ 
+     conf =
+         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
+                                                   &cache_module);
+-    conf->maxex = (apr_time_t) (atol(arg) * MSEC_ONE_SEC);
++    conf->maxex = (apr_time_t) (seconds * MSEC_ONE_SEC);
+     conf->maxex_set = 1;
+     return NULL;
+ }
+@@ -1321,11 +1326,16 @@ static const char *set_cache_defex(cmd_parms *parms, void *dummy,
+                                    const char *arg)
+ {
+     cache_server_conf *conf;
++    char *end;
++    apr_int64_t seconds = apr_strtoi64(arg, &end, 10);
++
++    if (!*arg || *end || seconds < 0 || seconds > APR_INT64_MAX / MSEC_ONE_SEC)
++        return "CacheDefaultExpire must be a non-negative number of seconds";
+ 
+     conf =
+         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
+                                                   &cache_module);
+-    conf->defex = (apr_time_t) (atol(arg) * MSEC_ONE_SEC);
++    conf->defex = (apr_time_t) (seconds * MSEC_ONE_SEC);
+     conf->defex_set = 1;
+     return NULL;
+ }
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 6a75fb7..5fab2af 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -18,6 +18,19 @@
+ #include "apr_strings.h"
+ #include "mod_cache.h"
+ #include "mod_disk_cache.h"
++
++#include <limits.h>
++
++static int parse_cache_positive_int(const char *arg, int *value)
++{
++    char *end;
++    apr_int64_t parsed = apr_strtoi64(arg, &end, 10);
++
++    if (!*arg || *end || parsed < 1 || parsed > INT_MAX)
++        return 0;
++    *value = (int)parsed;
++    return 1;
++}
+ #include "ap_provider.h"
+ #include "util_filter.h"
+ #include "util_script.h"
+@@ -1192,8 +1205,8 @@ static const char
+ {
+     disk_cache_conf *conf = ap_get_module_config(parms->server->module_config,
+                                                  &disk_cache_module);
+-    int val = atoi(arg);
+-    if (val < 1)
++    int val;
++    if (!parse_cache_positive_int(arg, &val))
+         return "CacheDirLevels value must be an integer greater than 0";
+     if (val * conf->dirlength > CACHEFILE_LEN)
+         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
+@@ -1205,8 +1218,8 @@ static const char
+ {
+     disk_cache_conf *conf = ap_get_module_config(parms->server->module_config,
+                                                  &disk_cache_module);
+-    int val = atoi(arg);
+-    if (val < 1)
++    int val;
++    if (!parse_cache_positive_int(arg, &val))
+         return "CacheDirLength value must be an integer greater than 0";
+     if (val * conf->dirlevels > CACHEFILE_LEN)
+         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
+diff --git a/modules/metadata/mod_cern_meta.c b/modules/metadata/mod_cern_meta.c
+index 4fa0823..219a8a8 100644
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -258,7 +258,15 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
+             ap_set_content_type(r, tmp);
+         }
+         else if (!strcasecmp(w, "Status")) {
+-            sscanf(l, "%d", &r->status);
++            char *end;
++            apr_int64_t status = apr_strtoi64(l, &end, 10);
++            if (end == l || (*end && !apr_isspace((unsigned char)*end)) ||
++                status < 100 || status > 599) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "invalid Status value in meta file: %s", r->filename);
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
++            r->status = (int)status;
+             r->status_line = apr_pstrdup(r->pool, l);
+         }
+         else {

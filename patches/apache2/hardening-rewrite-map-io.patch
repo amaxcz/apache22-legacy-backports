@@ -1,0 +1,139 @@
+Description: Bound RewriteMap program output, check pipe I/O, and use thread-safe randomness
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 85fdbfc..93d371c 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -192,0 +193 @@
++#define REWRITE_PRG_MAP_MAX_OUTPUT (1024 * 1024)
+@@ -381,3 +381,0 @@ static int proxy_available;
+-/* whether random seed can be reaped */
+-static int rewrite_rand_init_done = 0;
+-
+@@ -1180,8 +1178,8 @@ static char *select_random_value_part(request_rec *r, char *value)
+-        /* initialize random generator
+-         *
+-         * XXX: Probably this should be wrapped into a thread mutex,
+-         * shouldn't it? Is it worth the effort?
+-         */
+-        if (!rewrite_rand_init_done) {
+-            srand((unsigned)(getpid()));
+-            rewrite_rand_init_done = 1;
++        apr_uint32_t random_value;
++        apr_status_t rv = apr_generate_random_bytes(
++                              (unsigned char *)&random_value,
++                              sizeof(random_value));
++        if (rv != APR_SUCCESS) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "mod_rewrite: random map selection failed");
++            return NULL;
+@@ -1190,2 +1188,2 @@ static char *select_random_value_part(request_rec *r, char *value)
+-        /* select a random subvalue */
+-        n = (int)(((double)(rand() % RAND_MAX) / RAND_MAX) * n + 1);
++        /* Select a value without shared mutable PRNG state. */
++        n = random_value % n + 1;
+@@ -1402,2 +1400,2 @@ static char *lookup_map_dbmfile(request_rec *r, const char *file,
+-static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
+-                                apr_file_t *fpout, char *key)
++static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
++                                char *key)
+@@ -1411,0 +1410,3 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++    int lock_held = 0;
++    int disable_map = 0;
++    int io_error = 0;
+@@ -1412,0 +1414,2 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++    apr_file_t *fpin = map->fpin;
++    apr_file_t *fpout = map->fpout;
+@@ -1441,0 +1445 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++        lock_held = 1;
+@@ -1446,4 +1450,4 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
+-    nbytes = strlen(key);
+-    apr_file_write(fpin, key, &nbytes);
+-    nbytes = 1;
+-    apr_file_write(fpin, "\n", &nbytes);
++    rv = apr_file_write_full(fpin, key, strlen(key), NULL);
++    if (rv == APR_SUCCESS) {
++        rv = apr_file_write_full(fpin, "\n", 1, NULL);
++    }
+@@ -1457 +1461,4 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
+-    apr_file_writev(fpin, iova, niov, &nbytes);
++    rv = apr_file_writev_full(fpin, iova, niov, &nbytes);
++    if (rv == APR_SUCCESS && nbytes != iova[0].iov_len + iova[1].iov_len) {
++        rv = APR_EGENERAL;
++    }
+@@ -1458,0 +1466,6 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++    if (rv != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "mod_rewrite: failed to write RewriteMap key");
++        disable_map = 1;
++        goto cleanup;
++    }
+@@ -1464 +1477,7 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
+-    apr_file_read(fpout, &c, &nbytes);
++    rv = apr_file_read(fpout, &c, &nbytes);
++    if (rv != APR_SUCCESS || nbytes != 1) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "mod_rewrite: failed to read RewriteMap response");
++        disable_map = 1;
++        goto cleanup;
++    }
+@@ -1494,0 +1514,9 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++            if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT ||
++                i >= REWRITE_PRG_MAP_MAX_OUTPUT - combined_len) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "mod_rewrite: RewriteMap response exceeds %lu bytes",
++                              (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
++                rv = APR_ENOSPC;
++                disable_map = 1;
++                goto cleanup;
++            }
+@@ -1496 +1524,12 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
+-            apr_file_read(fpout, &c, &nbytes);
++            rv = apr_file_read(fpout, &c, &nbytes);
++            if (rv != APR_SUCCESS || nbytes != 1) {
++                io_error = 1;
++                break;
++            }
++        }
++
++        if (io_error) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                          "mod_rewrite: failed to read RewriteMap response");
++            disable_map = 1;
++            goto cleanup;
+@@ -1513,0 +1553,8 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++                if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT - i) {
++                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                                  "mod_rewrite: RewriteMap response exceeds %lu bytes",
++                                  (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
++                    rv = APR_ENOSPC;
++                    disable_map = 1;
++                    goto cleanup;
++                }
+@@ -1546,2 +1593,12 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
+-    /* give the lock back */
+-    if (rewrite_mapr_lock_acquire) {
++cleanup:
++    if (disable_map) {
++        if (map->fpin) {
++            apr_file_close(map->fpin);
++            map->fpin = NULL;
++        }
++        if (map->fpout) {
++            apr_file_close(map->fpout);
++            map->fpout = NULL;
++        }
++    }
++    if (lock_held) {
+@@ -1556,0 +1614,4 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
++    if (disable_map) {
++        return NULL;
++    }
++
+@@ -1687 +1748 @@ static char *lookup_map(request_rec *r, char *name, char *key)
+-        value = lookup_map_program(r, s->fpin, s->fpout, key);
++        value = lookup_map_program(r, s, key);

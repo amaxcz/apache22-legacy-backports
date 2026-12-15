@@ -1,0 +1,319 @@
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Last-Update: 2026-12-18
+Description: Validate cache entry and priority-queue state before lookup, removal, and cleanup.
+
+diff --git a/modules/cache/cache_hash.c b/modules/cache/cache_hash.c
+index 6d71f94..903ad51 100644
+--- a/modules/cache/cache_hash.c
++++ b/modules/cache/cache_hash.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "apr_general.h"
++#include <limits.h>
+ 
+ #include "mod_cache.h"
+ #include "cache_hash.h"
+@@ -83,6 +84,8 @@ static cache_hash_entry_t **alloc_array(cache_hash_t *ht, int max)
+ cache_hash_t* cache_hash_make(apr_size_t size)
+ {
+     cache_hash_t *ht;
++    if (size == 0 || size >= INT_MAX)
++        return NULL;
+     ht = malloc(sizeof(cache_hash_t));
+     if (!ht) {
+         return NULL;
+diff --git a/modules/cache/cache_pqueue.c b/modules/cache/cache_pqueue.c
+index ac9fc25..6d27d06 100644
+--- a/modules/cache/cache_pqueue.c
++++ b/modules/cache/cache_pqueue.c
+@@ -212,6 +212,7 @@ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
+         q->set(d, 0);
+         return APR_SUCCESS;
+     }
++    q->set(d, 0);
+     q->d[posn] = q->d[q->size];
+     if (q->pri(q->d[posn]) > q->pri(d))
+         cache_pq_bubble_up(q, posn);
+@@ -229,8 +230,12 @@ void *cache_pq_pop(cache_pqueue_t *q)
+         return NULL;
+ 
+     head = q->d[1];
+-    q->d[1] = q->d[--q->size];
+-    cache_pq_percolate_down(q, 1);
++    --q->size;
++    if (q->size > 1) {
++        q->d[1] = q->d[q->size];
++        cache_pq_percolate_down(q, 1);
++    }
++    q->set(head, 0);
+ 
+     return head;
+ }
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index 39b1a23..6991efe 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -20,8 +20,23 @@
+ #include <errno.h>
+ #include <float.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ module AP_MODULE_DECLARE_DATA cache_module;
++
++static APR_OPTIONAL_FN_TYPE(ap_mem_cache_recall_info) *mem_cache_recall_info;
++
++static void cache_recall_info(cache_request_rec *cache, cache_handle_t *h,
++                              cache_info *info)
++{
++    if ((!cache->provider_name ||
++         (strcmp(cache->provider_name, "mem") &&
++          strcmp(cache->provider_name, "fd"))) ||
++        !mem_cache_recall_info ||
++        mem_cache_recall_info(h, info) != APR_SUCCESS) {
++        *info = h->cache_obj->info;
++    }
++}
+ APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
+ 
+ /* -------------------------------------------------------------- */
+@@ -304,7 +319,11 @@ static int cache_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+     /* restore status of cached response */
+     /* XXX: This exposes a bug in mem_cache, since it does not
+      * restore the status into it's handle. */
+-    r->status = cache->handle->cache_obj->info.status;
++    {
++        cache_info info;
++        cache_recall_info(cache, cache->handle, &info);
++        r->status = info.status;
++    }
+ 
+     /* recall_headers() was called in cache_select() */
+     cache->provider->recall_body(cache->handle, r->pool, bb);
+@@ -349,6 +368,7 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+     apr_time_t exp, date, lastmod, now;
+     apr_off_t size;
+     cache_info *info = NULL;
++    cache_info cached_info;
+     char *reason;
+     apr_pool_t *p;
+     apr_bucket *e;
+@@ -619,7 +639,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+         int status;
+ 
+         cache->handle = cache->stale_handle;
+-        info = &cache->handle->cache_obj->info;
++        cache_recall_info(cache, cache->handle, &cached_info);
++        info = &cached_info;
+ 
+         /* Load in the saved status and clear the status line. */
+         r->status = info->status;
+@@ -730,7 +751,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+         if (r->status == HTTP_NOT_MODIFIED) {
+             /* Oh, hey.  It isn't that stale!  Yay! */
+             cache->handle = cache->stale_handle;
+-            info = &cache->handle->cache_obj->info;
++            cache_recall_info(cache, cache->handle, &cached_info);
++            info = &cached_info;
+             rv = OK;
+         }
+         else if (!r->header_only) {
+@@ -1445,6 +1467,7 @@ static int cache_post_config(apr_pool_t *p, apr_pool_t *plog,
+      * means to run a given command (e.g. shebang/registry parsing on Win32)
+      */
+     cache_generate_key = APR_RETRIEVE_OPTIONAL_FN(ap_cache_generate_key);
++    mem_cache_recall_info = APR_RETRIEVE_OPTIONAL_FN(ap_mem_cache_recall_info);
+     if (!cache_generate_key) {
+         cache_generate_key = cache_generate_key_default;
+     }
+diff --git a/modules/cache/mod_cache.h b/modules/cache/mod_cache.h
+index e20fa72..a5ada01 100644
+--- a/modules/cache/mod_cache.h
++++ b/modules/cache/mod_cache.h
+@@ -210,6 +210,9 @@ struct cache_handle {
+     apr_table_t *resp_hdrs;       /* cached response headers */
+ };
+ 
++APR_DECLARE_OPTIONAL_FN(apr_status_t, ap_mem_cache_recall_info,
++                        (cache_handle_t *h, cache_info *info));
++
+ #define CACHE_PROVIDER_GROUP "cache"
+ 
+ typedef struct {
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index b71c2a0..68902db 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "apr_file_io.h"
++#include "apr_atomic.h"
+ #include "apr_strings.h"
+ #include "mod_cache.h"
+ #include "mod_disk_cache.h"
+@@ -395,7 +396,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+     apr_size_t len;
+     const char *nkey;
+     apr_status_t rc;
+-    static int error_logged = 0;
++    static volatile apr_uint32_t error_logged = 0;
+     disk_cache_conf *conf = ap_get_module_config(r->server->module_config,
+                                                  &disk_cache_module);
+ #ifdef APR_SENDFILE_ENABLED
+@@ -412,8 +413,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+ 
+     /* Look up entity keyed to 'url' */
+     if (conf->cache_root == NULL) {
+-        if (!error_logged) {
+-            error_logged = 1;
++        if (!apr_atomic_xchg32(&error_logged, 1)) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                          "disk_cache: Cannot cache files to disk without a CacheRoot specified.");
+         }
+@@ -486,6 +486,8 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                      "cache_disk: File '%s' has a version mismatch. File had version: %d.",
+                      dobj->hdrsfile, format);
++        apr_file_close(dobj->hfd);
++        dobj->hfd = NULL;
+         return DECLINED;
+     }
+     else {
+@@ -524,6 +526,8 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+     rc = apr_file_open(&dobj->fd, dobj->datafile, flags, 0, r->pool);
+     if (rc != APR_SUCCESS) {
+         /* XXX: Log message */
++        apr_file_close(dobj->hfd);
++        dobj->hfd = NULL;
+         return DECLINED;
+     }
+ 
+@@ -536,6 +540,10 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+     rc = file_cache_recall_mydata(dobj->hfd, info, dobj, r);
+     if (rc != APR_SUCCESS) {
+         /* XXX log message */
++        apr_file_close(dobj->hfd);
++        dobj->hfd = NULL;
++        apr_file_close(dobj->fd);
++        dobj->fd = NULL;
+         return DECLINED;
+     }
+ 
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index fd2fcb5..9839f13 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -60,6 +60,7 @@ typedef enum {
+ 
+ typedef struct mem_cache_object {
+     apr_pool_t *pool;
++    apr_pool_t *header_pool;
+     apr_thread_mutex_t *lock;  /* pools aren't thread-safe; use this lock when accessing this pool */
+     cache_type_e type;
+     apr_table_t *header_out;
+@@ -509,8 +510,8 @@ static int remove_entity(cache_handle_t *h)
+      * trigger the cleanup.
+      */
+     tobj = cache_find(sconf->cache_cache, obj->key);
+-    if (tobj == obj) {
+-        cache_remove(sconf->cache_cache, obj);
++    if (tobj == obj &&
++        cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
+         apr_atomic_dec32(&obj->refcount);
+     }
+ 
+@@ -575,8 +576,14 @@ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
+ {
+     mem_cache_object_t *mobj = (mem_cache_object_t*) h->cache_obj->vobj;
+ 
++    if (mobj->lock) {
++        apr_thread_mutex_lock(mobj->lock);
++    }
+     h->req_hdrs = deep_table_copy(r->pool, mobj->req_hdrs);
+     h->resp_hdrs = deep_table_copy(r->pool, mobj->header_out);
++    if (mobj->lock) {
++        apr_thread_mutex_unlock(mobj->lock);
++    }
+ 
+     return OK;
+ }
+@@ -620,10 +627,17 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+     if (mobj->lock) {
+         apr_thread_mutex_lock(mobj->lock);
+     }
+-    mobj->req_hdrs = deep_table_copy(mobj->pool, r->headers_in);
+-    if (mobj->lock) {
+-        apr_thread_mutex_unlock(mobj->lock);
++    if (mobj->header_pool) {
++        apr_pool_destroy(mobj->header_pool);
++        mobj->header_pool = NULL;
+     }
++    if (apr_pool_create(&mobj->header_pool, mobj->pool) != APR_SUCCESS) {
++        if (mobj->lock) {
++            apr_thread_mutex_unlock(mobj->lock);
++        }
++        return APR_ENOMEM;
++    }
++    mobj->req_hdrs = deep_table_copy(mobj->header_pool, r->headers_in);
+ 
+     /* Precompute how much storage we need to hold the headers */
+     headers_out = apr_table_overlay(r->pool, r->headers_out,
+@@ -644,15 +658,9 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+                        r->content_encoding);
+     }
+ 
+-    if (mobj->lock) {
+-        apr_thread_mutex_lock(mobj->lock);
+-    }
+-    mobj->header_out = deep_table_copy(mobj->pool, headers_out);
+-    if (mobj->lock) {
+-        apr_thread_mutex_unlock(mobj->lock);
+-    }
++    mobj->header_out = deep_table_copy(mobj->header_pool, headers_out);
+ 
+-    /* Init the info struct */
++    /* Init the info struct while readers are excluded by the object lock. */
+     obj->info.status = info->status;
+     if (info->date) {
+         obj->info.date = info->date;
+@@ -666,6 +674,9 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+     if (info->expire) {
+         obj->info.expire = info->expire;
+     }
++    if (mobj->lock) {
++        apr_thread_mutex_unlock(mobj->lock);
++    }
+ 
+     return APR_SUCCESS;
+ }
+@@ -1061,6 +1072,20 @@ static const command_rec cache_cmds[] =
+     {NULL}
+ };
+ 
++apr_status_t ap_mem_cache_recall_info(cache_handle_t *h, cache_info *info)
++{
++    mem_cache_object_t *mobj = (mem_cache_object_t *)h->cache_obj->vobj;
++
++    if (mobj->lock) {
++        apr_thread_mutex_lock(mobj->lock);
++    }
++    *info = h->cache_obj->info;
++    if (mobj->lock) {
++        apr_thread_mutex_unlock(mobj->lock);
++    }
++    return APR_SUCCESS;
++}
++
+ static const cache_provider cache_mem_provider =
+ {
+     &remove_entity,
+@@ -1087,6 +1112,7 @@ static const cache_provider cache_fd_provider =
+ 
+ static void register_hooks(apr_pool_t *p)
+ {
++    APR_REGISTER_OPTIONAL_FN(ap_mem_cache_recall_info);
+     ap_hook_post_config(mem_cache_post_config, NULL, NULL, APR_HOOK_MIDDLE);
+     /* cache initializer */
+     /* cache_hook_init(cache_mem_init, NULL, NULL, APR_HOOK_MIDDLE);  */

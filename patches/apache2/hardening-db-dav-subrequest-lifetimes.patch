@@ -1,0 +1,81 @@
+Description: Release DBM, DAV, and subrequest resources at the correct lifetime
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-18
+
+diff --git a/modules/aaa/mod_authn_dbm.c b/modules/aaa/mod_authn_dbm.c
+index a49126c..160e5ed 100644
+--- a/modules/aaa/mod_authn_dbm.c
++++ b/modules/aaa/mod_authn_dbm.c
+@@ -105,0 +106 @@ static apr_status_t fetch_dbm_value(const char *dbmtype, const char *dbmfile,
++        apr_dbm_freedatum(f, val);
+diff --git a/modules/aaa/mod_authnz_ldap.c b/modules/aaa/mod_authnz_ldap.c
+index 6277c93..af078c8 100644
+--- a/modules/aaa/mod_authnz_ldap.c
++++ b/modules/aaa/mod_authnz_ldap.c
+@@ -425 +425,3 @@ start_over:
+-    util_ldap_connection_close(ldc);
++    {
++        const char *reason = ldc->reason ? apr_pstrdup(r->pool, ldc->reason) : "";
++        util_ldap_connection_close(ldc);
+@@ -440 +442 @@ start_over:
+-                      getpid(), user, r->uri, ldc->reason, ldap_err2string(result));
++                      getpid(), user, r->uri, reason, ldap_err2string(result));
+@@ -447 +449 @@ start_over:
+-                      getpid(), user, r->uri, ldc->reason, ldap_err2string(result));
++                      getpid(), user, r->uri, reason, ldap_err2string(result));
+@@ -469,0 +472 @@ start_over:
++    }
+@@ -941,5 +944,2 @@ static const char *mod_auth_ldap_parse_url(cmd_parms *cmd,
+-        char *p = apr_palloc(cmd->pool, strlen(sec->host) + strlen(urld->lud_host) + 2);
+-        strcpy(p, urld->lud_host);
+-        strcat(p, " ");
+-        strcat(p, sec->host);
+-        sec->host = p;
++        const char *host = urld->lud_host ? urld->lud_host : "localhost";
++        sec->host = apr_pstrcat(cmd->pool, host, " ", sec->host, NULL);
+diff --git a/modules/aaa/mod_authz_dbm.c b/modules/aaa/mod_authz_dbm.c
+index 85ddcae..cfdffd5 100644
+--- a/modules/aaa/mod_authz_dbm.c
++++ b/modules/aaa/mod_authz_dbm.c
+@@ -53 +53,3 @@ static char *get_dbm_entry_as_str(apr_pool_t *pool, apr_dbm_t *f, char *key)
+-        return apr_pstrmemdup(pool, d.dptr, d.dsize);
++        char *value = apr_pstrmemdup(pool, d.dptr, d.dsize);
++        apr_dbm_freedatum(f, d);
++        return value;
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index 470e3a8..c26ce98 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -820,0 +821 @@ static dav_error * dav_propdb_get_rollback(dav_db *db,
++        dav_dbm_freedatum(db, value);
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index d85f6a5..abcfa2e 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -559,0 +560,4 @@ DAV_DECLARE(void) dav_close_propdb(dav_propdb *propdb)
++    if (propdb->subreq != NULL) {
++        ap_destroy_sub_req(propdb->subreq);
++        propdb->subreq = NULL;
++    }
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index 1517cff..04400d0 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -2968,0 +2969,13 @@ static int do_negotiation(request_rec *r, negotiation_state *neg,
++static void destroy_map_file_subrequests(negotiation_state *neg)
++{
++    var_rec *variants = (var_rec *)neg->avail_vars->elts;
++    int i;
++
++    for (i = 0; i < neg->avail_vars->nelts; ++i) {
++        if (variants[i].sub_req) {
++            ap_destroy_sub_req(variants[i].sub_req);
++            variants[i].sub_req = NULL;
++        }
++    }
++}
++
+@@ -2986,0 +3000 @@ static int handle_map_file(request_rec *r)
++    destroy_map_file_subrequests(neg);

@@ -1,0 +1,40 @@
+Description: Reject disk cache records when header rewind or Content-Length parsing fails
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-14
+
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 2c25d71..743fd4f 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -474,7 +474,15 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+         /* This wasn't a Vary Format file, so we must seek to the
+          * start of the file again, so that later reads work.
+          */
+-        apr_file_seek(dobj->hfd, APR_SET, &offset);
++        rc = apr_file_seek(dobj->hfd, APR_SET, &offset);
++        if (rc != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
++                         "cache_disk: Failed to rewind header file '%s'",
++                         dobj->hdrsfile);
++            apr_file_close(dobj->hfd);
++            dobj->hfd = NULL;
++            return DECLINED;
++        }
+         nkey = key;
+     }
+ 
+@@ -1102,8 +1110,11 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
+             return APR_EGENERAL;
+         }
+         if (cl_header) {
++            errno = 0;
+             apr_int64_t cl = apr_atoi64(cl_header);
+-            if ((errno == 0) && (dobj->file_size != cl)) {
++            if (!*cl_header || strspn(cl_header, "0123456789")
++                != strlen(cl_header) || errno != 0 || cl < 0
++                || dobj->file_size != cl) {
+                 ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                              "disk_cache: URL %s didn't receive complete response, not caching",
+                              h->cache_obj->key);

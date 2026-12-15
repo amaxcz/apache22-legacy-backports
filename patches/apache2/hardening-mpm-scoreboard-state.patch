@@ -1,0 +1,463 @@
+Description: Make MPM failure and scoreboard access safe
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-17
+
+diff --git a/modules/generators/mod_status.c b/modules/generators/mod_status.c
+index dffd1f6..a485317 100644
+--- a/modules/generators/mod_status.c
++++ b/modules/generators/mod_status.c
+@@ -241,7 +241,8 @@ static int status_handler(request_rec *r)
+ #endif
+     int short_report;
+     int no_table_report;
+-    worker_score *ws_record = apr_palloc(r->pool, sizeof *ws_record);
++    worker_score ws_snapshot;
++    worker_score *ws_record = &ws_snapshot;
+     process_score *ps_record;
+     char *stat_buffer;
+     pid_t *pid_buffer, worker_pid;
+@@ -590,10 +591,10 @@ static int status_handler(request_rec *r)
+ 
+         for (i = 0; i < server_limit; ++i) {
+             for (j = 0; j < thread_limit; ++j) {
+-                ws_record = ap_get_scoreboard_worker(i, j);
+-                if (!ws_record) {
++                if (!ap_get_scoreboard_worker(i, j)) {
+                     continue;
+                 }
++                ap_copy_scoreboard_worker(ws_record, i, j);
+ 
+                 if (ws_record->access_count == 0 &&
+                     (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_READY ||
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 73920dc..6dcc825 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -1154,8 +1154,12 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
+ 
+     free(ti);
+ 
+-    ap_scoreboard_image->servers[process_slot][thread_slot].pid = ap_my_pid;
+-    ap_scoreboard_image->servers[process_slot][thread_slot].generation = ap_my_generation;
++    __sync_lock_test_and_set(
++        &ap_scoreboard_image->servers[process_slot][thread_slot].pid,
++        ap_my_pid);
++    __sync_lock_test_and_set(
++        &ap_scoreboard_image->servers[process_slot][thread_slot].generation,
++        ap_my_generation);
+     ap_update_child_status_from_indexes(process_slot, thread_slot,
+                                         SERVER_STARTING, NULL);
+ 
+@@ -1249,7 +1253,8 @@ static void create_listener_thread(thread_starter * ts)
+     if (my_info == NULL) {
+         ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
+                      "malloc: out of memory creating listener thread");
+-        clean_child_exit(APEXIT_CHILDFATAL);
++        /* Worker threads already use pchild; let the OS reclaim it. */
++        _exit(APEXIT_CHILDFATAL);
+     }
+     my_info->pid = my_child_num;
+     my_info->tid = -1;          /* listener thread doesn't have a thread slot */
+@@ -1260,13 +1265,13 @@ static void create_listener_thread(thread_starter * ts)
+         ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                      "apr_thread_create: unable to create listener thread");
+         /* let the parent decide how bad this really is */
+-        clean_child_exit(APEXIT_CHILDSICK);
++        _exit(APEXIT_CHILDSICK);
+     }
+     {
+         apr_os_thread_t *listener;
+         if (apr_os_thread_get(&listener, ts->listener) == APR_SUCCESS) {
+             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+-                clean_child_exit(APEXIT_CHILDSICK);
++                _exit(APEXIT_CHILDSICK);
+             }
+             listener_os_thread = listener;
+             apr_thread_mutex_unlock(listener_lock);
+@@ -1333,6 +1338,9 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
+             if (my_info == NULL) {
+                 ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
+                              "malloc: out of memory");
++                if (threads_created) {
++                    _exit(APEXIT_CHILDFATAL);
++                }
+                 clean_child_exit(APEXIT_CHILDFATAL);
+             }
+             my_info->pid = my_child_num;
+@@ -1426,7 +1434,7 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
+         }
+         else {
+             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+-                clean_child_exit(APEXIT_CHILDSICK);
++                _exit(APEXIT_CHILDSICK);
+             }
+             listener_os_thread = NULL;
+             apr_thread_mutex_unlock(listener_lock);
+@@ -1434,6 +1442,7 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
+             if (rv != APR_SUCCESS) {
+                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                              "apr_thread_join: unable to join listener thread");
++                _exit(APEXIT_CHILDSICK);
+             }
+         }
+     }
+@@ -1445,6 +1454,7 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
+                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                              "apr_thread_join: unable to join worker "
+                              "thread %d", i);
++                _exit(APEXIT_CHILDSICK);
+             }
+         }
+     }
+@@ -1462,6 +1472,7 @@ static void join_start_thread(apr_thread_t * start_thread_id)
+     if (rv != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                      "apr_thread_join: unable to join the start " "thread");
++        _exit(APEXIT_CHILDSICK);
+     }
+ }
+ 
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index a5c699b..fe59843 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -651,7 +651,8 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+     if (rv != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                      "apr_pollset_create: unable to create listener pollset");
+-        clean_child_exit(APEXIT_CHILDSICK);
++        /* Worker threads share pchild; let the OS reclaim the child. */
++        _exit(APEXIT_CHILDSICK);
+     }
+ 
+     for (lr = ap_listeners; lr != NULL; lr = lr->next) {
+@@ -666,7 +667,8 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+         if (rv != APR_SUCCESS) {
+             ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                          "apr_pollset_add: unable to add listener socket");
+-            clean_child_exit(APEXIT_CHILDSICK);
++            /* Worker threads share pchild; let the OS reclaim the child. */
++            _exit(APEXIT_CHILDSICK);
+         }
+     }
+ 
+@@ -787,6 +789,13 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+                 if (rv != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                                  "Failed to create transaction allocator");
++                    rv = SAFE_ACCEPT(apr_proc_mutex_unlock(accept_mutex));
++                    if (rv != APR_SUCCESS) {
++                        ap_log_error(APLOG_MARK, APLOG_EMERG, rv,
++                                     ap_server_conf,
++                                     "apr_proc_mutex_unlock failed after "
++                                     "allocator creation failure");
++                    }
+                     signal_threads(ST_GRACEFUL);
+                     break;
+                 }
+@@ -797,6 +806,13 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
+                     ptrans = NULL;
+                     ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                                  "Failed to create transaction pool");
++                    rv = SAFE_ACCEPT(apr_proc_mutex_unlock(accept_mutex));
++                    if (rv != APR_SUCCESS) {
++                        ap_log_error(APLOG_MARK, APLOG_EMERG, rv,
++                                     ap_server_conf,
++                                     "apr_proc_mutex_unlock failed after "
++                                     "pool creation failure");
++                    }
+                     signal_threads(ST_GRACEFUL);
+                     break;
+                 }
+@@ -901,8 +917,12 @@ static void * APR_THREAD_FUNC worker_thread(apr_thread_t *thd, void * dummy)
+ 
+     free(ti);
+ 
+-    ap_scoreboard_image->servers[process_slot][thread_slot].pid = ap_my_pid;
+-    ap_scoreboard_image->servers[process_slot][thread_slot].generation = ap_my_generation;
++    __sync_lock_test_and_set(
++        &ap_scoreboard_image->servers[process_slot][thread_slot].pid,
++        ap_my_pid);
++    __sync_lock_test_and_set(
++        &ap_scoreboard_image->servers[process_slot][thread_slot].generation,
++        ap_my_generation);
+     ap_update_child_status_from_indexes(process_slot, thread_slot, SERVER_STARTING, NULL);
+ 
+ #ifdef HAVE_PTHREAD_KILL
+@@ -997,7 +1017,8 @@ static void create_listener_thread(thread_starter *ts)
+     if (my_info == NULL) {
+         ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
+                      "malloc: out of memory creating listener thread");
+-        clean_child_exit(APEXIT_CHILDFATAL);
++        /* Worker threads already use pchild; let the OS reclaim it. */
++        _exit(APEXIT_CHILDFATAL);
+     }
+     my_info->pid = my_child_num;
+     my_info->tid = -1; /* listener thread doesn't have a thread slot */
+@@ -1008,13 +1029,14 @@ static void create_listener_thread(thread_starter *ts)
+         ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                      "apr_thread_create: unable to create listener thread");
+         /* let the parent decide how bad this really is */
+-        clean_child_exit(APEXIT_CHILDSICK);
++        _exit(APEXIT_CHILDSICK);
+     }
+     {
+         apr_os_thread_t *listener;
+         if (apr_os_thread_get(&listener, ts->listener) == APR_SUCCESS) {
+             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+-                clean_child_exit(APEXIT_CHILDSICK);
++                /* The listener and workers may still reference pchild. */
++                _exit(APEXIT_CHILDSICK);
+             }
+             listener_os_thread = listener;
+             apr_thread_mutex_unlock(listener_lock);
+@@ -1080,6 +1102,10 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
+             if (my_info == NULL) {
+                 ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
+                              "malloc: out of memory");
++                if (threads_created) {
++                    /* Existing workers still reference pchild. */
++                    _exit(APEXIT_CHILDFATAL);
++                }
+                 clean_child_exit(APEXIT_CHILDFATAL);
+             }
+             my_info->pid = my_child_num;
+@@ -1164,10 +1190,11 @@ static void join_workers(apr_thread_t *listener, apr_thread_t **threads)
+         if (!apr_atomic_cas32(&listener_exited, 0, 0)) {
+             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
+                          "the listener thread didn't exit");
++            _exit(APEXIT_CHILDSICK);
+         }
+         else {
+             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+-                clean_child_exit(APEXIT_CHILDSICK);
++                _exit(APEXIT_CHILDSICK);
+             }
+             listener_os_thread = NULL;
+             apr_thread_mutex_unlock(listener_lock);
+@@ -1175,6 +1202,7 @@ static void join_workers(apr_thread_t *listener, apr_thread_t **threads)
+             if (rv != APR_SUCCESS) {
+                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                              "apr_thread_join: unable to join listener thread");
++                _exit(APEXIT_CHILDSICK);
+             }
+         }
+     }
+@@ -1194,6 +1222,7 @@ static void join_workers(apr_thread_t *listener, apr_thread_t **threads)
+                              "apr_thread_join: unable to join worker "
+                              "thread %d",
+                              i);
++                _exit(APEXIT_CHILDSICK);
+             }
+         }
+     }
+@@ -1212,6 +1241,7 @@ static void join_start_thread(apr_thread_t *start_thread_id)
+         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                      "apr_thread_join: unable to join the start "
+                      "thread");
++        _exit(APEXIT_CHILDSICK);
+     }
+ }
+ 
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index c419d4b..a0768ed 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -39,6 +39,38 @@
+ #include "mpm.h"
+ #include "scoreboard.h"
+ 
++#if defined(__GNUC__) || defined(__clang__)
++#define SB_READ(field) __sync_val_compare_and_swap(&(field), 0, 0)
++#define SB_WRITE(field, value) ((void)__sync_lock_test_and_set(&(field), (value)))
++#define SB_ADD(field, value) __sync_fetch_and_add(&(field), (value))
++static void sb_copy_bytes(char *dst, const char *src, apr_size_t len)
++{
++    apr_size_t i;
++    for (i = 0; i < len; ++i) {
++        dst[i] = __sync_val_compare_and_swap((char *)&src[i], 0, 0);
++    }
++}
++static void sb_store_bytes(char *dst, const char *src, apr_size_t len)
++{
++    apr_size_t i;
++    for (i = 0; i < len; ++i) {
++        (void)__sync_lock_test_and_set(&dst[i], src[i]);
++    }
++}
++#else
++#define SB_READ(field) (field)
++#define SB_WRITE(field, value) ((field) = (value))
++#define SB_ADD(field, value) ((field) += (value))
++static void sb_copy_bytes(char *dst, const char *src, apr_size_t len)
++{
++    memcpy(dst, src, len);
++}
++static void sb_store_bytes(char *dst, const char *src, apr_size_t len)
++{
++    memcpy(dst, src, len);
++}
++#endif
++
+ AP_DECLARE_DATA scoreboard *ap_scoreboard_image = NULL;
+ AP_DECLARE_DATA const char *ap_scoreboard_fname = NULL;
+ AP_DECLARE_DATA int ap_extended_status = 0;
+@@ -376,21 +408,31 @@ AP_DECLARE(int) ap_exists_scoreboard_image(void)
+ AP_DECLARE(void) ap_increment_counts(ap_sb_handle_t *sb, request_rec *r)
+ {
+     worker_score *ws;
++#ifdef HAVE_TIMES
++    struct tms current_times;
++#endif
+ 
+     if (!sb)
+         return;
+ 
+-    ws = &ap_scoreboard_image->servers[sb->child_num][sb->thread_num];
++    ws = ap_get_scoreboard_worker(sb->child_num, sb->thread_num);
++    if (!ws) {
++        return;
++    }
+ 
+ #ifdef HAVE_TIMES
+-    times(&ws->times);
++    times(&current_times);
++    SB_WRITE(ws->times.tms_utime, current_times.tms_utime);
++    SB_WRITE(ws->times.tms_stime, current_times.tms_stime);
++    SB_WRITE(ws->times.tms_cutime, current_times.tms_cutime);
++    SB_WRITE(ws->times.tms_cstime, current_times.tms_cstime);
+ #endif
+-    ws->access_count++;
+-    ws->my_access_count++;
+-    ws->conn_count++;
+-    ws->bytes_served += r->bytes_sent;
+-    ws->my_bytes_served += r->bytes_sent;
+-    ws->conn_bytes += r->bytes_sent;
++    SB_ADD(ws->access_count, 1);
++    SB_ADD(ws->my_access_count, 1);
++    SB_ADD(ws->conn_count, 1);
++    SB_ADD(ws->bytes_served, r->bytes_sent);
++    SB_ADD(ws->my_bytes_served, r->bytes_sent);
++    SB_ADD(ws->conn_bytes, r->bytes_sent);
+ }
+ 
+ int find_child_by_pid(apr_proc_t *pid)
+@@ -475,7 +517,7 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
+ 
+     if (status == SERVER_READY
+         && old_status == SERVER_STARTING) {
+-        ws->thread_num = child_num * thread_limit + thread_num;
++        SB_WRITE(ws->thread_num, child_num * thread_limit + thread_num);
+         /* The process generation is shared by all worker threads.  Only the
+          * first thread slot initializes it, avoiding concurrent writes when
+          * several threads leave SERVER_STARTING at the same time.
+@@ -486,27 +528,40 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
+     }
+ 
+     if (ap_extended_status) {
+-        ws->last_used = apr_time_now();
++        SB_WRITE(ws->last_used, apr_time_now());
+         if (status == SERVER_READY || status == SERVER_DEAD) {
+             /*
+              * Reset individual counters
+              */
+             if (status == SERVER_DEAD) {
+-                ws->my_access_count = 0L;
+-                ws->my_bytes_served = 0L;
++                SB_WRITE(ws->my_access_count, 0L);
++                SB_WRITE(ws->my_bytes_served, 0L);
+             }
+-            ws->conn_count = 0;
+-            ws->conn_bytes = 0;
++            SB_WRITE(ws->conn_count, 0);
++            SB_WRITE(ws->conn_bytes, 0);
+         }
+         if (r) {
+             conn_rec *c = r->connection;
+             const char *client = ap_get_remote_host(c, r->per_dir_config,
+                                                     REMOTE_NOLOOKUP, NULL);
+-            apr_cpystrn(ws->client, client ? client : c->remote_ip,
+-                        sizeof(ws->client));
+-            copy_request(ws->request, sizeof(ws->request), r);
+-            apr_cpystrn(ws->vhost, r->server->server_hostname,
+-                        sizeof(ws->vhost));
++            {
++                char value[sizeof(ws->client)];
++                apr_cpystrn(value, client ? client : (c->remote_ip ? c->remote_ip : ""),
++                            sizeof(value));
++                sb_store_bytes(ws->client, value, sizeof(ws->client));
++            }
++            {
++                char value[sizeof(ws->request)];
++                copy_request(value, sizeof(value), r);
++                sb_store_bytes(ws->request, value, sizeof(ws->request));
++            }
++            {
++                char value[sizeof(ws->vhost)];
++                apr_cpystrn(value, r->server->server_hostname
++                            ? r->server->server_hostname : "",
++                            sizeof(value));
++                sb_store_bytes(ws->vhost, value, sizeof(ws->vhost));
++            }
+         }
+     }
+ 
+@@ -539,10 +594,10 @@ void ap_time_process_request(ap_sb_handle_t *sbh, int status)
+     ws = &ap_scoreboard_image->servers[sbh->child_num][sbh->thread_num];
+ 
+     if (status == START_PREQUEST) {
+-        ws->start_time = apr_time_now();
++        SB_WRITE(ws->start_time, apr_time_now());
+     }
+     else if (status == STOP_PREQUEST) {
+-        ws->stop_time = apr_time_now();
++        SB_WRITE(ws->stop_time, apr_time_now());
+     }
+ }
+ 
+@@ -568,18 +623,33 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
+     if (dest == NULL || ws == NULL) {
+         return;
+     }
+-    /* Copy the changing status byte separately so the atomic accessor is
+-     * used for both reads and writes to it.
+-     */
+-    memcpy(dest, ws, offsetof(worker_score, status));
++    dest->thread_num = SB_READ(ws->thread_num);
++#if APR_HAS_THREADS
++    dest->tid = SB_READ(ws->tid);
++#endif
++    dest->pid = SB_READ(ws->pid);
++    dest->generation = SB_READ(ws->generation);
+     dest->status = AP_SCOREBOARD_STATUS_READ(ws);
+-    memcpy((char *)dest + offsetof(worker_score, status) + sizeof(ws->status),
+-           (const char *)ws + offsetof(worker_score, status)
+-               + sizeof(ws->status),
+-           sizeof(*ws) - offsetof(worker_score, status) - sizeof(ws->status));
++    dest->access_count = SB_READ(ws->access_count);
++    dest->bytes_served = SB_READ(ws->bytes_served);
++    dest->my_access_count = SB_READ(ws->my_access_count);
++    dest->my_bytes_served = SB_READ(ws->my_bytes_served);
++    dest->conn_bytes = SB_READ(ws->conn_bytes);
++    dest->conn_count = SB_READ(ws->conn_count);
++    dest->start_time = SB_READ(ws->start_time);
++    dest->stop_time = SB_READ(ws->stop_time);
++#ifdef HAVE_TIMES
++    dest->times.tms_utime = SB_READ(ws->times.tms_utime);
++    dest->times.tms_stime = SB_READ(ws->times.tms_stime);
++    dest->times.tms_cutime = SB_READ(ws->times.tms_cutime);
++    dest->times.tms_cstime = SB_READ(ws->times.tms_cstime);
++#endif
++    dest->last_used = SB_READ(ws->last_used);
++    sb_copy_bytes(dest->client, ws->client, sizeof(dest->client));
++    sb_copy_bytes(dest->request, ws->request, sizeof(dest->request));
++    sb_copy_bytes(dest->vhost, ws->vhost, sizeof(dest->vhost));
+ 
+-    /* For extra safety, NUL-terminate the strings returned, though it
+-     * should be true those last bytes are always zero anyway. */
++    /* Guarantee termination even if a concurrent writer was interrupted. */
+     dest->client[sizeof(dest->client) - 1] = '\0';
+     dest->request[sizeof(dest->request) - 1] = '\0';
+     dest->vhost[sizeof(dest->vhost) - 1] = '\0';

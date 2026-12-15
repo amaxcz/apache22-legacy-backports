@@ -1,0 +1,274 @@
+# Publishes distribution releases only from verified build artifacts and the matching main SHA.
+# A successful non-scheduled Pages run hands the selected build IDs and sanitizer status to this
+# workflow. The source archive is published separately from the pinned patched-source commit.
+name: Publish GitHub Releases (Wheezy & Precise)
+
+on:
+  workflow_dispatch:
+    inputs:
+      wheezy_run_id:
+        description: "Optional build-wheezy.yml run ID (defaults to successful run for the publishing SHA on main)"
+        required: false
+        type: string
+        default: ""
+      precise_run_id:
+        description: "Optional build-precise.yml run ID (defaults to successful run for the publishing SHA on main)"
+        required: false
+        type: string
+        default: ""
+      skip_sanitizer:
+        description: "Skip the same-SHA sanitizer gate for this manual publication"
+        required: false
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ["Publish APT Repository (gh-pages)"]
+    types: [completed]
+
+concurrency:
+  group: publish-releases-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-releases:
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the publishing revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Download the verified builds for this revision
+        id: download-builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHEEZY_RUN: ${{ inputs.wheezy_run_id }}
+          PRECISE_RUN: ${{ inputs.precise_run_id }}
+          PAGES_RUN: ${{ github.event.workflow_run.id }}
+          PAGES_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PAGES_SHA: ${{ github.event.workflow_run.head_sha }}
+          ALLOW_MISSING_SANITIZER: ${{ inputs.skip_sanitizer }}
+        shell: bash
+        run: |
+          if [ -n "$PAGES_RUN" ]; then
+            gh run download "$PAGES_RUN" -R "$GITHUB_REPOSITORY" \
+              -n "package-builds-$PAGES_ATTEMPT" -D "$RUNNER_TEMP/package-builds"
+            WHEEZY_RUN=$(cat "$RUNNER_TEMP/package-builds/wheezy.run-id")
+            PRECISE_RUN=$(cat "$RUNNER_TEMP/package-builds/precise.run-id")
+            sanitizer_status=$(cat "$RUNNER_TEMP/package-builds/sanitizer.status")
+            parent=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN" \
+              --jq '[.event, .head_branch, .head_sha, (.run_attempt|tostring), .conclusion] | @tsv')
+            IFS=$'\t' read -r parent_event parent_branch parent_sha parent_attempt parent_conclusion <<< "$parent"
+            [[ "$parent_event" == workflow_dispatch && "$parent_branch" == main &&
+               "$parent_sha" == "$PAGES_SHA" && "$parent_attempt" == "$PAGES_ATTEMPT" &&
+               "$parent_conclusion" == success ]] || {
+              echo "Package-build artifact came from an unexpected Pages workflow run." >&2
+              exit 1
+            }
+            if [[ "$sanitizer_status" =~ ^passed:[0-9]+$ ]]; then
+              :
+            elif [[ "$sanitizer_status" == skipped-manual ]]; then
+              [[ "${{ github.event.workflow_run.event }}" == workflow_dispatch ]] || {
+                echo "Only a manual Pages run may propagate a sanitizer skip." >&2
+                exit 1
+              }
+              ALLOW_MISSING_SANITIZER=true
+              export ALLOW_MISSING_SANITIZER
+            else
+              echo "Invalid or non-publishable sanitizer status: $sanitizer_status" >&2
+              exit 1
+            fi
+            export WHEEZY_RUN PRECISE_RUN
+            : "${WHEEZY_RUN:?}" "${PRECISE_RUN:?}"
+          fi
+          scripts/download-release-builds.sh
+
+      - name: Publish one release per distribution (wheezy and precise)
+        id: publish-packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          publish_suite_release() {
+            local suite="$1"
+            local distro_label="$2"
+            local src_dir="debs/${suite}"
+            local out_dir="release_assets/${suite}"
+
+            rm -rf "$out_dir"
+            mkdir -p "$out_dir"
+            find "$src_dir" -type f -name '*.deb' -exec cp -f {} "$out_dir"/ \;
+
+            local ap2_deb apu_deb ap2_ver apu_ver openssl_backports tag title
+            ap2_deb=$(ls "$out_dir"/apache2_2.2.22-*.deb | head -n 1)
+            apu_deb=$(ls "$out_dir"/libaprutil1_*.deb | head -n 1)
+            ap2_ver=$(dpkg-deb -f "$ap2_deb" Version)
+            apu_ver=$(dpkg-deb -f "$apu_deb" Version)
+            expat_backports=$(grep -c -- '-CVE-' patches/expat/series)
+            openssl_backports=$(awk 'NF && $1 !~ /^#/ { count++ } END { print count+0 }' patches/openssl/series)
+
+            tag="${suite}-${ap2_ver//+/'-'}"
+            title="${distro_label} — apache2 ${ap2_ver}"
+
+            (cd "$out_dir" && sha256sum *.deb | sort -k2 > SHA256SUMS)
+
+            printf '%s\n' \
+              "Security-hardened Apache HTTP Server 2.2.22 and APR-util packages for **${distro_label} (\`amd64\`)**." \
+              "" \
+              "- **\`apache2\`:** \`${ap2_ver}\`" \
+              "- **\`apr-util\`:** \`${apu_ver}\`" \
+              "- **ABI:** \`MODULE_MAGIC_NUMBER_MAJOR = 20051115\`, unchanged \`struct request_rec\`" \
+              "- **Static dependencies:** OpenSSL \`1.1.1zh\` (+${openssl_backports} backports), PCRE \`8.45\`, zlib \`1.4\`, Expat \`2.11.0\` (+${expat_backports} PRs) (\`-fvisibility=hidden\`, Full RELRO)" \
+              "- **APT repository:** https://apache22-legacy-backports.dont-stop-me-now.com/ (suite \`${suite}\`)" \
+              "" \
+              'Verify downloads with `sha256sum -c SHA256SUMS`.' > "notes-${suite}.md"
+
+            if gh release view "$tag" --json tagName > /dev/null 2>&1; then
+              local recorded
+              recorded=$(mktemp)
+              gh release download "$tag" -p SHA256SUMS -O "$recorded" --clobber
+              cmp "$recorded" "$out_dir/SHA256SUMS"
+              rm -f "$recorded"
+              return
+            fi
+            gh release create "$tag" "$out_dir"/* \
+              -R "${{ github.repository }}" \
+              --target "$(git rev-parse HEAD)" \
+              --title "$title" \
+              --notes-file "notes-${suite}.md"
+
+            for old_tag in $(gh release list -R "${{ github.repository }}" --limit 50 --json tagName -q ".[] | select(.tagName | startswith(\"${suite}-\")) | .tagName"); do
+              [ "$old_tag" = "$tag" ] && continue
+              gh release delete "$old_tag" -R "${{ github.repository }}" --yes --cleanup-tag || true
+            done
+
+          }
+
+          publish_suite_release "wheezy" "Debian 7 Wheezy"
+          publish_suite_release "precise" "Ubuntu 12.04 Precise"
+
+      - name: Summarize package releases
+        if: always()
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download-builds.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish-packages.outcome }}
+          SANITIZER_SKIP: ${{ inputs.skip_sanitizer }}
+        run: |
+          {
+            echo '## Distribution releases'
+            echo "- Publishing checkout revision: \`$(git rev-parse HEAD 2>/dev/null || echo unavailable)\`"
+            echo "- Build selection and sanitizer gate: \`${DOWNLOAD_OUTCOME:-not reached}\`"
+            for record in debs/wheezy.run-id debs/precise.run-id debs/sanitizer.status; do
+              if [ -f "$record" ]; then echo "- \`$record\`: \`$(cat "$record")\`"; fi
+            done
+            echo "- Explicit sanitizer skip input: \`${SANITIZER_SKIP:-false}\`"
+            echo "- Package release publication: \`${PUBLISH_OUTCOME:-not reached}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-patched-source:
+    needs: publish-releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-patched-source
+      cancel-in-progress: false
+    steps:
+      - name: Checkout the publishing revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Read the patched-source revision
+        id: source
+        run: |
+          sha=$(cat patched-source.sha)
+          case "$sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#sha}" -eq 40 ]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.source.outputs.sha }}
+          path: patched-source
+
+      - name: Publish patched Apache source archive
+        id: publish-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          source_sha=$(git -C patched-source rev-parse HEAD)
+          source_time=$(git -C patched-source show --no-patch --format=%ct "$source_sha")
+          stamp=$(date -u -d "@$source_time" +%Y%m%d.%H%M)
+          tag="patched-source-2.2.22-amaxcz.$stamp"
+          tag_ref="refs/tags/$tag"
+          prune_old_patched_source_releases() {
+            while IFS= read -r old_tag; do
+              [ -z "$old_tag" ] && continue
+              [ "$old_tag" = "$tag" ] && continue
+              gh release delete "$old_tag" -R "$GH_REPO" --yes --cleanup-tag || true
+            done < <(gh release list -R "$GH_REPO" --limit 50 --json tagName \
+              --jq '.[] | select(.tagName | startswith("patched-source-2.2.22-")) | .tagName')
+          }
+          remote_tag=$(git -C patched-source ls-remote --tags origin "$tag_ref" "$tag_ref^{}")
+          if [ -n "$remote_tag" ]; then
+            # An annotated tag has a second line for the peeled commit.
+            tagged_sha=$(printf '%s\n' "$remote_tag" | awk -v ref="$tag_ref" '
+              $2 == ref { object = $1 }
+              $2 == ref "^{}" { peeled = $1 }
+              END { print (peeled ? peeled : object) }
+            ')
+            if [ "$tagged_sha" != "$source_sha" ]; then
+              echo "::error::Tag $tag points to $tagged_sha, expected $source_sha."
+              exit 1
+            fi
+            if gh release view "$tag" --json isDraft,assets --jq \
+              'select(.isDraft == false) | [.assets[].name] | sort | join(" ")' \
+              | grep -Fxq 'SHA256SUMS apache2-2.2.22-patched-source.tar.gz'; then
+              echo "Patched source $source_sha is already published as $tag."
+              prune_old_patched_source_releases
+              exit 0
+            fi
+          fi
+
+          out_dir="$RUNNER_TEMP/patched-source-release"
+          archive="apache2-2.2.22-patched-source.tar.gz"
+          mkdir -p "$out_dir"
+          git -C patched-source archive --format=tar.gz \
+            --prefix=apache2-2.2.22-patched-source/ "$source_sha" > "$out_dir/$archive"
+          (cd "$out_dir" && sha256sum "$archive" > SHA256SUMS)
+          printf '%s\n' \
+            "Patched Apache HTTP Server 2.2.22 source tree from \`patched-source\` at \`$source_sha\`." \
+            "" \
+            'Verify the archive with `sha256sum -c SHA256SUMS`.' > "$out_dir/notes.md"
+
+          gh release create "$tag" "$out_dir/$archive" "$out_dir/SHA256SUMS" \
+            --target "$source_sha" --latest=false \
+            --title "Patched Source — apache2 2.2.22+amaxcz.$stamp" \
+            --notes-file "$out_dir/notes.md"
+          prune_old_patched_source_releases
+
+      - name: Summarize patched-source release
+        if: always()
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          PUBLISH_OUTCOME: ${{ steps.publish-source.outcome }}
+        run: |
+          {
+            echo '## Patched Apache source archive'
+            echo "- Source revision: \`${SOURCE_SHA:-unavailable}\`"
+            echo "- Archive publication: \`${PUBLISH_OUTCOME:-not reached}\`"
+            echo '- Archive and SHA256SUMS are attached to the patched-source release tag.'
+          } >> "$GITHUB_STEP_SUMMARY"

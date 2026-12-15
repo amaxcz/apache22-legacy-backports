@@ -1,0 +1,23 @@
+[package]
+name = "apache2"
+maintainer = "Aleksey Maximov <amaxcz@users.noreply.github.com>"
+version_suffix = "amaxcz"
+append_timestamp = true
+section = "httpd"
+priority = "optional"
+xz_preset = 6
+
+[apt]
+suite = "wheezy"
+suites = ["wheezy", "precise"]
+component = "main"
+architectures = ["all", "amd64"]
+origin = "apache22-legacy-backports"
+label = "Apache 2.2 Legacy Backports"
+description = "Security-hardened Apache HTTP Server 2.2.22 and APR-util packages for Debian 7 Wheezy and Ubuntu 12.04 Precise."
+base_url = "https://apache22-legacy-backports.dont-stop-me-now.com"
+homepage = "https://github.com/amaxcz/apache22-legacy-backports"
+portal_url = "https://dont-stop-me-now.com/"
+author = "Aleksey Maximov"
+author_url = "https://github.com/amaxcz"
+keep_versions = 1

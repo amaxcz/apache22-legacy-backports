@@ -1,0 +1,5 @@
+CVE-2023-49582.patch
+sys-getrandom-fallback.patch
+allocator-thread-safety.patch
+portable-offsetof.patch
+table-index-unsigned-shift.patch
