@@ -917,17 +917,29 @@ PROXY_DECLARE(int) ap_proxy_checkproxyblock(request_rec *r, proxy_server_conf *c
 {
     int j;
     apr_sockaddr_t * src_uri_addr = uri_addr;
+    if (!conf || !uri_addr) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+    if (!conf->noproxies) {
+        return OK;
+    }
     /* XXX FIXME: conf->noproxies->elts is part of an opaque structure */
     for (j = 0; j < conf->noproxies->nelts; j++) {
         struct noproxy_entry *npent = (struct noproxy_entry *) conf->noproxies->elts;
         struct apr_sockaddr_t *conf_addr = npent[j].addr;
         uri_addr = src_uri_addr;
-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                     "proxy: checking remote machine [%s] against [%s]", uri_addr->hostname, npent[j].name);
-        if ((npent[j].name && ap_strstr_c(uri_addr->hostname, npent[j].name))
-            || npent[j].name[0] == '*') {
+        if (uri_addr->hostname && npent[j].name) {
+            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                         "proxy: checking remote machine [%s] against [%s]", uri_addr->hostname, npent[j].name);
+        }
+        if (npent[j].name &&
+            (npent[j].name[0] == '*'
+             || (uri_addr->hostname &&
+                 ap_strstr_c(uri_addr->hostname, npent[j].name)))) {
             ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,
-                         "proxy: connect to remote machine %s blocked: name %s matched", uri_addr->hostname, npent[j].name);
+                         "proxy: connect to remote machine %s blocked: name %s matched",
+                         uri_addr->hostname ? uri_addr->hostname : "unknown",
+                         npent[j].name);
             return HTTP_FORBIDDEN;
         }
         while (conf_addr) {
@@ -935,13 +947,18 @@ PROXY_DECLARE(int) ap_proxy_checkproxyblock(request_rec *r, proxy_server_conf *c
             while (uri_addr) {
                 char *conf_ip;
                 char *uri_ip;
-                apr_sockaddr_ip_get(&conf_ip, conf_addr);
-                apr_sockaddr_ip_get(&uri_ip, uri_addr);
+                if (apr_sockaddr_ip_get(&conf_ip, conf_addr) != APR_SUCCESS
+                    || apr_sockaddr_ip_get(&uri_ip, uri_addr) != APR_SUCCESS) {
+                    uri_addr = uri_addr->next;
+                    continue;
+                }
                 ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                              "proxy: ProxyBlock comparing %s and %s", conf_ip, uri_ip);
                 if (!apr_strnatcasecmp(conf_ip, uri_ip)) {
                     ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,
-                                 "proxy: connect to remote machine %s blocked: IP %s matched", uri_addr->hostname, conf_ip);
+                                 "proxy: connect to remote machine %s blocked: IP %s matched",
+                                 uri_addr->hostname ? uri_addr->hostname : "unknown",
+                                 conf_ip);
                     return HTTP_FORBIDDEN;
                 }
                 uri_addr = uri_addr->next;

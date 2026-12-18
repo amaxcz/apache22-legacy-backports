@@ -1193,7 +1193,8 @@ static proxy_worker *find_best_byrequests(proxy_balancer *balancer,
                 /* Take into calculation only the workers that are
                  * not in error state or not disabled.
                  */
-                if (PROXY_WORKER_IS_USABLE(worker)) {
+                if (PROXY_WORKER_IS_USABLE(worker)
+                    && worker->s->lbfactor > 0) {
                     worker->s->lbstatus += worker->s->lbfactor;
                     total_factor += worker->s->lbfactor;
                     if (!mycandidate || worker->s->lbstatus > mycandidate->s->lbstatus)
@@ -1275,7 +1276,8 @@ static proxy_worker *find_best_bytraffic(proxy_balancer *balancer,
                 /* Take into calculation only the workers that are
                  * not in error state or not disabled.
                  */
-                if (PROXY_WORKER_IS_USABLE(worker)) {
+                if (PROXY_WORKER_IS_USABLE(worker)
+                    && worker->s->lbfactor > 0) {
                     mytraffic = (PROXY_SHARED_READ(worker->s->transferred)/worker->s->lbfactor) +
                                 (PROXY_SHARED_READ(worker->s->read)/worker->s->lbfactor);
                     if (!mycandidate || mytraffic < curmin) {
@@ -1348,7 +1350,8 @@ static proxy_worker *find_best_bybusyness(proxy_balancer *balancer,
                 /* Take into calculation only the workers that are
                  * not in error state or not disabled.
                  */
-                if (PROXY_WORKER_IS_USABLE(worker)) {
+                if (PROXY_WORKER_IS_USABLE(worker)
+                    && worker->s->lbfactor > 0) {
 
                     worker->s->lbstatus += worker->s->lbfactor;
                     total_factor += worker->s->lbfactor;

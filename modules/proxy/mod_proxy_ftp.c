@@ -1695,14 +1695,24 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
         tms.tm_sec  = atoi(time_val.ss);
 #ifdef HAVE_TIMEGM /* Does system have timegm()? */
         mtime = timegm(&tms);
-        mtime *= APR_USEC_PER_SEC;
+        if (mtime == (apr_time_t)-1) {
+            mtime = 0L;
+        }
+        else {
+            mtime *= APR_USEC_PER_SEC;
+        }
 #elif HAVE_GMTOFF /* does struct tm have a member tm_gmtoff? */
                 /* mktime will subtract the local timezone, which is not what we want.
          * Add it again because the MDTM string is GMT
          */
         mtime = mktime(&tms);
-        mtime += tms.tm_gmtoff;
-        mtime *= APR_USEC_PER_SEC;
+        if (mtime == (apr_time_t)-1) {
+            mtime = 0L;
+        }
+        else {
+            mtime += tms.tm_gmtoff;
+            mtime *= APR_USEC_PER_SEC;
+        }
 #else
         mtime = 0L;
 #endif

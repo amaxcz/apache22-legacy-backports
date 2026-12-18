@@ -17,6 +17,9 @@
 #include "ajp_header.h"
 #include "ajp.h"
 #include "util_script.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 
 static const char *response_trans_headers[] = {
     "Content-Type",
@@ -394,9 +397,18 @@ static apr_status_t ajp_marshal_into_msgb(ajp_msg_t *msg,
         if ((envvar = ap_proxy_ssl_val(r->pool, r->server, r->connection, r,
                                        AJP13_SSL_KEY_SIZE_INDICATOR))
             && envvar[0]) {
+            char *end;
+            long key_size;
+
+            errno = 0;
+            key_size = strtol(envvar, &end, 10);
+            if (errno == ERANGE || end == envvar || *end != '\0'
+                || key_size < 0 || key_size > USHRT_MAX) {
+                return APR_EGENERAL;
+            }
 
             if (ajp_msg_append_uint8(msg, SC_A_SSL_KEY_SIZE)
-                || ajp_msg_append_uint16(msg, (unsigned short) atoi(envvar))) {
+                || ajp_msg_append_uint16(msg, (unsigned short) key_size)) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                              "Error ajp_marshal_into_msgb - "
                              "Error appending the SSL key size");
