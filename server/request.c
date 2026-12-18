@@ -1261,6 +1261,10 @@ AP_DECLARE(int) ap_location_walk(request_rec *r)
 
 
     entry_uri = r->uri;
+    if (!entry_uri) {
+        r->status = HTTP_INTERNAL_SERVER_ERROR;
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     if (sconf->merge_slashes == AP_CORE_CONFIG_OFF &&
         ap_strstr_c(entry_uri, "//")) {
         char *normalized_uri = apr_pstrdup(r->pool, entry_uri);
@@ -1697,6 +1701,11 @@ AP_DECLARE(request_rec *) ap_sub_req_method_uri(const char *method,
     /* would be nicer to pass "method" to ap_set_sub_req_protocol */
     rnew->method = method;
     rnew->method_number = ap_method_number_of(method);
+
+    if (!new_uri || (!r->uri && new_uri[0] != '/')) {
+        rnew->status = HTTP_INTERNAL_SERVER_ERROR;
+        return rnew;
+    }
 
     if (new_uri[0] == '/') {
         ap_parse_uri(rnew, new_uri);

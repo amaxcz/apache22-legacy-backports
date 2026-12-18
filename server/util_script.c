@@ -719,9 +719,10 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
 {
     struct vastrs *strs = (struct vastrs*) pvastrs;
     const char *p;
+    apr_size_t remaining;
     int t;
 
-    if (!strs->curpos || !*strs->curpos) {
+    if (len <= 0 || !strs->curpos || !*strs->curpos) {
         w[0] = '\0';
         return 0;
     }
@@ -730,10 +731,12 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
         ++p;
     else
         p = ap_strchr_c(strs->curpos, '\0');
-    t = p - strs->curpos;
-    if (t > len)
-        t = len;
-    strncpy (w, strs->curpos, t);
+    remaining = (apr_size_t)(p - strs->curpos);
+    if (remaining > (apr_size_t)len) {
+        remaining = (apr_size_t)len;
+    }
+    t = (int)remaining;
+    memcpy(w, strs->curpos, remaining);
     w[t] = '\0';
     if (!strs->curpos[t]) {
         ++strs->arg;

@@ -820,6 +820,11 @@ static int fix_hostname(request_rec *r, const char *host_header,
 
     src = host_header ? host_header : r->hostname;
 
+    if (!src) {
+        r->status = HTTP_BAD_REQUEST;
+        return is_v6literal;
+    }
+
     /* According to RFC 2616, Host header field CAN be blank */
     if (!*src) {
         return is_v6literal;

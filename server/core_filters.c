@@ -637,6 +637,9 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                     eblock = APR_BLOCK_READ;
                     break;
                 }
+                if (rv != APR_SUCCESS) {
+                    return rv;
+                }
                 eblock = APR_NONBLOCK_READ;
                 if (n) {
                     if (!fd) {
