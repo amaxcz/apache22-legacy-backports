@@ -1685,7 +1685,10 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
 
 static request_rec *ssi_main_request(request_rec *r)
 {
-    return r->main ? r->main : r;
+    while (r->main) {
+        r = r->main;
+    }
+    return r;
 }
 
 static int ssi_count_subrequest(request_rec *r)
@@ -1750,13 +1753,16 @@ static void ssi_destroy_include_subreq(request_rec *parent, request_rec *sub)
     /* Nested SSI handlers share the base environment table. Copy it into
      * the base pool before destroying the subrequest pool, preserving any
      * variables set by the included document without retaining that pool. */
-    if (base_req->subprocess_env &&
-        sub->subprocess_env == base_req->subprocess_env) {
-        apr_table_t *old_env = base_req->subprocess_env;
+    if (parent->subprocess_env &&
+        sub->subprocess_env == parent->subprocess_env) {
+        apr_table_t *old_env = parent->subprocess_env;
         apr_table_t *new_env = apr_table_copy(base_req->pool, old_env);
-        base_req->subprocess_env = new_env;
-        if (parent->subprocess_env == old_env) {
-            parent->subprocess_env = new_env;
+        request_rec *ancestor;
+
+        for (ancestor = parent; ancestor; ancestor = ancestor->main) {
+            if (ancestor->subprocess_env == old_env) {
+                ancestor->subprocess_env = new_env;
+            }
         }
     }
     ap_destroy_sub_req(sub);
