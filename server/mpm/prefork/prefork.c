@@ -100,7 +100,7 @@ static int ap_daemons_limit=0;      /* MaxClients */
 static int server_limit = DEFAULT_SERVER_LIMIT;
 static int first_server_limit = 0;
 static int changed_limit_at_restart;
-static int mpm_state = AP_MPMQ_STARTING;
+static volatile sig_atomic_t mpm_state = AP_MPMQ_STARTING;
 static ap_pod_t *pod;
 
 /*
@@ -139,7 +139,7 @@ int tpf_child = 0;
 char tpf_server_name[INETD_SERVNAME_LENGTH+1];
 #endif /* TPF */
 
-static volatile int die_now = 0;
+static volatile sig_atomic_t die_now = 0;
 
 #ifdef GPROF
 /*
@@ -326,15 +326,14 @@ int reap_children(int *exitcode, apr_exit_why_e *status)
 
 static void just_die(int sig)
 {
-    clean_child_exit(0);
+    mpm_state = AP_MPMQ_STOPPING;
+    die_now = 1;
 }
 
 static void stop_listening(int sig)
 {
     mpm_state = AP_MPMQ_STOPPING;
-    ap_close_listeners();
-
-    /* For a graceful stop, we want the child to exit when done */
+    /* Return to the main loop, which exits without unsafe signal work. */
     die_now = 1;
 }
 
