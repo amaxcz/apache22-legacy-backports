@@ -226,9 +226,17 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
                 }
                 break;
             case REGEX_MATCH:
-                if (ap_regexec(provider->match.regex, str, 0, NULL, 0)
-                    == AP_REG_NOMATCH) {
-                    match = 0;
+                {
+                    int rc = ap_regexec(provider->match.regex, str,
+                                        0, NULL, 0);
+                    if (rc != 0) {
+                        if (rc != AP_REG_NOMATCH) {
+                            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                          "filter regex evaluation failed (%d)",
+                                          rc);
+                        }
+                        match = 0;
+                    }
                 }
                 break;
             case INT_EQ:

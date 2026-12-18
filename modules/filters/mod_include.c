@@ -920,6 +920,7 @@ static APR_INLINE int re_check(include_ctx_t *ctx, const char *string,
                                const char *rexp)
 {
     ap_regex_t *compiled;
+    int rc;
     backref_t *re = ctx->intern->re;
 
     compiled = ap_pregcomp(ctx->dpool, rexp, AP_REG_EXTENDED);
@@ -936,10 +937,15 @@ static APR_INLINE int re_check(include_ctx_t *ctx, const char *string,
     re->source = apr_pstrdup(ctx->pool, string);
     re->rexp = apr_pstrdup(ctx->pool, rexp);
     re->nsub = compiled->re_nsub;
-    re->have_match = !ap_regexec(compiled, string, AP_MAX_REG_MATCH, 
-                                 re->match, 0);
+    rc = ap_regexec(compiled, string, AP_MAX_REG_MATCH, re->match, 0);
+    re->have_match = !rc;
 
     ap_pregfree(ctx->dpool, compiled);
+    if (rc && rc != AP_REG_NOMATCH) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, ctx->intern->r,
+                      "Error evaluating SSI regular expression");
+        return -1;
+    }
     return re->have_match;
 }
 
@@ -1417,6 +1423,10 @@ static int parse_expr(include_ctx_t *ctx, const char *expr, int *was_error)
             if (current->right->token.type == TOKEN_RE) {
                 current->value = re_check(ctx, current->left->token.value,
                                           current->right->token.value);
+                if (current->value < 0) {
+                    *was_error = 1;
+                    return 0;
+                }
                 --regex;
             }
             else {

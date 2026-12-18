@@ -453,8 +453,10 @@ static apr_status_t deflate_ctx_cleanup(void *data)
 {
     deflate_ctx *ctx = (deflate_ctx *)data;
 
-    if (ctx)
+    if (ctx && ctx->libz_end_func) {
         ctx->libz_end_func(&ctx->stream);
+        ctx->libz_end_func = NULL;
+    }
     return APR_SUCCESS;
 }
 
@@ -687,8 +689,11 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
 
             ctx->stream.avail_in = 0; /* should be zero already anyway */
             /* flush the remaining data from the zlib buffers */
-            flush_libz_buffer(ctx, c, f->c->bucket_alloc, deflate, Z_FINISH,
-                              NO_UPDATE_CRC);
+            zRC = flush_libz_buffer(ctx, c, f->c->bucket_alloc, deflate,
+                                    Z_FINISH, NO_UPDATE_CRC);
+            if (zRC != Z_STREAM_END) {
+                return APR_EGENERAL;
+            }
 
             buf = apr_palloc(r->pool, VALIDATION_SIZE);
             putLong((unsigned char *)&buf[0], ctx->crc);
@@ -728,9 +733,7 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
                                 : "-");
             }
 
-            deflateEnd(&ctx->stream);
-            /* No need for cleanup any longer */
-            apr_pool_cleanup_kill(r->pool, ctx, deflate_ctx_cleanup);
+            apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
 
             /* Remove EOS from the old list, and insert into the new. */
             APR_BUCKET_REMOVE(e);
@@ -773,7 +776,12 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
         }
 
         /* read */
-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+        {
+            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
+        }
 
         /* This crc32 function is from zlib. */
         ctx->crc = crc32(ctx->crc, (const Bytef *)data, len);
@@ -917,6 +925,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         /* initialize deflate output buffer */
         ctx->stream.next_out = ctx->buffer;
         ctx->stream.avail_out = c->bufferSize;
+        ctx->libz_end_func = inflateEnd;
+        apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
+                                  apr_pool_cleanup_null);
 
         apr_brigade_cleanup(ctx->bb);
     }
@@ -931,8 +942,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
 
         if (rv != APR_SUCCESS) {
-            /* What about APR_EAGAIN errors? */
-            inflateEnd(&ctx->stream);
+            if (!APR_STATUS_IS_EAGAIN(rv)) {
+                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+            }
             return rv;
         }
 
@@ -945,7 +957,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
             /* If we actually see the EOS, that means we screwed up! */
             if (APR_BUCKET_IS_EOS(bkt)) {
-                inflateEnd(&ctx->stream);
+                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                 return APR_EGENERAL;
             }
 
@@ -953,7 +965,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 apr_bucket *tmp_heap;
                 zRC = inflate(&(ctx->stream), Z_SYNC_FLUSH);
                 if (zRC != Z_OK) {
-                    inflateEnd(&ctx->stream);
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                     return APR_EGENERAL;
                 }
 
@@ -962,7 +974,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
  
                 ctx->inflate_total += len;
                 if (inflate_limit && ctx->inflate_total > inflate_limit) { 
-                    inflateEnd(&ctx->stream);
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                     ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r, 
                             "Inflated content length of %" APR_OFF_T_FMT
                             " is larger than the configured limit"
@@ -984,7 +996,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             }
 
             /* read */
-            apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
+            rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
 
             /* pass through zlib inflate. */
             ctx->stream.next_in = (unsigned char *)data;
@@ -1000,7 +1015,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
                       ctx->inflate_total += len;
                       if (inflate_limit && ctx->inflate_total > inflate_limit) { 
-                          inflateEnd(&ctx->stream);
+                          apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                           ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
                                   "Inflated content length of %" APR_OFF_T_FMT
                                   " is larger than the configured limit"
@@ -1010,7 +1025,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                       }
 
                       if (!check_ratio(r, ctx, dc)) {
-                          inflateEnd(&ctx->stream);
+                          apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                           ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r, 
                                   "Inflated content ratio is larger than the "
                                   "configured limit %i by %i time(s)",
@@ -1032,7 +1047,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 }
 
                 if (zRC != Z_OK) {
-                    inflateEnd(&ctx->stream);
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                     return APR_EGENERAL;
                 }
             }
@@ -1057,24 +1072,24 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                     unsigned long compCRC, compLen;
                     compCRC = getLong(ctx->stream.next_in);
                     if (ctx->crc != compCRC) {
-                        inflateEnd(&ctx->stream);
+                        apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                         return APR_EGENERAL;
                     }
                     ctx->stream.next_in += 4;
                     compLen = getLong(ctx->stream.next_in);
-                    if (ctx->stream.total_out != compLen) {
-                        inflateEnd(&ctx->stream);
+                    if ((ctx->stream.total_out & 0xffffffffUL) != compLen) {
+                        apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                         return APR_EGENERAL;
                     }
                 }
                 else {
                     /* FIXME: We need to grab the 8 verification bytes
                      * from the wire! */
-                    inflateEnd(&ctx->stream);
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                     return APR_EGENERAL;
                 }
 
-                inflateEnd(&ctx->stream);
+                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
 
                 eos = apr_bucket_eos_create(f->c->bucket_alloc);
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, eos);
@@ -1237,8 +1252,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
              * fails, whereas in the deflate case you can empty a filled output
              * buffer and call it again until no more output can be created.
              */
-            flush_libz_buffer(ctx, c, f->c->bucket_alloc, inflate, Z_SYNC_FLUSH,
-                              UPDATE_CRC);
+            zRC = flush_libz_buffer(ctx, c, f->c->bucket_alloc, inflate,
+                                    Z_SYNC_FLUSH, UPDATE_CRC);
+            if (zRC != Z_OK && zRC != Z_STREAM_END) {
+                return APR_EGENERAL;
+            }
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                           "Zlib: Inflated %ld to %ld : URL %s",
                           ctx->stream.total_in, ctx->stream.total_out, r->uri);
@@ -1253,7 +1271,7 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                 }
                 ctx->validation_buffer += VALIDATION_SIZE / 2;
                 compLen = getLong(ctx->validation_buffer);
-                if (ctx->stream.total_out != compLen) {
+                if ((ctx->stream.total_out & 0xffffffffUL) != compLen) {
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                                   "Zlib: Length of inflated stream invalid");
                     return APR_EGENERAL;
@@ -1265,9 +1283,7 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                 return APR_EGENERAL;
             }
 
-            inflateEnd(&ctx->stream);
-            /* No need for cleanup any longer */
-            apr_pool_cleanup_kill(r->pool, ctx, deflate_ctx_cleanup);
+            apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
 
             /* Remove EOS from the old list, and insert into the new. */
             APR_BUCKET_REMOVE(e);
@@ -1311,7 +1327,12 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
         }
 
         /* read */
-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+        {
+            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
+        }
 
         /* first bucket contains zlib header */
         if (!ctx->inflate_init++) {
@@ -1340,8 +1361,12 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                 len -= 10 ;
            }
            if (zlib_flags & EXTRA_FIELD) {
-               unsigned int bytes = (unsigned int)(data[0]);
-               bytes += ((unsigned int)(data[1])) << 8;
+               unsigned int bytes;
+               if (len < 2) {
+                   return APR_EGENERAL;
+               }
+               bytes = (unsigned int)(unsigned char)data[0];
+               bytes += ((unsigned int)(unsigned char)data[1]) << 8;
                bytes += 2;
                if (len < bytes) {
                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -1353,14 +1378,33 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                len -= bytes;
            }
            if (zlib_flags & ORIG_NAME) {
-               while (len-- && *data++);
+               while (len > 0 && *data) {
+                   len--;
+                   data++;
+               }
+               if (len == 0) {
+                   return APR_EGENERAL;
+               }
+               len--;
+               data++;
            }
            if (zlib_flags & COMMENT) {
-               while (len-- && *data++);
+               while (len > 0 && *data) {
+                   len--;
+                   data++;
+               }
+               if (len == 0) {
+                   return APR_EGENERAL;
+               }
+               len--;
+               data++;
            }
            if (zlib_flags & HEAD_CRC) {
-                len -= 2;
-                data += 2;
+               if (len < 2) {
+                   return APR_EGENERAL;
+               }
+               len -= 2;
+               data += 2;
            }
         }
 
