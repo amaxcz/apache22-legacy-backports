@@ -857,13 +857,19 @@ static int magic_process(request_rec *r)
      * try looking at the first HOWMANY bytes
      */
     nbytes = sizeof(buf) - 1;
-    if ((result = apr_file_read(fd, (char *) buf, &nbytes)) != APR_SUCCESS) {
+    result = apr_file_read(fd, (char *) buf, &nbytes);
+    if (result != APR_SUCCESS &&
+        !(APR_STATUS_IS_EOF(result) && nbytes == 0)) {
         (void) apr_file_close(fd);
         ap_log_rerror(APLOG_MARK, APLOG_ERR, result, r,
                     MODNAME ": read failed: %s", r->filename);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
     (void) apr_file_close(fd);
+
+    if (APR_STATUS_IS_EOF(result) && nbytes == 0) {
+        return DECLINED;
+    }
 
     if (nbytes == 0) {
         return DECLINED;

@@ -230,7 +230,7 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
         }
 
         if (w[0] == '\0') {
-            return OK;
+            break;
         }
 
         /* if we see a bogus header don't ignore it. Shout and scream */

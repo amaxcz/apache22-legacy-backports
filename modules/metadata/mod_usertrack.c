@@ -54,6 +54,8 @@
 #include "apr.h"
 #include "apr_lib.h"
 #include "apr_strings.h"
+#include <errno.h>
+#include <limits.h>
 
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -302,16 +304,26 @@ static const char *set_cookie_exp(cmd_parms *parms, void *dummy,
                                   const char *arg)
 {
     cookie_log_state *cls;
-    time_t factor, modifier = 0;
-    time_t num = 0;
-    char *word;
+    apr_int64_t factor, modifier = 0;
+    apr_int64_t num;
+    char *word, *end;
 
     cls  = ap_get_module_config(parms->server->module_config,
                                 &usertrack_module);
     /* The simple case first - all numbers (we assume) */
-    if (apr_isdigit(arg[0]) && apr_isdigit(arg[strlen(arg) - 1])) {
-        cls->expires = atol(arg);
-        return NULL;
+    if (apr_isdigit((unsigned char)arg[0])) {
+        errno = 0;
+        num = apr_strtoi64(arg, &end, 10);
+        if (errno) {
+            return "bad expires code, numeric value is out of range";
+        }
+        if (!*end) {
+            if (num > INT_MAX) {
+                return "bad expires code, numeric value is out of range";
+            }
+            cls->expires = (int)num;
+            return NULL;
+        }
     }
 
     /*
@@ -328,9 +340,9 @@ static const char *set_cookie_exp(cmd_parms *parms, void *dummy,
     /* {<num> <type>}* */
     while (word[0]) {
         /* <num> */
-        if (apr_isdigit(word[0]))
-            num = atoi(word);
-        else
+        errno = 0;
+        num = apr_strtoi64(word, &end, 10);
+        if (errno || end == word || *end || num < 0)
             return "bad expires code, numeric value expected.";
 
         /* <type> */
@@ -356,7 +368,10 @@ static const char *set_cookie_exp(cmd_parms *parms, void *dummy,
         else
             return "bad expires code, unrecognized type";
 
-        modifier = modifier + factor * num;
+        if (num && factor > (INT_MAX - modifier) / num) {
+            return "bad expires code, duration is out of range";
+        }
+        modifier += factor * num;
 
         /* next <num> */
         word = ap_getword_conf(parms->pool, &arg);
