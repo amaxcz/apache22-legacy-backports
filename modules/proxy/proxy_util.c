@@ -509,11 +509,7 @@ PROXY_DECLARE(int) ap_proxyerror(request_rec *r, int statuscode, const char *mes
 {
     apr_table_setn(r->notes, "error-notes",
     apr_pstrcat(r->pool,
-        "The proxy server could not handle the request "
-        "<em><a href=\"", ap_escape_html(r->pool, r->uri),
-        "\">", ap_escape_html(r->pool, r->method),
-        "&nbsp;",
-        ap_escape_html(r->pool, r->uri), "</a></em>.<p>\n"
+        "The proxy server could not handle the request<p>"
         "Reason: <strong>",
         ap_escape_html(r->pool, message),
         "</strong></p>", NULL));
@@ -2071,9 +2067,9 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
 
     /* we break the URL into host, port, uri */
     if (APR_SUCCESS != apr_uri_parse(p, *url, uri)) {
-        return ap_proxyerror(r, HTTP_BAD_REQUEST,
-                             apr_pstrcat(p,"URI cannot be parsed: ", *url,
-                                         NULL));
+        ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                      "URI cannot be parsed: %s", *url);
+        return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI cannot be parsed");
     }
     if (!uri->port) {
         uri->port = apr_uri_port_of_scheme(uri->scheme);
