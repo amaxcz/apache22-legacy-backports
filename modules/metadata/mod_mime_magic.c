@@ -784,14 +784,14 @@ static int magic_rsl_to_request(request_rec *r)
     }
 
     /* save the info in the request record */
-    if (state == rsl_subtype || state == rsl_encoding ||
+    if (state == rsl_subtype || state == rsl_separator ||
         state == rsl_encoding) {
         char *tmp;
         tmp = rsl_strdup(r, type_frag, type_pos, type_len);
         /* XXX: this could be done at config time I'm sure... but I'm
          * confused by all this magic_rsl stuff. -djg */
         ap_content_type_tolower(tmp);
-        ap_set_content_type_ex(r, tmp, 1);
+        ap_set_content_type_ex(r, tmp, 0);
     }
     if (state == rsl_encoding) {
         char *tmp;
@@ -1330,6 +1330,7 @@ static char *getstr(server_rec *serv, register char *s, register char *p,
             switch (c = *s++) {
 
             case '\0':
+                --s;
                 goto out;
 
             default:
@@ -2190,12 +2191,13 @@ static int uncompress(request_rec *r, int method,
     if ((rv = create_uncompress_child(&parm, sub_context, &pipe_out)) != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                     MODNAME ": couldn't spawn uncompress process: %s", r->uri);
+        apr_pool_destroy(sub_context);
         return -1;
     }
 
     *newch = (unsigned char *) apr_palloc(r->pool, n);
     rv = apr_file_read(pipe_out, *newch, &n);
-    if (n == 0) {
+    if ((rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) || n == 0) {
         apr_pool_destroy(sub_context);
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
             MODNAME ": read failed from uncompress of %s", r->filename);
@@ -2330,7 +2332,8 @@ static int revision_suffix(request_rec *r)
 
     /* extract content type/encoding/language from sub-request */
     if (sub->content_type) {
-        ap_set_content_type_ex(r, apr_pstrdup(r->pool, sub->content_type), 1);
+        ap_set_content_type_ex(r, apr_pstrdup(r->pool, sub->content_type),
+                               AP_REQUEST_IS_TRUSTED_CT(sub));
 #if MIME_MAGIC_DEBUG
         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                     MODNAME ": subrequest %s got %s",

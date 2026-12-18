@@ -54,6 +54,9 @@
  *
  */
 
+#include <errno.h>
+#include <limits.h>
+
 #include "apr.h"
 #include "apr_strings.h"
 #include "apr_lib.h"
@@ -73,42 +76,36 @@ static ap_version_t httpd_version;
 /*
  * compare the supplied version with the core one
  */
-static int compare_version(char *version_string, const char **error)
+static int compare_version(const char *version_string, const char **error)
 {
-    char *p = version_string, *ep;
+    const char *p = version_string;
     int version[3] = {0, 0, 0};
-    int c = 0;
+    int c;
 
     *error = "Version appears to be invalid. It must have the format "
              "major[.minor[.patch]] where major, minor and patch are "
              "numbers.";
 
-    if (!apr_isdigit(*p)) {
-        return 0;
-    }
+    for (c = 0; c < 3; ++c) {
+        char *end;
+        apr_int64_t number;
 
-    /* parse supplied version */
-    ep = version_string + strlen(version_string);
-    while (p <= ep && c < 3) {
-        if (*p == '.') {
-            *p = '\0';
+        if (*p < '0' || *p > '9') {
+            return 0;
         }
-
-        if (!*p) {
-            version[c++] = atoi(version_string);
-            version_string = ++p;
-            continue;
+        errno = 0;
+        number = apr_strtoi64(p, &end, 10);
+        if (errno || number < 0 || number > INT_MAX) {
+            return 0;
         }
-
-        if (!apr_isdigit(*p)) {
+        version[c] = (int)number;
+        if (!*end) {
             break;
         }
-
-        ++p;
-    }
-
-    if (p < ep) { /* syntax error */
-        return 0;
+        if (*end != '.' || c == 2) {
+            return 0;
+        }
+        p = end + 1;
     }
 
     *error = NULL;
@@ -160,10 +157,12 @@ static int match_version(apr_pool_t *pool, char *version_string,
                             httpd_version.patch,
                             httpd_version.add_string);
 
-    rc = !ap_regexec(compiled, to_match, 0, NULL, 0);
-
+    rc = ap_regexec(compiled, to_match, 0, NULL, 0);
     ap_pregfree(pool, compiled);
-    return rc;
+    if (rc != 0 && rc != AP_REG_NOMATCH) {
+        *error = "Unable to execute regular expression";
+    }
+    return rc == 0;
 }
 
 /*

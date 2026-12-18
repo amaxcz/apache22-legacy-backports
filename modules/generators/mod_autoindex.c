@@ -423,10 +423,19 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
             }
         }
         else if (!strncasecmp(w, "IconWidth=", 10)) {
+            char *endp;
+            apr_int64_t size;
+
             if (action == '-') {
                 return "Cannot combine '-' with IconWidth=n";
             }
-            d_cfg->icon_width = atoi(&w[10]);
+            errno = 0;
+            size = apr_strtoi64(&w[10], &endp, 10);
+            if (errno || !apr_isdigit((unsigned char)w[10]) || *endp ||
+                size < 0 || size > INT_MAX) {
+                return "IconWidth value must be between 0 and INT_MAX";
+            }
+            d_cfg->icon_width = (int)size;
         }
         else if (!strcasecmp(w, "IconHeight")) {
             if (action != '-') {
@@ -437,10 +446,19 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
             }
         }
         else if (!strncasecmp(w, "IconHeight=", 11)) {
+            char *endp;
+            apr_int64_t size;
+
             if (action == '-') {
                 return "Cannot combine '-' with IconHeight=n";
             }
-            d_cfg->icon_height = atoi(&w[11]);
+            errno = 0;
+            size = apr_strtoi64(&w[11], &endp, 10);
+            if (errno || !apr_isdigit((unsigned char)w[11]) || *endp ||
+                size < 0 || size > INT_MAX) {
+                return "IconHeight value must be between 0 and INT_MAX";
+            }
+            d_cfg->icon_height = (int)size;
         }
         else if (!strcasecmp(w, "NameWidth")) {
             if (action != '-') {
@@ -454,16 +472,21 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
             if (action == '-') {
                 return "Cannot combine '-' with NameWidth=n";
             }
-            if (w[10] == '*') {
+            if (!strcmp(&w[10], "*")) {
                 d_cfg->name_adjust = K_ADJUST;
             }
             else {
-                int width = atoi(&w[10]);
+                char *endp = NULL;
+                apr_int64_t width;
 
-                if (width && (width < 5)) {
+                errno = 0;
+                width = apr_strtoi64(&w[10], &endp, 10);
+
+                if (errno || !apr_isdigit((unsigned char)w[10]) || *endp
+                    || width < 5 || width > INT_MAX) {
                     return "NameWidth value must be greater than 5";
                 }
-                d_cfg->name_width = width;
+                d_cfg->name_width = (int)width;
                 d_cfg->name_adjust = K_NOADJUST;
             }
         }
@@ -479,16 +502,21 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
             if (action == '-') {
                 return "Cannot combine '-' with DescriptionWidth=n";
             }
-            if (w[17] == '*') {
+            if (!strcmp(&w[17], "*")) {
                 d_cfg->desc_adjust = K_ADJUST;
             }
             else {
-                int width = atoi(&w[17]);
+                char *endp = NULL;
+                apr_int64_t width;
 
-                if (width && (width < 12)) {
+                errno = 0;
+                width = apr_strtoi64(&w[17], &endp, 10);
+
+                if (errno || !apr_isdigit((unsigned char)w[17]) || *endp
+                    || width < 12 || width > INT_MAX) {
                     return "DescriptionWidth value must be greater than 12";
                 }
-                d_cfg->desc_width = width;
+                d_cfg->desc_width = (int)width;
                 d_cfg->desc_adjust = K_NOADJUST;
             }
         }

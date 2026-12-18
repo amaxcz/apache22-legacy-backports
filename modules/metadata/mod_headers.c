@@ -327,7 +327,7 @@ static char *parse_format_tag(apr_pool_t *p, format_tag *tag, const char **sa)
         return NULL;
     }
 
-    tag->arg = '\0';
+    tag->arg = NULL;
     /* grab the argument if there is one */
     if (*s == '{') {
         ++s;
@@ -559,30 +559,88 @@ static char* process_tags(header_entry *hdr, request_rec *r)
 static const char *process_regexp(header_entry *hdr, const char *value,
                                   apr_pool_t *pool)
 {
-    unsigned int nmatch = 10;
-    ap_regmatch_t pmatch[10];
-    const char *subs;
-    const char *remainder;
-    char *ret;
-    int diffsz;
-    if (ap_regexec(hdr->regex, value, nmatch, pmatch, 0)) {
-        /* no match, nothing to do */
+    ap_regmatch_t matches[10];
+    apr_size_t remaining = strlen(value);
+    apr_size_t limit = remaining > 1048576 ? remaining : 1048576;
+    apr_size_t size = 0;
+    apr_array_header_t *parts = NULL;
+    const char *cursor = value;
+    int flags = 0;
+    unsigned int edits = 0;
+    struct iovec tail;
+
+    while (edits < 65536) {
+        const char *substitution;
+        apr_size_t start, end, len;
+        struct iovec *part;
+        int rc = ap_regexec(hdr->regex, cursor, 10, matches, flags);
+
+        if (rc == AP_REG_NOMATCH) {
+            break;
+        }
+        if (rc || matches[0].rm_so < 0 || matches[0].rm_eo < matches[0].rm_so
+            || (apr_size_t)matches[0].rm_eo > remaining) {
+            return NULL;
+        }
+
+        substitution = ap_pregsub(pool, hdr->subs, cursor, 10, matches);
+        if (!substitution) {
+            return NULL;
+        }
+        start = matches[0].rm_so;
+        end = matches[0].rm_eo;
+        len = strlen(substitution);
+        if (start > limit - size || len > limit - size - start) {
+            return NULL;
+        }
+        if (!parts) {
+            parts = apr_array_make(pool, 8, sizeof(struct iovec));
+        }
+        if (start) {
+            part = apr_array_push(parts);
+            part->iov_base = (void *)cursor;
+            part->iov_len = start;
+        }
+        if (len) {
+            part = apr_array_push(parts);
+            part->iov_base = (void *)substitution;
+            part->iov_len = len;
+        }
+        size += start + len;
+        cursor += end;
+        remaining -= end;
+        ++edits;
+
+        if (hdr->action == hdr_edit) {
+            break;
+        }
+        flags = AP_REG_NOTBOL;
+        if (start == end) {
+            if (!remaining) {
+                break;
+            }
+            if (size == limit) {
+                return NULL;
+            }
+            part = apr_array_push(parts);
+            part->iov_base = (void *)cursor++;
+            part->iov_len = 1;
+            ++size;
+            --remaining;
+        }
+    }
+
+    if (!parts) {
         return value;
     }
-    subs = ap_pregsub(pool, hdr->subs, value, nmatch, pmatch);
-    diffsz = strlen(subs) - (pmatch[0].rm_eo - pmatch[0].rm_so);
-    if (hdr->action == hdr_edit) {
-        remainder = value + pmatch[0].rm_eo;
+    if (edits == 65536 || remaining > limit - size) {
+        return NULL;
     }
-    else { /* recurse to edit multiple matches if applicable */
-        remainder = process_regexp(hdr, value + pmatch[0].rm_eo, pool);
-        diffsz += strlen(remainder) - strlen(value + pmatch[0].rm_eo);
-    }
-    ret = apr_palloc(pool, strlen(value) + 1 + diffsz);
-    memcpy(ret, value, pmatch[0].rm_so);
-    strcpy(ret + pmatch[0].rm_so, subs);
-    strcat(ret, remainder);
-    return ret;
+    tail.iov_base = (void *)cursor;
+    tail.iov_len = remaining;
+    *(struct iovec *)apr_array_push(parts) = tail;
+    return apr_pstrcatv(pool, (const struct iovec *)parts->elts,
+                        parts->nelts, NULL);
 }
 
 static int echo_header(echo_do *v, const char *key, const char *val)
@@ -601,7 +659,12 @@ static int edit_header(void *v, const char *key, const char *val)
 {
     edit_do *ed = (edit_do *)v;
 
-    apr_table_addn(ed->t, key, process_regexp(ed->hdr, val, ed->p));
+    const char *edited = process_regexp(ed->hdr, val, ed->p);
+
+    if (!edited) {
+        return 0;
+    }
+    apr_table_addn(ed->t, key, edited);
     return 1;
 }
 
@@ -715,10 +778,15 @@ static void do_headers_fixup(request_rec *r, apr_table_t *headers,
                 ed.p = r->pool;
                 ed.hdr = hdr;
                 ed.t = apr_table_make(r->pool, 5);
-                apr_table_do(edit_header, (void *) &ed, headers, hdr->header,
-                             NULL);
-                apr_table_unset(headers, hdr->header);
-                apr_table_do(add_them_all, (void *) headers, ed.t, NULL);
+                if (apr_table_do(edit_header, &ed, headers, hdr->header, NULL)) {
+                    apr_table_unset(headers, hdr->header);
+                    apr_table_do(add_them_all, headers, ed.t, NULL);
+                }
+                else {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "Unable to apply regular expression to header %s",
+                                  hdr->header);
+                }
             }
             break;
         }

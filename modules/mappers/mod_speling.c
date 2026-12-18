@@ -196,7 +196,8 @@ static int check_speling(request_rec *r)
     spconfig *cfg;
     char *good, *bad, *postgood, *url;
     apr_finfo_t dirent;
-    int filoc, dotloc, urlen, pglen;
+    int filoc, dotloc;
+    apr_size_t urlen, pglen;
     apr_array_header_t *candidates = NULL;
     apr_dir_t          *dir;
 
@@ -253,6 +254,9 @@ static int check_speling(request_rec *r)
     pglen = strlen(postgood);
 
     /* Check to see if the URL pieces add up */
+    if (pglen > urlen) {
+        return DECLINED;
+    }
     if (strcmp(postgood, r->uri + (urlen - pglen))) {
         return DECLINED;
     }

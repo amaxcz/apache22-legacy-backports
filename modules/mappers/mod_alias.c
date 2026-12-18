@@ -346,7 +346,14 @@ static char *try_alias_list(request_rec *r, apr_array_header_t *aliases,
         int l;
 
         if (p->regexp) {
-            if (!ap_regexec(p->regexp, r->uri, AP_MAX_REG_MATCH, regm, 0)) {
+            int rc = ap_regexec(p->regexp, r->uri, AP_MAX_REG_MATCH, regm, 0);
+            if (rc != 0 && rc != AP_REG_NOMATCH) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Error evaluating AliasMatch regular expression");
+                *status = HTTP_INTERNAL_SERVER_ERROR;
+                return NULL;
+            }
+            if (rc == 0) {
                 if (p->real) {
                     found = ap_pregsub(r->pool, p->real, r->uri,
                                        AP_MAX_REG_MATCH, regm);
@@ -423,7 +430,12 @@ static int translate_alias_redir(request_rec *r)
         return DECLINED;
     }
 
-    if ((ret = try_alias_list(r, serverconf->redirects, 1, &status)) != NULL) {
+    status = 0;
+    ret = try_alias_list(r, serverconf->redirects, 1, &status);
+    if (!ret && status == HTTP_INTERNAL_SERVER_ERROR) {
+        return status;
+    }
+    if (ret != NULL) {
         if (ap_is_HTTP_REDIRECT(status)) {
             char *orig_target = ret;
             if (ret[0] == '/') {
@@ -455,7 +467,12 @@ static int translate_alias_redir(request_rec *r)
         return status;
     }
 
-    if ((ret = try_alias_list(r, serverconf->aliases, 0, &status)) != NULL) {
+    status = 0;
+    ret = try_alias_list(r, serverconf->aliases, 0, &status);
+    if (!ret && status == HTTP_INTERNAL_SERVER_ERROR) {
+        return status;
+    }
+    if (ret != NULL) {
         r->filename = ret;
         return OK;
     }
@@ -473,7 +490,12 @@ static int fixup_redir(request_rec *r)
 
     /* It may have changed since last time, so try again */
 
-    if ((ret = try_alias_list(r, dirconf->redirects, 1, &status)) != NULL) {
+    status = 0;
+    ret = try_alias_list(r, dirconf->redirects, 1, &status);
+    if (!ret && status == HTTP_INTERNAL_SERVER_ERROR) {
+        return status;
+    }
+    if (ret != NULL) {
         if (ap_is_HTTP_REDIRECT(status)) {
             if (ret[0] == '/') {
                 char *orig_target = ret;

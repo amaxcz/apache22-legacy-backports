@@ -255,6 +255,7 @@ typedef struct {
     apr_size_t outcnt;
     char outbuf[LOG_BUFSIZE];
     apr_anylock_t mutex;
+    apr_status_t mutex_status;
 } buffered_log;
 
 typedef struct {
@@ -977,14 +978,20 @@ static const char *process_item(request_rec *r, request_rec *orig,
     return cp ? cp : "-";
 }
 
-static void flush_log(buffered_log *buf)
+static apr_status_t flush_log(buffered_log *buf)
 {
     if (buf->outcnt && buf->handle != NULL) {
-        apr_file_write(buf->handle, buf->outbuf, &buf->outcnt);
-        buf->outcnt = 0;
+        apr_size_t written = 0;
+        apr_status_t rv = apr_file_write_full(buf->handle, buf->outbuf,
+                                              buf->outcnt, &written);
+        buf->outcnt -= written;
+        if (buf->outcnt && written) {
+            memmove(buf->outbuf, buf->outbuf + written, buf->outcnt);
+        }
+        return rv;
     }
+    return APR_SUCCESS;
 }
-
 
 static int config_log_transaction(request_rec *r, config_log_state *cls,
                                   apr_array_header_t *default_format)
@@ -1045,8 +1052,14 @@ static int config_log_transaction(request_rec *r, config_log_state *cls,
                 "log writer isn't correctly setup");
          return HTTP_INTERNAL_SERVER_ERROR;
     }
-    (void)log_writer(r, cls->log_writer, strs, strl, format->nelts, len);
-    /* xxx: do we return an error on log_writer? */
+    {
+        apr_status_t rv = log_writer(r, cls->log_writer, strs, strl,
+                                     format->nelts, len);
+        if (rv != APR_SUCCESS) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                          "could not write access log %s", cls->fname);
+        }
+    }
     return OK;
 }
 
@@ -1328,8 +1341,28 @@ static apr_status_t flush_all_logs(void *data)
         if (log_list) {
             clsarray = (config_log_state *) log_list->elts;
             for (i = 0; i < log_list->nelts; ++i) {
+                apr_status_t rv, unlock_rv;
+
                 buf = clsarray[i].log_writer;
-                flush_log(buf);
+                if (!buf) {
+                    continue;
+                }
+                rv = buf->mutex_status;
+                if (rv == APR_SUCCESS) {
+                    rv = APR_ANYLOCK_LOCK(&buf->mutex);
+                }
+                if (rv == APR_SUCCESS) {
+                    rv = flush_log(buf);
+                    unlock_rv = APR_ANYLOCK_UNLOCK(&buf->mutex);
+                    if (rv == APR_SUCCESS) {
+                        rv = unlock_rv;
+                    }
+                }
+                if (rv != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                                 "could not flush access log %s",
+                                 clsarray[i].fname);
+                }
             }
         }
     }
@@ -1371,8 +1404,6 @@ static void init_child(apr_pool_t *p, server_rec *s)
         int i;
         buffered_log **array = (buffered_log **)all_buffered_logs->elts;
 
-        apr_pool_cleanup_register(p, s, flush_all_logs, flush_all_logs);
-
         for (i = 0; i < all_buffered_logs->nelts; i++) {
             buffered_log *this = array[i];
 
@@ -1384,19 +1415,21 @@ static void init_child(apr_pool_t *p, server_rec *s)
                 rv = apr_thread_mutex_create(&this->mutex.lock.tm,
                                              APR_THREAD_MUTEX_DEFAULT,
                                              p);
+                this->mutex_status = rv;
                 if (rv != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
-                                 "could not initialize buffered log mutex, "
-                                 "transfer log may become corrupted");
-                    this->mutex.type = apr_anylock_none;
+                                 "could not initialize buffered log mutex");
                 }
             }
             else
 #endif
             {
                 this->mutex.type = apr_anylock_none;
+                this->mutex_status = APR_SUCCESS;
             }
         }
+        /* Flush before mutex destruction, and only in the owning child. */
+        apr_pool_cleanup_register(p, s, flush_all_logs, apr_pool_cleanup_null);
     }
 }
 
@@ -1445,7 +1478,7 @@ static apr_status_t ap_default_log_writer( request_rec *r,
         s += strl[i];
     }
 
-    rv = apr_file_write((apr_file_t*)handle, str, &len);
+    rv = apr_file_write_full((apr_file_t *)handle, str, len, NULL);
 
     return rv;
 }
@@ -1508,36 +1541,38 @@ static apr_status_t ap_buffered_log_writer(request_rec *r,
     apr_status_t rv;
     buffered_log *buf = (buffered_log*)handle;
 
+    if (buf->mutex_status != APR_SUCCESS) {
+        return buf->mutex_status;
+    }
     if ((rv = APR_ANYLOCK_LOCK(&buf->mutex)) != APR_SUCCESS) {
         return rv;
     }
 
-    if (len + buf->outcnt > LOG_BUFSIZE) {
-        flush_log(buf);
+    if (len > LOG_BUFSIZE - buf->outcnt) {
+        rv = flush_log(buf);
     }
-    if (len >= LOG_BUFSIZE) {
-        apr_size_t w;
-
-        str = apr_palloc(r->pool, len + 1);
-        for (i = 0, s = str; i < nelts; ++i) {
-            memcpy(s, strs[i], strl[i]);
-            s += strl[i];
+    if (rv == APR_SUCCESS) {
+        if (len >= LOG_BUFSIZE) {
+            str = apr_palloc(r->pool, len);
+            for (i = 0, s = str; i < nelts; ++i) {
+                memcpy(s, strs[i], strl[i]);
+                s += strl[i];
+            }
+            rv = apr_file_write_full(buf->handle, str, len, NULL);
         }
-        w = len;
-        rv = apr_file_write(buf->handle, str, &w);
-
-    }
-    else {
-        for (i = 0, s = &buf->outbuf[buf->outcnt]; i < nelts; ++i) {
-            memcpy(s, strs[i], strl[i]);
-            s += strl[i];
+        else {
+            for (i = 0, s = &buf->outbuf[buf->outcnt]; i < nelts; ++i) {
+                memcpy(s, strs[i], strl[i]);
+                s += strl[i];
+            }
+            buf->outcnt += len;
         }
-        buf->outcnt += len;
-        rv = APR_SUCCESS;
     }
 
-    APR_ANYLOCK_UNLOCK(&buf->mutex);
-    return rv;
+    {
+        apr_status_t unlock_rv = APR_ANYLOCK_UNLOCK(&buf->mutex);
+        return rv == APR_SUCCESS ? unlock_rv : rv;
+    }
 }
 
 static int log_pre_config(apr_pool_t *p, apr_pool_t *plog, apr_pool_t *ptemp)

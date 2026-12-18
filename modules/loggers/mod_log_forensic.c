@@ -31,6 +31,10 @@
 #include "http_log.h"
 #include "apr_strings.h"
 #include "apr_atomic.h"
+#include "apr_global_mutex.h"
+#ifdef AP_NEED_SET_MUTEX_PERMS
+#include "unixd.h"
+#endif
 #include "http_protocol.h"
 #include "test_char.h"
 #if APR_HAVE_UNISTD_H
@@ -45,6 +49,7 @@ typedef struct fcfg {
 } fcfg;
 
 static apr_uint32_t next_id;
+static apr_global_mutex_t *forensic_mutex;
 
 static void *make_forensic_log_scfg(apr_pool_t *p, server_rec *s)
 {
@@ -104,17 +109,69 @@ static int open_log(server_rec *s, apr_pool_t *p)
 }
 
 static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
-                     server_rec *s)
+                    server_rec *s)
 {
-    for ( ; s ; s = s->next) {
-        if (!open_log(s, p)) {
+    server_rec *server;
+    apr_status_t rv;
+
+    forensic_mutex = NULL;
+    for (server = s; server; server = server->next) {
+        fcfg *cfg = ap_get_module_config(server->module_config,
+                                        &log_forensic_module);
+        if (!open_log(server, p)) {
             return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        if (cfg->fd && !forensic_mutex) {
+            rv = apr_global_mutex_create(&forensic_mutex, NULL,
+                                         APR_LOCK_DEFAULT, p);
+#ifdef AP_NEED_SET_MUTEX_PERMS
+            if (rv == APR_SUCCESS) {
+                rv = unixd_set_global_mutex_perms(forensic_mutex);
+            }
+#endif
+            if (rv != APR_SUCCESS) {
+                ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                             "could not initialize forensic log mutex");
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
         }
     }
 
     return OK;
 }
 
+static void forensic_child_init(apr_pool_t *p, server_rec *s)
+{
+    if (forensic_mutex) {
+        apr_status_t rv = apr_global_mutex_child_init(&forensic_mutex, NULL, p);
+        if (rv != APR_SUCCESS) {
+            forensic_mutex = NULL;
+            ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                         "could not attach forensic log mutex");
+        }
+    }
+}
+
+static apr_status_t write_forensic_record(apr_file_t *fd, const char *data,
+                                          apr_size_t length)
+{
+    apr_status_t rv, unlock_rv;
+    apr_size_t written;
+
+    if (!forensic_mutex) {
+        return APR_EGENERAL;
+    }
+    rv = apr_global_mutex_lock(forensic_mutex);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    rv = apr_file_write_full(fd, data, length, &written);
+    if (rv == APR_SUCCESS && written != length) {
+        rv = APR_EGENERAL;
+    }
+    unlock_rv = apr_global_mutex_unlock(forensic_mutex);
+    return rv == APR_SUCCESS ? unlock_rv : rv;
+}
 
 /* e is the first _invalid_ location in q
    N.B. returns the terminating NUL.
@@ -185,7 +242,6 @@ static int log_before(request_rec *r)
                                      &log_forensic_module);
     const char *id;
     hlog h;
-    apr_size_t n;
     apr_status_t rv;
 
     if (!cfg->fd || r->prev) {
@@ -198,7 +254,6 @@ static int log_before(request_rec *r)
         id = apr_psprintf(r->pool, "%" APR_PID_T_FMT ":%lx:%x", getpid(), 
                           time(NULL), apr_atomic_inc32(&next_id));
     }
-    ap_set_module_config(r->request_config, &log_forensic_module, (char *)id);
 
     h.p = r->pool;
     h.count = 0;
@@ -221,10 +276,14 @@ static int log_before(request_rec *r)
     ap_assert(h.pos < h.end);
     *h.pos++ = '\n';
 
-    n = h.count-1;
-    rv = apr_file_write(cfg->fd, h.log, &n);
-    ap_assert(rv == APR_SUCCESS && n == h.count-1);
+    rv = write_forensic_record(cfg->fd, h.log, h.pos - h.log);
+    if (rv != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "could not write forensic request record");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 
+    ap_set_module_config(r->request_config, &log_forensic_module, (char *)id);
     apr_table_setn(r->notes, "forensic-id", id);
 
     return OK;
@@ -237,7 +296,6 @@ static int log_after(request_rec *r)
     const char *id = ap_get_module_config(r->request_config,
                                           &log_forensic_module);
     char *s;
-    apr_size_t l, n;
     apr_status_t rv;
 
     if (!cfg->fd || id == NULL) {
@@ -245,9 +303,12 @@ static int log_after(request_rec *r)
     }
 
     s = apr_pstrcat(r->pool, "-", id, "\n", NULL);
-    l = n = strlen(s);
-    rv = apr_file_write(cfg->fd, s, &n);
-    ap_assert(rv == APR_SUCCESS && n == l);
+    rv = write_forensic_record(cfg->fd, s, strlen(s));
+    if (rv != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "could not write forensic completion record");
+        return DECLINED;
+    }
 
     return OK;
 }
@@ -273,6 +334,7 @@ static void register_hooks(apr_pool_t *p)
     static const char * const pre[] = { "mod_unique_id.c", NULL };
 
     ap_hook_open_logs(log_init,NULL,NULL,APR_HOOK_MIDDLE);
+    ap_hook_child_init(forensic_child_init,NULL,NULL,APR_HOOK_MIDDLE);
     ap_hook_post_read_request(log_before,pre,NULL,APR_HOOK_REALLY_FIRST);
     ap_hook_log_transaction(log_after,NULL,NULL,APR_HOOK_REALLY_LAST);
 }

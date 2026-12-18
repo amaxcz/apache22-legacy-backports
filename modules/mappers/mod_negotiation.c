@@ -1166,7 +1166,7 @@ static int read_types_multi(negotiation_state *neg)
         /* Double check, we still don't multi-resolve non-ordinary files
          */
         if (sub_req->finfo.filetype != APR_REG) {
-            /* XXX sub req not destroyed -- may be a bug/unintentional ? */
+            ap_destroy_sub_req(sub_req);
             continue;
         }
 

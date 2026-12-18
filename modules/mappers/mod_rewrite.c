@@ -3791,7 +3791,11 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
 
     default:
         /* it is really a regexp pattern, so apply it */
-        rc = !ap_regexec(p->regexp, input, AP_MAX_REG_MATCH, regmatch, 0);
+        rc = ap_regexec(p->regexp, input, AP_MAX_REG_MATCH, regmatch, 0);
+        if (rc && rc != AP_REG_NOMATCH) {
+            return -1;
+        }
+        rc = !rc;
 
         /* update briRC backref info */
         if (rc && !(p->flags & CONDFLAG_NOTMATCH)) {
@@ -3901,7 +3905,14 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
     rewritelog((r, 3, ctx->perdir, "applying pattern '%s' to uri '%s'",
                 p->pattern, ctx->uri));
 
-    rc = !ap_regexec(p->regexp, ctx->uri, AP_MAX_REG_MATCH, regmatch, 0);
+    rc = ap_regexec(p->regexp, ctx->uri, AP_MAX_REG_MATCH, regmatch, 0);
+    if (rc && rc != AP_REG_NOMATCH) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "Error evaluating RewriteRule regular expression");
+        r->status = HTTP_INTERNAL_SERVER_ERROR;
+        return RULE_RC_STATUS_SET;
+    }
+    rc = !rc;
     if (! (( rc && !(p->flags & RULEFLAG_NOTMATCH)) ||
            (!rc &&  (p->flags & RULEFLAG_NOTMATCH))   ) ) {
         return RULE_RC_NOMATCH;
@@ -3935,6 +3946,12 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
         rewritecond_entry *c = &conds[i];
 
         rc = apply_rewrite_cond(c, ctx);
+        if (rc < 0) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "Error evaluating RewriteCond regular expression");
+            r->status = HTTP_INTERNAL_SERVER_ERROR;
+            return RULE_RC_STATUS_SET;
+        }
         /*
          * Reset vary_this if the novary flag is set for this condition.
          */

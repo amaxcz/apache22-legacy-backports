@@ -470,6 +470,7 @@ static int match_headers(request_rec *r)
     val = NULL;
     for (i = 0; i < sconf->conditionals->nelts; ++i) {
         sei_entry *b = &entries[i];
+        int rc;
 
         /* Optimize the case where a bunch of directives in a row use the
          * same header.  Remember we don't need to strcmp the two header
@@ -510,8 +511,12 @@ static int match_headers(request_rec *r)
                     elts = (const apr_table_entry_t *) arr->elts;
                     val = NULL;
                     for (j = 0; j < arr->nelts; ++j) {
-                        if (!ap_regexec(b->pnamereg, elts[j].key, 0, NULL, 0)) {
+                        rc = ap_regexec(b->pnamereg, elts[j].key, 0, NULL, 0);
+                        if (!rc) {
                             val = elts[j].val;
+                        }
+                        else if (rc != AP_REG_NOMATCH) {
+                            goto regex_error;
                         }
                     }
                 }
@@ -537,9 +542,16 @@ static int match_headers(request_rec *r)
             val_len = 0;
         }
 
-        if ((b->pattern && apr_strmatch(b->pattern, val, val_len)) ||
-            (!b->pattern && !ap_regexec(b->preg, val, AP_MAX_REG_MATCH, regm,
-                                        0))) {
+        if (b->pattern) {
+            rc = apr_strmatch(b->pattern, val, val_len) ? 0 : AP_REG_NOMATCH;
+        }
+        else {
+            rc = ap_regexec(b->preg, val, AP_MAX_REG_MATCH, regm, 0);
+        }
+        if (rc && rc != AP_REG_NOMATCH) {
+            goto regex_error;
+        }
+        if (!rc) {
             const apr_array_header_t *arr = apr_table_elts(b->features);
             elts = (const apr_table_entry_t *) arr->elts;
 
@@ -566,6 +578,11 @@ static int match_headers(request_rec *r)
     }
 
     return DECLINED;
+
+regex_error:
+    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                  "Error evaluating SetEnvIf regular expression");
+    return HTTP_INTERNAL_SERVER_ERROR;
 }
 
 static void register_hooks(apr_pool_t *p)

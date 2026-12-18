@@ -140,6 +140,10 @@ static int is_scriptaliased(request_rec *r)
 #define SSI_REQ    2
 #define GETPID_REQ 3 /* get the pid of script created for prior request */
 
+#define CGID_MAX_FIELD (128 * 1024)
+#define CGID_MAX_ENV_COUNT 32768
+#define CGID_MAX_ENV_BYTES (8 * 1024 * 1024)
+
 #define ERRFN_USERDATA_KEY         "CGIDCHILDERRFN"
 
 /* DEFAULT_CGID_LISTENBACKLOG controls the max depth on the unix socket's
@@ -312,37 +316,42 @@ static void cgid_maint(int reason, void *data, apr_wait_t status)
 static apr_status_t sock_read(int fd, void *vbuf, size_t buf_size)
 {
     char *buf = vbuf;
-    int rc;
-    size_t bytes_read = 0;
 
-    do {
-        do {
-            rc = read(fd, buf + bytes_read, buf_size - bytes_read);
-        } while (rc < 0 && errno == EINTR);
-        switch(rc) {
-        case -1:
+    while (buf_size) {
+        ssize_t rc = read(fd, buf, buf_size);
+        if (rc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             return errno;
-        case 0: /* unexpected */
-            return ECONNRESET;
-        default:
-            bytes_read += rc;
         }
-    } while (bytes_read < buf_size);
+        if (rc == 0) {
+            return ECONNRESET;
+        }
+        buf += rc;
+        buf_size -= rc;
+    }
 
     return APR_SUCCESS;
 }
 
-/* deal with signals
- */
-static apr_status_t sock_write(int fd, const void *buf, size_t buf_size)
+static apr_status_t sock_write(int fd, const void *vbuf, size_t buf_size)
 {
-    int rc;
+    const char *buf = vbuf;
 
-    do {
-        rc = write(fd, buf, buf_size);
-    } while (rc < 0 && errno == EINTR);
-    if (rc < 0) {
-        return errno;
+    while (buf_size) {
+        ssize_t rc = write(fd, buf, buf_size);
+        if (rc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return errno;
+        }
+        if (rc == 0) {
+            return EPIPE;
+        }
+        buf += rc;
+        buf_size -= rc;
     }
 
     return APR_SUCCESS;
@@ -351,25 +360,39 @@ static apr_status_t sock_write(int fd, const void *buf, size_t buf_size)
 static apr_status_t sock_writev(int fd, request_rec *r, int count, ...)
 {
     va_list ap;
-    int rc;
+    ssize_t written;
     struct iovec *vec;
     int i;
-    int total_bytes = 0;
 
-    vec = (struct iovec *)apr_palloc(r->pool, count * sizeof(struct iovec));
+    vec = apr_palloc(r->pool, count * sizeof(*vec));
     va_start(ap, count);
     for (i = 0; i < count; i++) {
         vec[i].iov_base = va_arg(ap, caddr_t);
-        vec[i].iov_len  = va_arg(ap, apr_size_t);
-        total_bytes += vec[i].iov_len;
+        vec[i].iov_len = va_arg(ap, apr_size_t);
     }
     va_end(ap);
 
     do {
-        rc = writev(fd, vec, count);
-    } while (rc < 0 && errno == EINTR);
-    if (rc < 0) {
+        written = writev(fd, vec, count);
+    } while (written < 0 && errno == EINTR);
+    if (written < 0) {
         return errno;
+    }
+
+    for (i = 0; i < count; ++i) {
+        apr_size_t offset = written;
+        apr_status_t rv;
+
+        if (offset >= vec[i].iov_len) {
+            written -= vec[i].iov_len;
+            continue;
+        }
+        rv = sock_write(fd, (const char *)vec[i].iov_base + offset,
+                        vec[i].iov_len - offset);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+        written = 0;
     }
 
     return APR_SUCCESS;
@@ -381,6 +404,7 @@ static apr_status_t get_req(int fd, request_rec *r, char **argv0, char ***env,
     int i;
     char **environ;
     core_request_config *temp_core;
+    apr_size_t env_bytes = 0;
     void **rconf;
     apr_status_t stat;
 
@@ -391,16 +415,27 @@ static apr_status_t get_req(int fd, request_rec *r, char **argv0, char ***env,
     if (stat != APR_SUCCESS) {
         return stat;
     }
+    if (req->ppid != parent_pid) {
+        return APR_EINVAL;
+    }
     r->server->loglevel = req->loglevel;
     if (req->req_type == GETPID_REQ) {
         /* no more data sent for this request */
         return APR_SUCCESS;
     }
 
+    if ((req->req_type != CGI_REQ && req->req_type != SSI_REQ) ||
+        req->core_module_index != core_module.module_index ||
+        req->env_count < 0 || req->env_count > CGID_MAX_ENV_COUNT ||
+        req->filename_len > CGID_MAX_FIELD || req->argv0_len > CGID_MAX_FIELD ||
+        req->uri_len > CGID_MAX_FIELD || req->args_len > CGID_MAX_FIELD) {
+        return APR_EINVAL;
+    }
+
     /* handle module indexes and such */
     rconf = (void **) apr_pcalloc(r->pool, sizeof(void *) * (total_modules + DYNAMIC_MODULE_LIMIT));
 
-    temp_core = (core_request_config *)apr_palloc(r->pool, sizeof(core_module));
+    temp_core = apr_pcalloc(r->pool, sizeof(*temp_core));
     rconf[req->core_module_index] = (void *)temp_core;
     r->request_config = (ap_conf_vector_t *)rconf;
     ap_set_module_config(r->request_config, &cgid_module, (void *)&req->ugid);
@@ -430,6 +465,10 @@ static apr_status_t get_req(int fd, request_rec *r, char **argv0, char ***env,
         if ((stat = sock_read(fd, &curlen, sizeof(curlen))) != APR_SUCCESS) {
             return stat;
         }
+        if (curlen > CGID_MAX_FIELD || curlen + 1 > CGID_MAX_ENV_BYTES - env_bytes) {
+            return APR_EINVAL;
+        }
+        env_bytes += curlen + 1;
         environ[i] = apr_pcalloc(r->pool, curlen + 1);
         if ((stat = sock_read(fd, environ[i], curlen)) != APR_SUCCESS) {
             return stat;
@@ -481,6 +520,7 @@ static apr_status_t send_req(int fd, request_rec *r, char *argv0, char **env,
     int i;
     cgid_req_t req = {0};
     apr_status_t stat;
+    apr_size_t env_bytes = 0;
     ap_unix_identity_t * ugid = ap_run_get_suexec_identity(r);
 
     if (ugid == NULL) {
@@ -494,13 +534,22 @@ static apr_status_t send_req(int fd, request_rec *r, char *argv0, char **env,
     req.conn_id = r->connection->id;
     req.core_module_index = core_module.module_index;
     for (req.env_count = 0; env[req.env_count]; req.env_count++) {
-        continue;
+        apr_size_t curlen = strlen(env[req.env_count]);
+        if (req.env_count >= CGID_MAX_ENV_COUNT || curlen > CGID_MAX_FIELD ||
+            curlen + 1 > CGID_MAX_ENV_BYTES - env_bytes) {
+            return APR_EINVAL;
+        }
+        env_bytes += curlen + 1;
     }
     req.filename_len = strlen(r->filename);
     req.argv0_len = strlen(argv0);
     req.uri_len = strlen(r->uri);
     req.args_len = r->args ? strlen(r->args) : 0;
     req.loglevel = r->server->loglevel;
+    if (req.filename_len > CGID_MAX_FIELD || req.argv0_len > CGID_MAX_FIELD ||
+        req.uri_len > CGID_MAX_FIELD || req.args_len > CGID_MAX_FIELD) {
+        return APR_EINVAL;
+    }
 
     /* Write the request header */
     if (req.args_len) {
@@ -633,10 +682,12 @@ static int cgid_server(void *data)
     rc = bind(sd, (struct sockaddr *)&unix_addr, sizeof(unix_addr));
     umask(omask); /* can't fail, so can't clobber errno */
     if (rc < 0) {
-        ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
+        rv = errno;
+        close(sd);
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
                      "Couldn't bind unix domain socket %s",
                      sockname);
-        return errno;
+        return rv;
     }
 
     /* Not all flavors of unix use the current umask for AF_UNIX perms */
@@ -645,25 +696,36 @@ static int cgid_server(void *data)
         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, main_server,
                      "Couldn't set permissions on unix domain socket %s",
                      sockname);
+        close(sd);
         return rv;
     }
 
     if (listen(sd, DEFAULT_CGID_LISTENBACKLOG) < 0) {
-        ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
+        rv = errno;
+        close(sd);
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
                      "Couldn't listen on unix domain socket");
-        return errno;
+        return rv;
     }
 
     if (!geteuid()) {
         if (chown(sockname, unixd_config.user_id, -1) < 0) {
-            ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
+            rv = errno;
+            close(sd);
+            ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
                          "Couldn't change owner of unix domain socket %s",
                          sockname);
-            return errno;
+            return rv;
         }
     }
 
-    unixd_setup_child(); /* if running as root, switch to configured user/group */
+    if (unixd_setup_child()) { /* if running as root, switch to configured user/group */
+        rv = errno;
+        close(sd);
+        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, main_server,
+                     "cgid: couldn't drop privileges");
+        return rv ? rv : 1;
+    }
 
     while (!daemon_should_exit) {
         int errfileno = STDERR_FILENO;
@@ -712,20 +774,12 @@ static int cgid_server(void *data)
             continue;
         }
 
-        if (cgid_req.ppid != parent_pid) {
-            ap_log_error(APLOG_MARK, APLOG_CRIT, 0, main_server,
-                         "CGI request received from wrong server instance; "
-                         "see ScriptSock directive");
-            close(sd2);
-            continue;
-        }
-
         if (cgid_req.req_type == GETPID_REQ) {
             pid_t pid;
 
             pid = (pid_t)((long)apr_hash_get(script_hash, &cgid_req.conn_id, sizeof(cgid_req.conn_id)));
-            if (write(sd2, &pid, sizeof(pid)) != sizeof(pid)) {
-                ap_log_error(APLOG_MARK, APLOG_ERR, 0,
+            if ((stat = sock_write(sd2, &pid, sizeof(pid))) != APR_SUCCESS) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, stat,
                              main_server,
                              "Error writing pid %" APR_PID_T_FMT " to handler", pid);
             }
@@ -772,6 +826,7 @@ static int cgid_server(void *data)
              */
             ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
                          "couldn't set child process attributes: %s", r->filename);
+            close(sd2);
         }
         else {
             apr_pool_userdata_set(r, ERRFN_USERDATA_KEY, apr_pool_cleanup_null, ptrans);
@@ -837,6 +892,7 @@ static int cgid_server(void *data)
             }
         }
     }
+    close(sd);
     return -1; /* should be <= 0 to distinguish from startup errors */
 }
 
@@ -905,6 +961,11 @@ static int cgid_init(apr_pool_t *p, apr_pool_t *plog, apr_pool_t *ptemp,
 
         parent_pid = getpid();
         sockname = ap_server_root_relative(p, sockname);
+        if (!sockname || strlen(sockname) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, main_server,
+                         "ScriptSock path is invalid or too long");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         ret = cgid_start(p, main_server, procnew);
         if (ret != OK ) {
             return ret;
@@ -968,8 +1029,17 @@ static const char *set_scriptlog_length(cmd_parms *cmd, void *dummy, const char 
     server_rec *s = cmd->server;
     cgid_server_conf *conf = ap_get_module_config(s->module_config,
                                                   &cgid_module);
+    char *endp = NULL;
+    apr_int64_t val;
 
-    conf->logbytes = atol(arg);
+    errno = 0;
+    val = apr_strtoi64(arg, &endp, 10);
+    if (!apr_isdigit((unsigned char)*arg) || !endp || *endp || errno ||
+        val < 0 || val > LONG_MAX) {
+        return apr_pstrcat(cmd->pool, "Invalid ScriptLogLength value: ", arg, NULL);
+    }
+
+    conf->logbytes = (long)val;
     return NULL;
 }
 
@@ -978,8 +1048,17 @@ static const char *set_scriptlog_buffer(cmd_parms *cmd, void *dummy, const char 
     server_rec *s = cmd->server;
     cgid_server_conf *conf = ap_get_module_config(s->module_config,
                                                   &cgid_module);
+    char *endp = NULL;
+    apr_int64_t val;
 
-    conf->bufbytes = atoi(arg);
+    errno = 0;
+    val = apr_strtoi64(arg, &endp, 10);
+    if (!apr_isdigit((unsigned char)*arg) || !endp || *endp || errno ||
+        val < 0 || val > INT_MAX) {
+        return apr_pstrcat(cmd->pool, "Invalid ScriptLogBuffer value: ", arg, NULL);
+    }
+
+    conf->bufbytes = (apr_size_t)val;
     return NULL;
 }
 
@@ -994,9 +1073,8 @@ static const char *set_script_socket(cmd_parms *cmd, void *dummy, const char *ar
     sockname = ap_append_pid(cmd->pool, arg, ".");
     sockname = ap_server_root_relative(cmd->pool, sockname);
 
-    if (!sockname) {
-        return apr_pstrcat(cmd->pool, "Invalid ScriptSock path",
-                           arg, NULL);
+    if (!sockname || strlen(sockname) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        return "ScriptSock path is invalid or too long";
     }
 
     return NULL;
@@ -1182,6 +1260,10 @@ static int connect_to_daemon(int *sdptr, request_rec *r,
     int connect_tries;
     apr_interval_time_t sliding_timer;
 
+    if (!sockname || strlen(sockname) >= sizeof(unix_addr.sun_path)) {
+        return log_scripterror(r, conf, HTTP_INTERNAL_SERVER_ERROR, APR_EINVAL,
+                               "ScriptSock path is invalid or too long");
+    }
     memset(&unix_addr, 0, sizeof(unix_addr));
     unix_addr.sun_family = AF_UNIX;
     apr_cpystrn(unix_addr.sun_path, sockname, sizeof unix_addr.sun_path);
