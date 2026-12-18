@@ -224,7 +224,8 @@ int main(int argc, const char * const argv[])
     target = argv[create ? 2 : 1];
     realm = argv[create ? 3 : 2];
     user = argv[create ? 4 : 3];
-    if (strlen(user) >= MAX_STRING_LEN || strlen(realm) >= MAX_STRING_LEN
+    if (!*user || !*realm || strlen(user) >= MAX_STRING_LEN
+        || strlen(realm) >= MAX_STRING_LEN
         || strpbrk(user, ":\r\n") || strpbrk(realm, ":\r\n")) {
         apr_file_printf(errfile, "Invalid username or realm.\n");
         return 1;

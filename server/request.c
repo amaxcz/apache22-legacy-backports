@@ -1044,11 +1044,23 @@ AP_DECLARE(int) ap_directory_walk(request_rec *r)
              */
             if ((thisinfo.valid & APR_FINFO_NAME)
                 && strcmp(seg_name, thisinfo.name)) {
+                apr_size_t path_len = strlen(r->filename);
+                apr_size_t seg_capacity;
+                apr_size_t name_len = strlen(thisinfo.name);
+                if (filename_len > path_len) {
+                    return r->status = HTTP_FORBIDDEN;
+                }
+                seg_capacity = path_len - filename_len;
+                if (name_len > seg_capacity) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "filesystem path component exceeds request path buffer");
+                    return r->status = HTTP_FORBIDDEN;
+                }
                 /* TODO: provide users an option that an internal/external
                  * redirect is required here?  We need to walk the URI and
                  * filename in tandem to properly correlate these.
                  */
-                strcpy(seg_name, thisinfo.name);
+                memcpy(seg_name, thisinfo.name, name_len + 1);
                 filename_len = strlen(r->filename);
             }
 

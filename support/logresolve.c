@@ -202,11 +202,15 @@ static void cgethost (struct in_addr ipnum, char *string, int check)
                 hostdata = gethostbyname(name);
                 if (hostdata != NULL) {
                     char **hptr;
-
-                    for (hptr = hostdata->h_addr_list; *hptr != NULL; hptr++)
+                    if (hostdata->h_addrtype != AF_INET ||
+                        hostdata->h_length != (int)sizeof(struct in_addr)) {
+                        hostdata = NULL;
+                    }
+                    for (hptr = hostdata ? hostdata->h_addr_list : NULL;
+                         hptr && *hptr != NULL; hptr++)
                         if (((struct in_addr *) (*hptr))->s_addr == ipnum.s_addr)
                             break;
-                    if (*hptr == NULL)
+                    if (!hptr || *hptr == NULL)
                         hostdata = NULL;
                 }
                 if (hostdata == NULL) {
@@ -394,7 +398,11 @@ int main (int argc, char *argv[])
             exit(1);
         }
         stats(fp);
-        fclose(fp);
+        if (fclose(fp) != 0) {
+            fprintf(stderr, "logresolve: error closing statistics file '%s'\n",
+                    statfile);
+            exit(1);
+        }
     }
 
     for (i = 0; i < BUCKETS; ++i) {

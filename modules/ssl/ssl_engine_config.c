@@ -45,7 +45,7 @@ static apr_status_t ssl_asn1_tables_cleanup(void *data)
     apr_hash_index_t *hi;
     void *value;
 
-    for (hi = apr_hash_first(mc->pPool, mc->tPrivateKey); hi;
+    for (hi = apr_hash_first(NULL, mc->tPrivateKey); hi;
          hi = apr_hash_next(hi)) {
         apr_hash_this(hi, NULL, NULL, &value);
         if (value) {
@@ -57,7 +57,7 @@ static apr_status_t ssl_asn1_tables_cleanup(void *data)
             free(asn1);
         }
     }
-    for (hi = apr_hash_first(mc->pPool, mc->tPublicCert); hi;
+    for (hi = apr_hash_first(NULL, mc->tPublicCert); hi;
          hi = apr_hash_next(hi)) {
         apr_hash_this(hi, NULL, NULL, &value);
         if (value) {

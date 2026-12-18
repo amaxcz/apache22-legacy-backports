@@ -289,7 +289,10 @@ static int log_child(apr_pool_t *p, const char *progname,
         char **args;
         const char *pname;
 
-        apr_tokenize_to_argv(progname, &args, p);
+        rc = apr_tokenize_to_argv(progname, &args, p);
+        if (rc != APR_SUCCESS || !args[0]) {
+            return rc != APR_SUCCESS ? rc : APR_EINVAL;
+        }
         pname = apr_pstrdup(p, args[0]);
         procnew = (apr_proc_t *)apr_pcalloc(p, sizeof(*procnew));
 
@@ -922,11 +925,16 @@ static apr_status_t piped_log_spawn(piped_log *pl)
         if ((status = apr_file_open_stderr(&errfile, pl->p)) == APR_SUCCESS)
             status = apr_procattr_child_err_set(procattr, errfile, NULL);
 
-        apr_tokenize_to_argv(pl->program, &args, pl->p);
-        pname = apr_pstrdup(pl->p, args[0]);
-        procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
-        status = apr_proc_create(procnew, pname, (const char * const *) args,
-                                 NULL, procattr, pl->p);
+        status = apr_tokenize_to_argv(pl->program, &args, pl->p);
+        if (status == APR_SUCCESS && args[0]) {
+            pname = apr_pstrdup(pl->p, args[0]);
+            procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
+            status = apr_proc_create(procnew, pname, (const char * const *) args,
+                                     NULL, procattr, pl->p);
+        }
+        else if (status == APR_SUCCESS) {
+            status = APR_EINVAL;
+        }
 
         if (status == APR_SUCCESS) {
             pl->pid = procnew;
