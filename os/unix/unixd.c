@@ -349,6 +349,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
                              "Invalid limit value for %s: %s",
                              cmd->cmd->name, str);
+                *plimit = NULL;
                 return;
             }
             cur = (rlim_t)parsed;
@@ -357,21 +358,28 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
     else {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
                      "Invalid parameters for %s", cmd->cmd->name);
+        *plimit = NULL;
         return;
     }
 
     if (arg2 && (str = ap_getword_conf(cmd->pool, &arg2))) {
-        errno = 0;
-        parsed = apr_strtoi64(str, &end, 10);
-        if (errno || end == str || *end || parsed < 0 ||
-            (sizeof(rlim_t) < sizeof(parsed) &&
-             (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
-            ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
-                         "Invalid maximum limit for %s: %s",
-                         cmd->cmd->name, str);
-            return;
+        if (!strcasecmp(str, "max")) {
+            max = limit->rlim_max;
         }
-        max = (rlim_t)parsed;
+        else {
+            errno = 0;
+            parsed = apr_strtoi64(str, &end, 10);
+            if (errno || end == str || *end || parsed < 0 ||
+                (sizeof(rlim_t) < sizeof(parsed) &&
+                 (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                             "Invalid maximum limit for %s: %s",
+                             cmd->cmd->name, str);
+                *plimit = NULL;
+                return;
+            }
+            max = (rlim_t)parsed;
+        }
     }
 
     /* if we aren't running as root, cannot increase max */
@@ -419,6 +427,9 @@ static apr_status_t ap_unix_create_privileged_process(
 
     if (!unixd_config.suexec_enabled) {
         return apr_proc_create(newproc, progname, args, env, attr, p);
+    }
+    if (!args || !args[0]) {
+        return APR_EINVAL;
     }
 
     argv0 = ap_strrchr_c(progname, '/');
@@ -524,8 +535,12 @@ AP_DECLARE(apr_status_t) unixd_set_proc_mutex_perms(apr_proc_mutex_t *pmutex)
 #endif
             union semun ick;
             struct semid_ds buf;
+            apr_status_t rv;
 
-            apr_os_proc_mutex_get(&ospmutex, pmutex);
+            memset(&buf, 0, sizeof(buf));
+            if ((rv = apr_os_proc_mutex_get(&ospmutex, pmutex)) != APR_SUCCESS) {
+                return rv;
+            }
             buf.sem_perm.uid = unixd_config.user_id;
             buf.sem_perm.gid = unixd_config.group_id;
             buf.sem_perm.mode = 0600;

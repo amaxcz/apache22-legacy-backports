@@ -15,6 +15,7 @@
  */
 
 #include "apr.h"
+#include <limits.h>
 #include "apr_strings.h"
 #include "apr_portable.h"
 #include "apr_lib.h"
@@ -104,13 +105,30 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
     else
         lb_limit = 0;
 
+    if (server_limit < 0 || thread_limit < 0 || lb_limit < 0 ||
+        server_limit > INT_MAX || thread_limit > INT_MAX ||
+        (server_limit && thread_limit > INT_MAX / server_limit)) {
+        scoreboard_size = 0;
+        return 0;
+    }
+
     scoreboard_size = sizeof(global_score);
     scoreboard_size += sizeof(process_score) * server_limit;
     scoreboard_size += sizeof(worker_score) * server_limit * thread_limit;
-    if (lb_limit)
-        scoreboard_size += sizeof(lb_score) * lb_limit;
+    if (lb_limit) {
+        if ((apr_size_t)lb_limit >
+            (APR_SIZE_MAX - scoreboard_size) / sizeof(lb_score)) {
+            scoreboard_size = 0;
+            return 0;
+        }
+        scoreboard_size += sizeof(lb_score) * (apr_size_t)lb_limit;
+    }
+    if (scoreboard_size > INT_MAX) {
+        scoreboard_size = 0;
+        return 0;
+    }
 
-    return scoreboard_size;
+    return (int)scoreboard_size;
 }
 
 apr_status_t ap_init_scoreboard(void *shared_score)
@@ -118,7 +136,11 @@ apr_status_t ap_init_scoreboard(void *shared_score)
     char *more_storage;
     int i;
 
-    ap_calc_scoreboard_size();
+    if (ap_calc_scoreboard_size() <= 0) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
+                     "scoreboard size exceeds supported limits");
+        return APR_EINVAL;
+    }
     ap_scoreboard_image =
         calloc(1, sizeof(scoreboard) + server_limit * sizeof(worker_score *));
     if (ap_scoreboard_image == NULL) {

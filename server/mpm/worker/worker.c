@@ -403,7 +403,7 @@ static void clean_child_exit(int code)
 
 static void just_die(int sig)
 {
-    clean_child_exit(0);
+    _exit(0);
 }
 
 /*****************************************************************
@@ -1083,8 +1083,9 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
             if (rv != APR_SUCCESS) {
                 ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
                     "apr_thread_create: unable to create worker thread");
-                /* let the parent decide how bad this really is */
-                clean_child_exit(APEXIT_CHILDSICK);
+                /* Other threads may already be using pchild; let the OS
+                 * reclaim this child process without destroying shared pools. */
+                _exit(APEXIT_CHILDSICK);
             }
             threads_created++;
         }

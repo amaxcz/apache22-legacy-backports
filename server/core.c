@@ -1457,8 +1457,11 @@ static const char *set_override(cmd_parms *cmd, void *d_, const char *l)
         }
         else if (!strcasecmp(k, "Options")) {
             d->override |= OR_OPTIONS;
-            if (v)
-                set_allow_opts(cmd, &(d->override_opts), v);
+            if (v) {
+                const char *err = set_allow_opts(cmd, &(d->override_opts), v);
+                if (err)
+                    return err;
+            }
             else
                 d->override_opts = OPT_ALL;
         }
