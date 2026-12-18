@@ -572,25 +572,14 @@ static int ssl_hook_Access_inner(request_rec *r)
                               renegotiate_quick ? "quick " : "");
              }
         }
-        /* If we're handling a request for a vhost other than the default one,
-         * then we need to make sure that client authentication is properly
-         * enforced. For clients supplying an SNI extension, the peer
-         * certificate verification has happened in the handshake already
-         * (and r->server == handshakeserver). For non-SNI requests,
-         * an additional check is needed here. If client authentication
-         * is configured as mandatory, then we can only proceed if the
-         * CA list doesn't have to be changed (OpenSSL doesn't provide
-         * an option to change the list for an existing session).
-         */
-        if ((r->server != handshakeserver)
-            && renegotiate
-            && ((verify & SSL_VERIFY_PEER) ||
-                (verify & SSL_VERIFY_FAIL_IF_NO_PEER_CERT))) {
+        /* A full or resumed handshake authenticates the peer against
+         * the handshake virtual host's trust store. */
+        if (r->server != handshakeserver && (verify & SSL_VERIFY_PEER)) {
             SSLSrvConfigRec *hssc = mySrvConfig(handshakeserver);
 
 #define MODSSL_CFG_CA_NE(f, sc1, sc2) \
-            (sc1->server->auth.f && \
-             (!sc2->server->auth.f || \
+            (sc1->server->auth.f != sc2->server->auth.f && \
+             (!sc1->server->auth.f || !sc2->server->auth.f || \
               strNE(sc1->server->auth.f, sc2->server->auth.f)))
 
             if (MODSSL_CFG_CA_NE(ca_cert_file, sc, hssc) ||
