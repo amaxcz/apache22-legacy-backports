@@ -27,6 +27,11 @@
                                   not software!''
                                         -- Unknown */
 #include "ssl_private.h"
+#ifdef __linux__
+#include "apr_portable.h"
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 /*  _________________________________________________________________
 **
@@ -34,13 +39,13 @@
 **  _________________________________________________________________
 */
 
-static BOOL  ssl_expr_eval_comp(request_rec *, ssl_expr *);
-static char *ssl_expr_eval_word(request_rec *, ssl_expr *);
+static BOOL  ssl_expr_eval_comp(request_rec *, ssl_expr *, const char **error);
+static char *ssl_expr_eval_word(request_rec *, ssl_expr *, const char **error);
 static BOOL  ssl_expr_eval_oid(request_rec *r, const char *word, const char *oidstr);
-static char *ssl_expr_eval_func_file(request_rec *, char *);
+static char *ssl_expr_eval_func_file(request_rec *, char *, const char **error);
 static int   ssl_expr_eval_strcmplex(char *, char *);
 
-BOOL ssl_expr_eval(request_rec *r, ssl_expr *node)
+BOOL ssl_expr_eval(request_rec *r, ssl_expr *node, const char **error)
 {
     switch (node->node_op) {
         case op_True: {
@@ -51,67 +56,70 @@ BOOL ssl_expr_eval(request_rec *r, ssl_expr *node)
         }
         case op_Not: {
             ssl_expr *e = (ssl_expr *)node->node_arg1;
-            return (!ssl_expr_eval(r, e));
+            BOOL result = ssl_expr_eval(r, e, error);
+            return !*error && !result;
         }
         case op_Or: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (ssl_expr_eval(r, e1) || ssl_expr_eval(r, e2));
+            BOOL result = ssl_expr_eval(r, e1, error);
+            return !*error && (result || ssl_expr_eval(r, e2, error));
         }
         case op_And: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (ssl_expr_eval(r, e1) && ssl_expr_eval(r, e2));
+            BOOL result = ssl_expr_eval(r, e1, error);
+            return !*error && result && ssl_expr_eval(r, e2, error);
         }
         case op_Comp: {
             ssl_expr *e = (ssl_expr *)node->node_arg1;
-            return ssl_expr_eval_comp(r, e);
+            return ssl_expr_eval_comp(r, e, error);
         }
         default: {
-            ssl_expr_error = "Internal evaluation error: Unknown expression node";
+            *error = "Internal evaluation error: Unknown expression node";
             return FALSE;
         }
     }
 }
 
-static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node)
+static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node, const char **error)
 {
     switch (node->node_op) {
         case op_EQ: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (strcmp(ssl_expr_eval_word(r, e1), ssl_expr_eval_word(r, e2)) == 0);
+            return (strcmp(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) == 0);
         }
         case op_NE: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (strcmp(ssl_expr_eval_word(r, e1), ssl_expr_eval_word(r, e2)) != 0);
+            return (strcmp(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) != 0);
         }
         case op_LT: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1), ssl_expr_eval_word(r, e2)) <  0);
+            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) <  0);
         }
         case op_LE: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1), ssl_expr_eval_word(r, e2)) <= 0);
+            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) <= 0);
         }
         case op_GT: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1), ssl_expr_eval_word(r, e2)) >  0);
+            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) >  0);
         }
         case op_GE: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1), ssl_expr_eval_word(r, e2)) >= 0);
+            return (ssl_expr_eval_strcmplex(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) >= 0);
         }
         case op_IN: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
             ssl_expr *e3;
-            char *w1 = ssl_expr_eval_word(r, e1);
+            char *w1 = ssl_expr_eval_word(r, e1, error);
             BOOL found = FALSE;
             do {
                 ssl_expr_node_op op = e2->node_op;
@@ -119,7 +127,7 @@ static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node)
                 e2 = (ssl_expr *)e2->node_arg2;
 
                 if (op == op_OidListElement) {
-                    char *w3 = ssl_expr_eval_word(r, e3);
+                    char *w3 = ssl_expr_eval_word(r, e3, error);
 
                     found = ssl_expr_eval_oid(r, w1, w3);
 
@@ -127,45 +135,41 @@ static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node)
                     break;
                 }
 
-                if (strcmp(w1, ssl_expr_eval_word(r, e3)) == 0) {
+                if (strcmp(w1, ssl_expr_eval_word(r, e3, error)) == 0) {
                     found = TRUE;
                     break;
                 }
             } while (e2 != NULL);
             return found;
         }
-        case op_REG: {
-            ssl_expr *e1;
-            ssl_expr *e2;
-            char *word;
-            ap_regex_t *regex;
-
-            e1 = (ssl_expr *)node->node_arg1;
-            e2 = (ssl_expr *)node->node_arg2;
-            word = ssl_expr_eval_word(r, e1);
-            regex = (ap_regex_t *)(e2->node_arg1);
-            return (ap_regexec(regex, word, 0, NULL, 0) == 0);
-        }
+        case op_REG:
         case op_NRE: {
-            ssl_expr *e1;
-            ssl_expr *e2;
-            char *word;
-            ap_regex_t *regex;
+            ssl_expr *e1 = node->node_arg1;
+            ssl_expr *e2 = node->node_arg2;
+            const char *word = ssl_expr_eval_word(r, e1, error);
+            int rc;
 
-            e1 = (ssl_expr *)node->node_arg1;
-            e2 = (ssl_expr *)node->node_arg2;
-            word = ssl_expr_eval_word(r, e1);
-            regex = (ap_regex_t *)(e2->node_arg1);
-            return !(ap_regexec(regex, word, 0, NULL, 0) == 0);
+            if (*error) {
+                return FALSE;
+            }
+            rc = ap_regexec(e2->node_arg1, word, 0, NULL, 0);
+            if (rc == 0) {
+                return node->node_op == op_REG;
+            }
+            if (rc == AP_REG_NOMATCH) {
+                return node->node_op == op_NRE;
+            }
+            *error = "SSL expression regular expression evaluation failed";
+            return FALSE;
         }
         default: {
-            ssl_expr_error = "Internal evaluation error: Unknown expression node";
+            *error = "Internal evaluation error: Unknown expression node";
             return FALSE;
         }
     }
 }
 
-static char *ssl_expr_eval_word(request_rec *r, ssl_expr *node)
+static char *ssl_expr_eval_word(request_rec *r, ssl_expr *node, const char **error)
 {
     switch (node->node_op) {
         case op_Digit: {
@@ -185,15 +189,15 @@ static char *ssl_expr_eval_word(request_rec *r, ssl_expr *node)
             char *name = (char *)node->node_arg1;
             ssl_expr *args = (ssl_expr *)node->node_arg2;
             if (strEQ(name, "file"))
-                return ssl_expr_eval_func_file(r, (char *)(args->node_arg1));
+                return ssl_expr_eval_func_file(r, (char *)(args->node_arg1), error);
             else {
-                ssl_expr_error = "Internal evaluation error: Unknown function name";
+                *error = "Internal evaluation error: Unknown function name";
                 return "";
             }
         }
         default: {
-            ssl_expr_error = "Internal evaluation error: Unknown expression node";
-            return FALSE;
+            *error = "Internal evaluation error: Unknown expression node";
+            return "";
         }
     }
 }
@@ -220,7 +224,9 @@ apr_array_header_t *ssl_extlist_by_oid(request_rec *r, const char *oidstr)
 
     /* are there any extensions in the cert? */
     if ((xs = SSL_get_peer_certificate(sslconn->ssl)) == NULL ||
-        (count = X509_get_ext_count(xs)) == 0) {
+        (count = X509_get_ext_count(xs)) <= 0) {
+        X509_free(xs);
+        ASN1_OBJECT_free(oid);
         return NULL;
     }
 
@@ -233,7 +239,7 @@ apr_array_header_t *ssl_extlist_by_oid(request_rec *r, const char *oidstr)
         if (OBJ_cmp(X509_EXTENSION_get_object(ext), oid) == 0) {
             BIO *bio = BIO_new(BIO_s_mem());
 
-            if (X509V3_EXT_print(bio, ext, 0, 0) == 1) {
+            if (bio && X509V3_EXT_print(bio, ext, 0, 0) == 1) {
                 BUF_MEM *buf;
                 char **new = apr_array_push(val_array);
 
@@ -247,6 +253,7 @@ apr_array_header_t *ssl_extlist_by_oid(request_rec *r, const char *oidstr)
     }
 
     X509_free(xs);
+    ASN1_OBJECT_free(oid);
     ERR_clear_error();
 
     if (val_array->nelts == 0)
@@ -277,45 +284,59 @@ static BOOL ssl_expr_eval_oid(request_rec *r, const char *word, const char *oids
 }
 
 
-static char *ssl_expr_eval_func_file(request_rec *r, char *filename)
+/* Keep configuration file lookups bounded even when evaluated per request. */
+#define SSL_EXPR_MAX_FILE_SIZE (1024 * 1024)
+
+static char *ssl_expr_eval_func_file(request_rec *r, char *filename, const char **error)
 {
     apr_file_t *fp;
     char *buf;
-    apr_off_t offset;
     apr_size_t len;
     apr_finfo_t finfo;
 
-    if (apr_file_open(&fp, filename, APR_READ|APR_BUFFERED,
-                      APR_OS_DEFAULT, r->pool) != APR_SUCCESS) {
-        ssl_expr_error = "Cannot open file";
+#ifdef __linux__
+    /* Older APR releases lack APR_FOPEN_NONBLOCK. Open before inspecting
+     * type, so replacement of the path with a FIFO cannot block open(). */
+    apr_os_file_t fd = open(filename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+    if (fd < 0) {
+        *error = "Cannot open file";
         return "";
     }
-    apr_file_info_get(&finfo, APR_FINFO_SIZE, fp);
-    if ((finfo.size + 1) != ((apr_size_t)finfo.size + 1)) {
-        ssl_expr_error = "Huge file cannot be read";
+    if (apr_os_file_put(&fp, &fd, APR_READ | APR_BINARY, r->pool) != APR_SUCCESS) {
+        close(fd);
+        *error = "Cannot wrap expression file descriptor";
+        return "";
+    }
+#else
+    if (apr_stat(&finfo, filename, APR_FINFO_TYPE, r->pool) != APR_SUCCESS ||
+        finfo.filetype != APR_REG) {
+        *error = "Expression file is not a regular file";
+        return "";
+    }
+    if (apr_file_open(&fp, filename, APR_READ | APR_BINARY,
+                      APR_OS_DEFAULT, r->pool) != APR_SUCCESS) {
+        *error = "Cannot open file";
+        return "";
+    }
+#endif
+    if (apr_file_info_get(&finfo, APR_FINFO_SIZE|APR_FINFO_TYPE, fp)
+            != APR_SUCCESS || finfo.filetype != APR_REG || finfo.size < 0 ||
+            finfo.size > SSL_EXPR_MAX_FILE_SIZE) {
+        *error = "Cannot read expression file type or size";
         apr_file_close(fp);
         return "";
     }
+
     len = (apr_size_t)finfo.size;
-    if (len == 0) {
-        buf = (char *)apr_palloc(r->pool, sizeof(char) * 1);
-        *buf = NUL;
+    buf = apr_palloc(r->pool, len + 1);
+    if (!buf || (len && apr_file_read_full(fp, buf, len, NULL) != APR_SUCCESS)) {
+        *error = "Cannot read from file";
+        apr_file_close(fp);
+        return "";
     }
-    else {
-        if ((buf = (char *)apr_palloc(r->pool, sizeof(char)*(len+1))) == NULL) {
-            ssl_expr_error = "Cannot allocate memory";
-            apr_file_close(fp);
-            return "";
-        }
-        offset = 0;
-        apr_file_seek(fp, APR_SET, &offset);
-        if (apr_file_read(fp, buf, &len) != APR_SUCCESS) {
-            ssl_expr_error = "Cannot read from file";
-            apr_file_close(fp);
-            return "";
-        }
-        buf[len] = NUL;
-    }
+
+    buf[len] = NUL;
     apr_file_close(fp);
     return buf;
 }

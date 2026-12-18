@@ -26,6 +26,8 @@
                                       /* ``Damned if you do,
                                            damned if you don't.''
                                                -- Unknown        */
+#include <limits.h>
+
 #include "ssl_private.h"
 
 /*  _________________________________________________________________
@@ -535,6 +537,23 @@ const char *ssl_cmd_SSLCryptoDevice(cmd_parms *cmd,
 }
 #endif
 
+static int ssl_parse_config_int(const char *arg, int *out)
+{
+    char *end;
+    apr_int64_t value;
+
+    if (*arg < '0' || *arg > '9') {
+        return 0;
+    }
+    errno = 0;
+    value = apr_strtoi64(arg, &end, 10);
+    if (errno || *end || value < 0 || value > INT_MAX) {
+        return 0;
+    }
+    *out = (int)value;
+    return 1;
+}
+
 const char *ssl_cmd_SSLRandomSeed(cmd_parms *cmd,
                                   void *dcfg,
                                   const char *arg1,
@@ -615,9 +634,7 @@ const char *ssl_cmd_SSLRandomSeed(cmd_parms *cmd,
                    "allowed for builtin seed source";
         }
 
-        seed->nBytes = atoi(arg3);
-
-        if (seed->nBytes < 0) {
+        if (!ssl_parse_config_int(arg3, &seed->nBytes)) {
             return "SSLRandomSeed: invalid number of bytes specified";
         }
     }
@@ -1119,9 +1136,14 @@ const char *ssl_cmd_SSLSessionCache(cmd_parms *cmd,
                        "no closing parenthesis";
             }
 
+            if (cp2[1] != NUL) {
+                return "SSLSessionCache: unexpected data after cache size";
+            }
             *cp2 = NUL;
 
-            mc->nSessionCacheDataSize = atoi(cp);
+            if (!ssl_parse_config_int(cp, &mc->nSessionCacheDataSize)) {
+                return "SSLSessionCache: invalid cache size";
+            }
 
             if (mc->nSessionCacheDataSize < 8192) {
                 return "SSLSessionCache: Invalid argument: "
@@ -1164,9 +1186,7 @@ const char *ssl_cmd_SSLSessionCacheTimeout(cmd_parms *cmd,
 {
     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
 
-    sc->session_cache_timeout = atoi(arg);
-
-    if (sc->session_cache_timeout < 0) {
+    if (!ssl_parse_config_int(arg, &sc->session_cache_timeout)) {
         return "SSLSessionCacheTimeout: Invalid argument";
     }
 
@@ -1251,10 +1271,11 @@ const char *ssl_cmd_SSLRequire(cmd_parms *cmd,
     SSLDirConfigRec *dc = (SSLDirConfigRec *)dcfg;
     ssl_expr *expr;
     ssl_require_t *require;
+    const char *error;
 
-    if (!(expr = ssl_expr_comp(cmd->pool, (char *)arg))) {
+    if (!(expr = ssl_expr_comp(cmd->pool, arg, &error))) {
         return apr_pstrcat(cmd->pool, "SSLRequire: ",
-                           ssl_expr_get_error(), NULL);
+                           error, NULL);
     }
 
     if (cmd->pool == cmd->temp_pool && ssl_expr_has_file_func(expr)) {
@@ -1271,12 +1292,17 @@ const char *ssl_cmd_SSLRequire(cmd_parms *cmd,
 const char *ssl_cmd_SSLRenegBufferSize(cmd_parms *cmd, void *dcfg, const char *arg)
 {
     SSLDirConfigRec *dc = dcfg;
-    
-    dc->nRenegBufferSize = atoi(arg);
-    if (dc->nRenegBufferSize < 0) {
+    char *endp = NULL;
+    apr_int64_t val;
+
+    errno = 0;
+    val = apr_strtoi64(arg, &endp, 10);
+    if (errno != 0 || endp == arg || *endp != '\0' ||
+        val < 0 || (apr_uint64_t)val > (apr_uint64_t)APR_SIZE_MAX) {
         return apr_pstrcat(cmd->pool, "Invalid size for SSLRenegBufferSize: ",
                            arg, NULL);
     }
+    dc->nRenegBufferSize = (apr_size_t)val;
 
     return NULL;
 }
@@ -1318,6 +1344,11 @@ static const char *ssl_cmd_protocol_parse(cmd_parms *parms,
         else if (strcEQ(w, "TLSv1.2")) {
             thisopt = SSL_PROTOCOL_TLSV1_2;
         }
+#ifdef SSL_OP_NO_TLSv1_3
+        else if (strcEQ(w, "TLSv1.3")) {
+            thisopt = SSL_PROTOCOL_TLSV1_3;
+        }
+#endif
 #endif
         else if (strcEQ(w, "all")) {
             thisopt = SSL_PROTOCOL_ALL;

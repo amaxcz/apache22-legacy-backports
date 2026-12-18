@@ -358,6 +358,9 @@ static void ssl_init_ctx_protocol(server_rec *s,
 #ifdef HAVE_TLSV1_X
                      (protocol & SSL_PROTOCOL_TLSV1_1 ? "TLSv1.1, " : ""),
                      (protocol & SSL_PROTOCOL_TLSV1_2 ? "TLSv1.2, " : ""),
+#ifdef SSL_OP_NO_TLSv1_3
+                     (protocol & SSL_PROTOCOL_TLSV1_3 ? "TLSv1.3, " : ""),
+#endif
 #endif
                      NULL);
     cp[strlen(cp)-2] = NUL;
@@ -409,6 +412,18 @@ static void ssl_init_ctx_protocol(server_rec *s,
         }
 #endif
     }
+#ifdef SSL_OP_NO_TLSv1_3
+    else if (protocol == SSL_PROTOCOL_TLSV1_3) {
+        method = mctx->pkp ?
+            TLS_client_method() : /* proxy */
+            TLS_server_method();  /* server */
+        ctx = SSL_CTX_new(method);
+        if (ctx) {
+            SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+            SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+        }
+    }
+#endif
     else
 #endif
     {
@@ -419,6 +434,13 @@ static void ssl_init_ctx_protocol(server_rec *s,
     }
 
     mctx->ssl_ctx = ctx;
+
+    if (!ctx) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s,
+                     "Unable to initialize SSL_CTX");
+        ssl_log_ssl_error(APLOG_MARK, APLOG_EMERG, s);
+        ssl_die();
+    }
 
     SSL_CTX_set_options(ctx, SSL_OP_ALL);
 
@@ -442,6 +464,11 @@ static void ssl_init_ctx_protocol(server_rec *s,
     if (!(protocol & SSL_PROTOCOL_TLSV1_2)) {
         SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_2);
     }
+#ifdef SSL_OP_NO_TLSv1_3
+    if (!(protocol & SSL_PROTOCOL_TLSV1_3)) {
+        SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_3);
+    }
+#endif
 #endif
 
 #ifdef SSL_OP_CIPHER_SERVER_PREFERENCE
@@ -704,7 +731,7 @@ static void ssl_init_ctx_cert_chain(server_rec *s,
     if (n < 0) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                 "Failed to configure CA certificate chain!");
-        ERR_print_errors_fp(stderr);
+        ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
         ssl_die();
     }
 
@@ -999,10 +1026,13 @@ static void ssl_init_server_certs(server_rec *s,
     }
     /*
      * ...otherwise, enable auto curve selection (OpenSSL 1.0.2 and later)
-     * or configure NIST P-256 (required to enable ECDHE for earlier versions)
+     * or configure NIST P-256 (required to enable ECDHE for earlier versions).
+     * OpenSSL 1.1.0+ enables automatic ECDH curve selection by default.
      */
     else {
-#if defined(SSL_CTX_set_ecdh_auto) && (OPENSSL_VERSION_NUMBER < 0x10100000L)
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+        /* Auto ECDH is enabled by default in OpenSSL 1.1.0+ */
+#elif defined(SSL_CTX_set_ecdh_auto)
         SSL_CTX_set_ecdh_auto(mctx->ssl_ctx, 1);
 #else
         eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);

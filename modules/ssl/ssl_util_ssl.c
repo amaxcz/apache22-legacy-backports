@@ -226,7 +226,11 @@ X509_STORE *SSL_X509_STORE_create(char *cpFile, char *cpPath)
         }
         rv = X509_LOOKUP_add_dir(pLookup, cpPath, X509_FILETYPE_PEM);
     }
-    return rv == 1 ? pStore : NULL;
+    if (rv != 1) {
+        X509_STORE_free(pStore);
+        return NULL;
+    }
+    return pStore;
 }
 
 int SSL_X509_STORE_lookup(X509_STORE *pStore, int nType,
@@ -236,16 +240,21 @@ int SSL_X509_STORE_lookup(X509_STORE *pStore, int nType,
     X509_STORE_CTX pStoreCtx;
     int rc;
 
-    X509_STORE_CTX_init(&pStoreCtx, pStore, NULL, NULL);
+    if (X509_STORE_CTX_init(&pStoreCtx, pStore, NULL, NULL) != 1) {
+        return 0;
+    }
     rc = X509_STORE_get_by_subject(&pStoreCtx, nType, pName, pObj);
     X509_STORE_CTX_cleanup(&pStoreCtx);
     return rc;
 #else
     X509_STORE_CTX *pStoreCtx = X509_STORE_CTX_new();
-    int rc;
-    if (!pStoreCtx) return 0;
-    X509_STORE_CTX_init(pStoreCtx, pStore, NULL, NULL);
-    rc = X509_STORE_get_by_subject(pStoreCtx, nType, pName, pObj);
+    int rc = 0;
+    if (!pStoreCtx) {
+        return 0;
+    }
+    if (X509_STORE_CTX_init(pStoreCtx, pStore, NULL, NULL) == 1) {
+        rc = X509_STORE_get_by_subject(pStoreCtx, nType, pName, pObj);
+    }
     X509_STORE_CTX_free(pStoreCtx);
     return rc;
 #endif
@@ -321,6 +330,7 @@ BOOL SSL_X509_isSGC(X509 *cert)
                     break;
                 }
             }
+            EXTENDED_KEY_USAGE_free(sk);
         }
     }
     return is_sgc;
@@ -349,12 +359,17 @@ BOOL SSL_X509_getBC(X509 *cert, int *ca, int *pathlen)
     *ca = bc->ca;
     *pathlen = -1 /* unlimited */;
     if (bc->pathlen != NULL) {
-        if ((bn = ASN1_INTEGER_to_BN(bc->pathlen, NULL)) == NULL)
+        if ((bn = ASN1_INTEGER_to_BN(bc->pathlen, NULL)) == NULL) {
+            BASIC_CONSTRAINTS_free(bc);
             return FALSE;
-        if ((cp = BN_bn2dec(bn)) == NULL)
+        }
+        if ((cp = BN_bn2dec(bn)) == NULL) {
+            BN_free(bn);
+            BASIC_CONSTRAINTS_free(bc);
             return FALSE;
+        }
         *pathlen = atoi(cp);
-        free(cp);
+        OPENSSL_free(cp);
         BN_free(bn);
     }
     BASIC_CONSTRAINTS_free(bc);
@@ -387,10 +402,13 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
         if (nid == NID_commonName) {
             data_ptr = X509_NAME_ENTRY_get_data_ptr(xsne);
             data_len = X509_NAME_ENTRY_get_data_len(xsne);
-            *cppCN = apr_palloc(p, data_len+1);
-            apr_cpystrn(*cppCN, (char *)data_ptr, data_len+1);
+            if (data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
+                return FALSE;
+            }
+            *cppCN = apr_palloc(p, (apr_size_t)data_len + 1);
+            memcpy(*cppCN, data_ptr, (size_t)data_len);
             (*cppCN)[data_len] = NUL;
-            ap_xlate_proto_from_ascii(*cppCN, data_len);
+            ap_xlate_proto_from_ascii(*cppCN, (apr_size_t)data_len);
             return TRUE;
         }
     }

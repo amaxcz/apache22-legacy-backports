@@ -122,16 +122,14 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
     apr_status_t rv;
 
     /* streamline session data */
-    if ((nData = i2d_SSL_SESSION(sess, NULL)) > sizeof(ucaData)) {
+    nData = i2d_SSL_SESSION(sess, NULL);
+    if (nData <= 0 || (apr_size_t)nData > sizeof(ucaData)) {
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                      "streamline session data size too large: %d > "
                      "%" APR_SIZE_T_FMT,
                      nData, sizeof(ucaData));
         return FALSE;
     }
-    ucp = ucaData;
-    i2d_SSL_SESSION(sess, &ucp);
-
     /* be careful: do not try to store too much bytes in a DBM file! */
 #ifdef PAIRMAX
     if ((idlen + nData) >= PAIRMAX) {
@@ -161,8 +159,16 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
                  "malloc error creating DBM value");
         return FALSE;
     }
+    ucp = ucaData;
+    if (i2d_SSL_SESSION(sess, &ucp) != nData) {
+        OPENSSL_cleanse(ucaData, sizeof(ucaData));
+        free(dbmval.dptr);
+        return FALSE;
+    }
     memcpy((char *)dbmval.dptr, &expiry, sizeof(time_t));
     memcpy((char *)dbmval.dptr+sizeof(time_t), ucaData, nData);
+
+    OPENSSL_cleanse(ucaData, sizeof(ucaData));
 
     /* and store it to the DBM file */
     ssl_mutex_on(s);
@@ -173,6 +179,7 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
                      "(store)",
                      mc->szSessionCacheDataFile);
         ssl_mutex_off(s);
+        OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
         free(dbmval.dptr);
         return FALSE;
     }
@@ -182,6 +189,7 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
                      mc->szSessionCacheDataFile);
         apr_dbm_close(dbm);
         ssl_mutex_off(s);
+        OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
         free(dbmval.dptr);
         return FALSE;
     }
@@ -189,6 +197,7 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
     ssl_mutex_off(s);
 
     /* free temporary buffers */
+    OPENSSL_cleanse(dbmval.dptr, dbmval.dsize);
     free(dbmval.dptr);
 
     /* allow the regular expiring to occur */
@@ -205,7 +214,8 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
     apr_datum_t dbmval;
     SSL_SESSION *sess = NULL;
     MODSSL_D2I_SSL_SESSION_CONST unsigned char *ucpData;
-    int nData;
+    unsigned char *data;
+    apr_size_t nData;
     time_t expiry;
     time_t now;
     apr_status_t rc;
@@ -237,7 +247,8 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
         ssl_mutex_off(s);
         return NULL;
     }
-    if (dbmval.dptr == NULL || dbmval.dsize <= sizeof(time_t)) {
+    if (dbmval.dptr == NULL || dbmval.dsize <= sizeof(time_t)
+        || dbmval.dsize - sizeof(time_t) > SSL_SESSION_MAX_DER) {
         apr_dbm_close(dbm);
         ssl_mutex_off(s);
         return NULL;
@@ -245,14 +256,13 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
 
     /* parse resulting data */
     nData = dbmval.dsize-sizeof(time_t);
-    ucpData = malloc(nData);
-    if (ucpData == NULL) {
+    data = malloc(nData);
+    if (data == NULL) {
         apr_dbm_close(dbm);
         ssl_mutex_off(s);
         return NULL;
     }
-    /* Cast needed, ucpData may be const */
-    memcpy((unsigned char *)ucpData,
+    memcpy(data,
            (char *)dbmval.dptr + sizeof(time_t), nData);
     memcpy(&expiry, dbmval.dptr, sizeof(time_t));
 
@@ -263,11 +273,14 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
     now = time(NULL);
     if (expiry <= now) {
         ssl_scache_dbm_remove(s, id, idlen);
-        return NULL;
+    }
+    else {
+        ucpData = data;
+        sess = d2i_SSL_SESSION(NULL, &ucpData, nData);
     }
 
-    /* unstreamed SSL_SESSION */
-    sess = d2i_SSL_SESSION(NULL, &ucpData, nData);
+    OPENSSL_cleanse(data, nData);
+    free(data);
 
     return sess;
 }
@@ -325,8 +338,11 @@ static void ssl_scache_dbm_expire(server_rec *s)
      * cache entries is done only from time to time
      */
     tNow = time(NULL);
-    if (tNow < tLast+sc->session_cache_timeout)
+    ssl_mutex_on(s);
+    if (tNow < tLast+sc->session_cache_timeout) {
+        ssl_mutex_off(s);
         return;
+    }
     tLast = tNow;
 
     /*
@@ -342,7 +358,6 @@ static void ssl_scache_dbm_expire(server_rec *s)
 
 #define KEYMAX 1024
 
-    ssl_mutex_on(s);
     for (;;) {
         /* allocate the key array in a memory sub pool */
         apr_pool_create_ex(&p, mc->pPool, NULL, NULL);

@@ -485,11 +485,16 @@ static char *ssl_var_lookup_ssl_cert_dn(apr_pool_t *p, X509_NAME *xsname, char *
 
                 if (n == ssl_var_lookup_ssl_cert_dn_rec[i].nid && idx-- == 0) {
                     unsigned char *data = X509_NAME_ENTRY_get_data_ptr(xsne);
+                    int data_len = X509_NAME_ENTRY_get_data_len(xsne);
+
+                    if (data == NULL || data_len < 0) {
+                        return NULL;
+                    }
                     /* cast needed from unsigned char to char */
                     result = apr_pstrmemdup(p, (char *)data,
-                                            X509_NAME_ENTRY_get_data_len(xsne));
+                                            data_len);
 #if APR_CHARSET_EBCDIC
-                    ap_xlate_proto_from_ascii(result, X509_NAME_ENTRY_get_data_len(xsne));
+                    ap_xlate_proto_from_ascii(result, data_len);
 #endif /* APR_CHARSET_EBCDIC */
                     break;
                 }
@@ -572,15 +577,19 @@ static char *ssl_var_lookup_ssl_cert_serial(apr_pool_t *p, X509 *xs)
 static char *ssl_var_lookup_ssl_cert_chain(apr_pool_t *p, STACK_OF(X509) *sk, char *var)
 {
     char *result;
+    char *end;
     X509 *xs;
-    int n;
+    apr_int64_t n;
 
     result = NULL;
 
-    if (strspn(var, "0123456789") == strlen(var)) {
-        n = atoi(var);
-        if (n < sk_X509_num(sk)) {
-            xs = sk_X509_value(sk, n);
+    if (*var && strspn(var, "0123456789") == strlen(var)) {
+        n = apr_strtoi64(var, &end, 10);
+        if (*end == NUL && n >= 0 && n < sk_X509_num(sk)) {
+            xs = sk_X509_value(sk, (int)n);
+            if (xs == NULL) {
+                return NULL;
+            }
             result = ssl_var_lookup_ssl_cert_PEM(p, xs);
         }
     }
@@ -594,14 +603,27 @@ static char *ssl_var_lookup_ssl_cert_PEM(apr_pool_t *p, X509 *xs)
     BIO *bio;
     int n;
 
+    if (xs == NULL) {
+        return NULL;
+    }
     if ((bio = BIO_new(BIO_s_mem())) == NULL)
         return NULL;
-    PEM_write_bio_X509(bio, xs);
+    if (PEM_write_bio_X509(bio, xs) != 1) {
+        BIO_free(bio);
+        return NULL;
+    }
     n = BIO_pending(bio);
+    if (n <= 0) {
+        BIO_free(bio);
+        return NULL;
+    }
     result = apr_pcalloc(p, n+1);
     n = BIO_read(bio, result, n);
-    result[n] = NUL;
     BIO_free(bio);
+    if (n <= 0) {
+        return NULL;
+    }
+    result[n] = NUL;
     return result;
 }
 
@@ -736,9 +758,14 @@ static void extract_dn(apr_table_t *t, apr_hash_t *nids, const char *pfx,
          tag = apr_hash_get(nids, &nid, sizeof nid);
          if (tag) {
              unsigned char *data = X509_NAME_ENTRY_get_data_ptr(xsne);
+             int data_len = X509_NAME_ENTRY_get_data_len(xsne);
              const char *key;
              int *dup;
              char *value;
+
+             if (data == NULL || data_len < 0) {
+                 continue;
+             }
 
              /* Check whether a variable with this nid was already
               * been used; if so, use the foo_N=bar syntax. */
@@ -755,9 +782,9 @@ static void extract_dn(apr_table_t *t, apr_hash_t *nids, const char *pfx,
              
              /* cast needed from 'unsigned char *' to 'char *' */
              value = apr_pstrmemdup(p, (char *)data,
-                                    X509_NAME_ENTRY_get_data_len(xsne));
+                                    data_len);
 #if APR_CHARSET_EBCDIC
-             ap_xlate_proto_from_ascii(value, X509_NAME_ENTRY_get_data_len(xsne));
+             ap_xlate_proto_from_ascii(value, data_len);
 #endif /* APR_CHARSET_EBCDIC */
              apr_table_setn(t, key, value);
          }
@@ -809,7 +836,7 @@ const char *ssl_ext_lookup(apr_pool_t *p, conn_rec *c, int peer,
     int count = 0, j;
     char *result = NULL;
 
-    if (!sslconn || !sslconn->ssl) {
+    if (!oidnum || !sslconn || !sslconn->ssl) {
         return NULL;
     }
     ssl = sslconn->ssl;
@@ -822,6 +849,7 @@ const char *ssl_ext_lookup(apr_pool_t *p, conn_rec *c, int peer,
 
     xs = peer ? SSL_get_peer_certificate(ssl) : SSL_get_certificate(ssl);
     if (xs == NULL) {
+        ASN1_OBJECT_free(oid);
         return NULL;
     }
 
@@ -833,11 +861,12 @@ const char *ssl_ext_lookup(apr_pool_t *p, conn_rec *c, int peer,
         if (OBJ_cmp(X509_EXTENSION_get_object(ext), oid) == 0) {
             BIO *bio = BIO_new(BIO_s_mem());
 
-            if (X509V3_EXT_print(bio, ext, 0, 0) == 1) {
+            if (bio && X509V3_EXT_print(bio, ext, 0, 0) == 1) {
                 BUF_MEM *buf;
 
-                BIO_get_mem_ptr(bio, &buf);
-                result = apr_pstrmemdup(p, buf->data, buf->length);
+                if (BIO_get_mem_ptr(bio, &buf) > 0) {
+                    result = apr_pstrmemdup(p, buf->data, buf->length);
+                }
             }
 
             BIO_vfree(bio);
@@ -850,6 +879,7 @@ const char *ssl_ext_lookup(apr_pool_t *p, conn_rec *c, int peer,
         X509_free(xs);
     }
 
+    ASN1_OBJECT_free(oid);
     ERR_clear_error();
     return result;
 }

@@ -127,7 +127,14 @@ static char *pphrase_array_get(apr_array_header_t *arr, int idx)
 static void pphrase_array_clear(apr_array_header_t *arr)
 {
     if (arr->nelts > 0) {
-        memset(arr->elts, 0, arr->elt_size * arr->nelts);
+        char **elts = (char **)arr->elts;
+        int i;
+        for (i = 0; i < arr->nelts; i++) {
+            if (elts[i]) {
+                OPENSSL_cleanse(elts[i], strlen(elts[i]));
+            }
+        }
+        OPENSSL_cleanse(arr->elts, (size_t)arr->elt_size * (size_t)arr->nelts);
     }
     arr->nelts = 0;
 }
@@ -233,9 +240,17 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
              * configuration structures).
              */
             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
-            length = i2d_X509(pX509Cert, NULL);
-            ucp = ssl_asn1_table_set(mc->tPublicCert, cp, length);
-            (void)i2d_X509(pX509Cert, &ucp); /* 2nd arg increments */
+            ucp = NULL;
+            length = i2d_X509(pX509Cert, &ucp);
+            asn1 = ssl_asn1_table_set(mc->tPublicCert, cp, ucp, length);
+            OPENSSL_free(ucp);
+            if (!asn1) {
+                X509_free(pX509Cert);
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                             "Init: unable to retain server certificate");
+                ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+                ssl_die();
+            }
 
             /*
              * Free the X509 structure
@@ -502,15 +517,21 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
              * RSA structure which do not survive DSO reloads!)
              */
             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
-            length = i2d_PrivateKey(pPrivateKey, NULL);
-            ucp = ssl_asn1_table_set(mc->tPrivateKey, cp, length);
-            (void)i2d_PrivateKey(pPrivateKey, &ucp); /* 2nd arg increments */
-
-            if (nPassPhraseDialogCur != 0) {
-                /* remember mtime of encrypted keys */
-                asn1 = ssl_asn1_table_get(mc->tPrivateKey, cp);
-                asn1->source_mtime = pkey_mtime;
+            ucp = NULL;
+            length = i2d_PrivateKey(pPrivateKey, &ucp);
+            asn1 = ssl_asn1_table_set(mc->tPrivateKey, cp, ucp, length);
+            if (ucp && length > 0) {
+                OPENSSL_cleanse(ucp, length);
             }
+            OPENSSL_free(ucp);
+            if (!asn1) {
+                EVP_PKEY_free(pPrivateKey);
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
+                             "Init: unable to retain server private key");
+                ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, pServ);
+                ssl_die();
+            }
+            asn1->source_mtime = nPassPhraseDialogCur ? pkey_mtime : 0;
 
             /*
              * Free the private key structure
@@ -597,7 +618,7 @@ static int pipe_get_passwd_cb(char *buf, int length, char *prompt, int verify)
     apr_file_puts(APR_EOL_STR, writetty);
 
     if (rc != APR_SUCCESS || apr_file_eof(readtty)) {
-        memset(buf, 0, length);
+        OPENSSL_cleanse(buf, length);
         return 1;  /* failure */
     }
     if ((p = strchr(buf, '\n')) != NULL) {
@@ -683,7 +704,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
                                  "Init: Failed to create pass phrase pipe '%s'",
                                  sc->server->pphrase_dialog_path);
                     PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
-                    memset(buf, 0, (unsigned int)bufsize);
+                    OPENSSL_cleanse(buf, (unsigned int)bufsize);
                     return (-1);
                 }
             }
@@ -693,7 +714,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
         else { /* sc->server->pphrase_dialog_type == SSL_PPTYPE_BUILTIN */
 #ifdef WIN32
             PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
-            memset(buf, 0, (unsigned int)bufsize);
+            OPENSSL_cleanse(buf, (unsigned int)bufsize);
             return (-1);
 #else
             /*
@@ -744,7 +765,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
             }
             if (i != 0) {
                 PEMerr(PEM_F_DEF_CALLBACK,PEM_R_PROBLEMS_GETTING_PASSWORD);
-                memset(buf, 0, (unsigned int)bufsize);
+                OPENSSL_cleanse(buf, (unsigned int)bufsize);
                 return (-1);
             }
             len = strlen(buf);

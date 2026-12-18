@@ -229,6 +229,11 @@ typedef int ssl_opt_t;
 #define SSL_PROTOCOL_TLSV1 (1<<2)
 #define SSL_PROTOCOL_TLSV1_1 (1<<3)
 #define SSL_PROTOCOL_TLSV1_2 (1<<4)
+#ifdef SSL_OP_NO_TLSv1_3
+#define SSL_PROTOCOL_TLSV1_3 (1<<5)
+#else
+#define SSL_PROTOCOL_TLSV1_3 (0)
+#endif
 #ifndef OPENSSL_NO_SSL2
 #define SSL_PROTOCOL_ALL (SSL_PROTOCOL_SSLV2|SSL_PROTOCOL_SSLV3|SSL_PROTOCOL_TLSV1|\
                           SSL_PROTOCOL_TLSV1_1|SSL_PROTOCOL_TLSV1_2)
@@ -661,7 +666,7 @@ int ssl_proxy_enable(conn_rec *c);
 int ssl_engine_disable(conn_rec *c);
 
 /**  I/O  */
-void         ssl_io_filter_init(conn_rec *, SSL *);
+apr_status_t ssl_io_filter_init(conn_rec *, SSL *);
 void         ssl_io_filter_register(apr_pool_t *);
 long         ssl_io_data_cb(BIO *, int, MODSSL_BIO_CB_ARG_TYPE *, int, long, long);
 
@@ -697,9 +702,8 @@ EC_GROUP    *ssl_ec_GetParamFromFile(const char *);
 int          ssl_dh_InitParams(server_rec *);
 void         ssl_dh_FreeParams(void);
 
-unsigned char *ssl_asn1_table_set(apr_hash_t *table,
-                                  const char *key,
-                                  long int length);
+ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+                               const unsigned char *data, long length);
 
 ssl_asn1_t *ssl_asn1_table_get(apr_hash_t *table,
                                const char *key);

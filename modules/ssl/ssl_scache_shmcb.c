@@ -266,7 +266,7 @@ void ssl_scache_shmcb_init(server_rec *s, apr_pool_t *p)
      * least twice the number of subcaches. */
     num_idx = (shm_segsize) / 120;
     num_subcache = 256;
-    while ((num_idx / num_subcache) < (2 * num_subcache))
+    while (num_subcache > 1 && (num_idx / num_subcache) < (2 * num_subcache))
         num_subcache /= 2;
     num_idx /= num_subcache;
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
@@ -345,28 +345,34 @@ BOOL ssl_scache_shmcb_store(server_rec *s, UCHAR *id, int idlen,
     BOOL to_return = FALSE;
     unsigned char encoded[SSL_SESSION_MAX_DER];
     unsigned char *ptr_encoded;
-    unsigned int len_encoded;
+    int len_encoded;
     SHMCBHeader *header = mc->tSessionCacheDataTable;
-    SHMCBSubcache *subcache = SHMCB_MASK(header, id);
+    SHMCBSubcache *subcache;
 
-    ssl_mutex_on(s);
+    if (!id || idlen < 4) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s, "unusably short session_id provided "
+                "(%d bytes)", idlen);
+        return FALSE;
+    }
+    subcache = SHMCB_MASK(header, id);
+    if (!ssl_mutex_on(s)) {
+        OPENSSL_cleanse(encoded, sizeof(encoded));
+        return FALSE;
+    }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "ssl_scache_shmcb_store (0x%02x -> subcache %d)",
                  SHMCB_MASK_DBG(header, id));
-    if (idlen < 4) {
-        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s, "unusably short session_id provided "
-                "(%u bytes)", idlen);
-        goto done;
-    }
     /* Serialise the session. */
     len_encoded = i2d_SSL_SESSION(pSession, NULL);
-    if (len_encoded > SSL_SESSION_MAX_DER) {
+    if (len_encoded <= 0 || len_encoded > SSL_SESSION_MAX_DER) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
-                     "session is too big (%u bytes)", len_encoded);
+                     "invalid session encoding size (%d bytes)", len_encoded);
         goto done;
     }
     ptr_encoded = encoded;
-    len_encoded = i2d_SSL_SESSION(pSession, &ptr_encoded);
+    if (i2d_SSL_SESSION(pSession, &ptr_encoded) != len_encoded) {
+        goto done;
+    }
     if (!shmcb_subcache_store(s, header, subcache, encoded,
                               len_encoded, id, timeout)) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
@@ -378,6 +384,7 @@ BOOL ssl_scache_shmcb_store(server_rec *s, UCHAR *id, int idlen,
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "leaving ssl_scache_shmcb_store successfully");
 done:
+    OPENSSL_cleanse(encoded, sizeof(encoded));
     ssl_mutex_off(s);
     return to_return;
 }
@@ -387,17 +394,20 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
     SSLModConfigRec *mc = myModConfig(s);
     SSL_SESSION *pSession = NULL;
     SHMCBHeader *header = mc->tSessionCacheDataTable;
-    SHMCBSubcache *subcache = SHMCB_MASK(header, id);
+    SHMCBSubcache *subcache;
 
-    ssl_mutex_on(s);
+    if (!id || idlen < 4) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s, "unusably short session_id provided "
+                "(%d bytes)", idlen);
+        return NULL;
+    }
+    subcache = SHMCB_MASK(header, id);
+    if (!ssl_mutex_on(s)) {
+        return NULL;
+    }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "ssl_scache_shmcb_retrieve (0x%02x -> subcache %d)",
                  SHMCB_MASK_DBG(header, id));
-    if (idlen < 4) {
-        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s, "unusably short session_id provided "
-                "(%u bytes)", idlen);
-        goto done;
-    }
     /* Get the session corresponding to the session_id or NULL if it doesn't
      * exist (or is flagged as "removed"). */
     pSession = shmcb_subcache_retrieve(s, header, subcache, id, idlen);
@@ -407,7 +417,6 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
         header->stat_retrieves_miss++;
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "leaving ssl_scache_shmcb_retrieve successfully");
-done:
     ssl_mutex_off(s);
     return pSession;
 }
@@ -416,24 +425,26 @@ void ssl_scache_shmcb_remove(server_rec *s, UCHAR *id, int idlen)
 {
     SSLModConfigRec *mc = myModConfig(s);
     SHMCBHeader *header = mc->tSessionCacheDataTable;
-    SHMCBSubcache *subcache = SHMCB_MASK(header, id);
+    SHMCBSubcache *subcache;
 
-    ssl_mutex_on(s);
+    if (!id || idlen < 4) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s, "unusably short session_id provided "
+                "(%d bytes)", idlen);
+        return;
+    }
+    subcache = SHMCB_MASK(header, id);
+    if (!ssl_mutex_on(s)) {
+        return;
+    }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "ssl_scache_shmcb_remove (0x%02x -> subcache %d)",
                  SHMCB_MASK_DBG(header, id));
-    if (idlen < 4) {
-        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s, "unusably short session_id provided "
-                "(%u bytes)", idlen);
-        goto done;
-    }
     if (shmcb_subcache_remove(s, header, subcache, id, idlen))
         header->stat_removes_hit++;
     else
         header->stat_removes_miss++;
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "leaving ssl_scache_shmcb_remove successfully");
-done:
     ssl_mutex_off(s);
 }
 
@@ -453,7 +464,9 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
     /* Perform the iteration inside the mutex to avoid corruption or invalid
      * pointer arithmetic. The rest of our logic uses read-only header data so
      * doesn't need the lock. */
-    ssl_mutex_on(s);
+    if (!ssl_mutex_on(s)) {
+        return;
+    }
     /* Iterate over the subcaches */
     for (loop = 0; loop < header->subcache_num; loop++) {
         SHMCBSubcache *subcache = SHMCB_SUBCACHE(header, loop);
@@ -661,6 +674,9 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
 
     /* If there are entries to expire, ditch them first. */
     shmcb_subcache_expire(s, header, subcache);
+    if (!shmcb_subcache_valid(header, subcache)) {
+        return NULL;
+    }
     pos = subcache->idx_pos;
 
     while (loop < subcache->idx_used) {
@@ -685,14 +701,12 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
                                      idx->data_pos, idx->data_used);
             /* Decode the session */
             pSession = d2i_SSL_SESSION(NULL, &ptr, idx->data_used);
+            OPENSSL_cleanse(tempasn, sizeof(tempasn));
             if (!pSession) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                              "shmcb_subcache_retrieve internal error");
                 return NULL;
             }
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
             s_id = SSL_SESSION_get_session_id(pSession);
             s_idlen = SSL_SESSION_get_session_id_length(pSession);
@@ -702,21 +716,6 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
                 s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
                 s_idlen = (int)tmp_idlen;
             }
-#endif
-#else
-            unsigned int tmp_idlen = 0;
-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
-            s_idlen = (int)tmp_idlen;
-#endif
-#else
-            unsigned int tmp_idlen = 0;
-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
-            s_idlen = (int)tmp_idlen;
-#endif
-#else
-            unsigned int tmp_idlen = 0;
-            s_id = (unsigned char *)SSL_SESSION_get_id(pSession, &tmp_idlen);
-            s_idlen = (int)tmp_idlen;
 #endif
             if (s_idlen == idlen && memcmp(s_id, id, idlen) == 0) {
                 /* Found the matching session */
@@ -744,6 +743,12 @@ static BOOL shmcb_subcache_remove(server_rec *s, SHMCBHeader *header,
     unsigned int loop = 0;
     BOOL to_return = FALSE;
 
+    if (!shmcb_subcache_valid(header, subcache)) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                     "shmcb_subcache_remove invalid shared-memory bounds");
+        return FALSE;
+    }
+
     /* Unlike the others, we don't do an expire-run first. This is to keep
      * consistent statistics where a "remove" operation may actually be the
      * higher layer spotting an expiry issue prior to us. Our caller is
@@ -770,6 +775,7 @@ static BOOL shmcb_subcache_remove(server_rec *s, SHMCBHeader *header,
                                      idx->data_pos, idx->data_used);
             /* Decode the session */
             pSession = d2i_SSL_SESSION(NULL, &ptr, idx->data_used);
+            OPENSSL_cleanse(tempasn, sizeof(tempasn));
             if (!pSession) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                              "shmcb_subcache_remove internal error");

@@ -35,50 +35,62 @@
 **  _________________________________________________________________
 */
 
-ssl_expr_info_type ssl_expr_info;
-char              *ssl_expr_error;
-
-ssl_expr *ssl_expr_comp(apr_pool_t *p, char *expr)
+ssl_expr *ssl_expr_comp(apr_pool_t *pool, const char *input,
+                        const char **error)
 {
-    ssl_expr_info.pool       = p;
-    ssl_expr_info.inputbuf   = expr;
-    ssl_expr_info.inputlen   = strlen(expr);
-    ssl_expr_info.inputptr   = ssl_expr_info.inputbuf;
-    ssl_expr_info.expr       = FALSE;
+    ssl_expr_info_type info = { pool, input, NULL, NULL };
+    void *scanner;
+    int rc;
 
-    ssl_expr_error = NULL;
-    if (ssl_expr_yyparse())
+    if (ssl_expr_yylex_init_extra(&info, &scanner) != 0) {
+        *error = "Cannot initialize expression scanner";
         return NULL;
-    return ssl_expr_info.expr;
+    }
+    rc = ssl_expr_yyparse(&info, scanner);
+    ssl_expr_yylex_destroy(scanner);
+
+    if (rc != 0 || info.error || !info.expr) {
+        *error = info.error ? info.error : "Cannot parse expression";
+        return NULL;
+    }
+    if (info.expr->boolean_depth > 128) {
+        *error = "SSL expression is nested too deeply";
+        return NULL;
+    }
+    *error = NULL;
+    return info.expr;
 }
 
-char *ssl_expr_get_error(void)
-{
-    if (ssl_expr_error == NULL)
-        return "";
-    return ssl_expr_error;
-}
-
-ssl_expr *ssl_expr_make(ssl_expr_node_op op, void *a1, void *a2)
+ssl_expr *ssl_expr_make(apr_pool_t *pool, ssl_expr_node_op op, void *a1,
+                        void *a2)
 {
     ssl_expr *node;
 
-    node = (ssl_expr *)apr_palloc(ssl_expr_info.pool, sizeof(ssl_expr));
+    node = (ssl_expr *)apr_palloc(pool, sizeof(ssl_expr));
     node->node_op   = op;
     node->node_arg1 = (char *)a1;
     node->node_arg2 = (char *)a2;
+    /* Only these operators introduce another recursive boolean evaluation.
+     * Flat membership lists are walked iteratively. */
+    node->boolean_depth = 1;
+    if (op == op_Not) {
+        node->boolean_depth += ((ssl_expr *)a1)->boolean_depth;
+    }
+    else if (op == op_And || op == op_Or) {
+        unsigned int left = ((ssl_expr *)a1)->boolean_depth;
+        unsigned int right = ((ssl_expr *)a2)->boolean_depth;
+        node->boolean_depth += left > right ? left : right;
+    }
     return node;
 }
 
-int ssl_expr_exec(request_rec *r, ssl_expr *expr)
+int ssl_expr_exec(request_rec *r, ssl_expr *expr, const char **error)
 {
     BOOL rc;
 
-    rc = ssl_expr_eval(r, expr);
-    if (ssl_expr_error != NULL)
-        return (-1);
-    else
-        return (rc ? 1 : 0);
+    *error = NULL;
+    rc = ssl_expr_eval(r, expr, error);
+    return *error ? -1 : (rc ? 1 : 0);
 }
 
 int ssl_expr_has_file_func(ssl_expr *node)

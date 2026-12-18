@@ -14,12 +14,12 @@
  * limitations under the License.
  */
 
-/*                      _             _ 
- *  _ __ ___   ___   __| |    ___ ___| |  
- * | '_ ` _ \ / _ \ / _` |   / __/ __| |  
+/*                      _             _
+ *  _ __ ___   ___   __| |    ___ ___| |
+ * | '_ ` _ \ / _ \ / _` |   / __/ __| |
  * | | | | | | (_) | (_| |   \__ \__ \ | mod_ssl - Apache Interface to OpenSSL
  * |_| |_| |_|\___/ \__,_|___|___/___/_| http://www.modssl.org/
- *                      |_____|         
+ *                      |_____|
  *  ssl_expr_parse.y
  *  Expression LR(1) Parser
  */
@@ -34,7 +34,23 @@
 
 %{
 #include "ssl_private.h"
+#include "ssl_expr_parse.h"
+
+int ssl_expr_yylex(YYSTYPE *, void *);
+
+static void ssl_expr_yyerror(ssl_expr_info_type *info, void *scanner,
+                             const char *message)
+{
+    if (!info->error) {
+        info->error = message;
+    }
+}
 %}
+
+%pure-parser
+%parse-param { ssl_expr_info_type *info }
+%parse-param { void *scanner }
+%lex-param { void *scanner }
 
 %union {
     char     *cpVal;
@@ -81,74 +97,67 @@
 
 %%
 
-root      : expr                         { ssl_expr_info.expr = $1; }
+root      : expr                         { info->expr = $1; }
           ;
 
-expr      : T_TRUE                       { $$ = ssl_expr_make(op_True,  NULL, NULL); }
-          | T_FALSE                      { $$ = ssl_expr_make(op_False, NULL, NULL); }
-          | T_OP_NOT expr                { $$ = ssl_expr_make(op_Not,   $2,   NULL); }
-          | expr T_OP_OR expr            { $$ = ssl_expr_make(op_Or,    $1,   $3);   }
-          | expr T_OP_AND expr           { $$ = ssl_expr_make(op_And,   $1,   $3);   }
-          | comparison                   { $$ = ssl_expr_make(op_Comp,  $1,   NULL); }
+expr      : T_TRUE                       { $$ = ssl_expr_make(info->pool, op_True,  NULL, NULL); }
+          | T_FALSE                      { $$ = ssl_expr_make(info->pool, op_False, NULL, NULL); }
+          | T_OP_NOT expr                { $$ = ssl_expr_make(info->pool, op_Not,   $2,   NULL); }
+          | expr T_OP_OR expr            { $$ = ssl_expr_make(info->pool, op_Or,    $1,   $3);   }
+          | expr T_OP_AND expr           { $$ = ssl_expr_make(info->pool, op_And,   $1,   $3);   }
+          | comparison                   { $$ = ssl_expr_make(info->pool, op_Comp,  $1,   NULL); }
           | '(' expr ')'                 { $$ = $2; }
           ;
 
-comparison: word T_OP_EQ word            { $$ = ssl_expr_make(op_EQ,  $1, $3); }
-          | word T_OP_NE word            { $$ = ssl_expr_make(op_NE,  $1, $3); }
-          | word T_OP_LT word            { $$ = ssl_expr_make(op_LT,  $1, $3); }
-          | word T_OP_LE word            { $$ = ssl_expr_make(op_LE,  $1, $3); }
-          | word T_OP_GT word            { $$ = ssl_expr_make(op_GT,  $1, $3); }
-          | word T_OP_GE word            { $$ = ssl_expr_make(op_GE,  $1, $3); }
-          | word T_OP_IN wordlist        { $$ = ssl_expr_make(op_IN,  $1, $3); }
-          | word T_OP_REG regex          { $$ = ssl_expr_make(op_REG, $1, $3); }
-          | word T_OP_NRE regex          { $$ = ssl_expr_make(op_NRE, $1, $3); }
+comparison: word T_OP_EQ word            { $$ = ssl_expr_make(info->pool, op_EQ,  $1, $3); }
+          | word T_OP_NE word            { $$ = ssl_expr_make(info->pool, op_NE,  $1, $3); }
+          | word T_OP_LT word            { $$ = ssl_expr_make(info->pool, op_LT,  $1, $3); }
+          | word T_OP_LE word            { $$ = ssl_expr_make(info->pool, op_LE,  $1, $3); }
+          | word T_OP_GT word            { $$ = ssl_expr_make(info->pool, op_GT,  $1, $3); }
+          | word T_OP_GE word            { $$ = ssl_expr_make(info->pool, op_GE,  $1, $3); }
+          | word T_OP_IN wordlist        { $$ = ssl_expr_make(info->pool, op_IN,  $1, $3); }
+          | word T_OP_REG regex          { $$ = ssl_expr_make(info->pool, op_REG, $1, $3); }
+          | word T_OP_NRE regex          { $$ = ssl_expr_make(info->pool, op_NRE, $1, $3); }
           ;
 
-wordlist  : T_OP_OID '(' word ')'	 { $$ = ssl_expr_make(op_OidListElement, $3, NULL); }
+wordlist  : T_OP_OID '(' word ')'	 { $$ = ssl_expr_make(info->pool, op_OidListElement, $3, NULL); }
           | '{' words '}'                { $$ = $2 ; }
 	  ;
 
-words     : word                         { $$ = ssl_expr_make(op_ListElement, $1, NULL); }
-          | words ',' word               { $$ = ssl_expr_make(op_ListElement, $3, $1);   }
+words     : word                         { $$ = ssl_expr_make(info->pool, op_ListElement, $1, NULL); }
+          | words ',' word               { $$ = ssl_expr_make(info->pool, op_ListElement, $3, $1);   }
           ;
 
-word      : T_DIGIT                      { $$ = ssl_expr_make(op_Digit,  $1, NULL); }
-          | T_STRING                     { $$ = ssl_expr_make(op_String, $1, NULL); }
-          | '%' '{' T_ID '}'             { $$ = ssl_expr_make(op_Var,    $3, NULL); }
+word      : T_DIGIT                      { $$ = ssl_expr_make(info->pool, op_Digit,  $1, NULL); }
+          | T_STRING                     { $$ = ssl_expr_make(info->pool, op_String, $1, NULL); }
+          | '%' '{' T_ID '}'             { $$ = ssl_expr_make(info->pool, op_Var,    $3, NULL); }
           | funccall                     { $$ = $1; }
           ;
 
-regex     : T_REGEX { 
+regex     : T_REGEX {
                 ap_regex_t *regex;
-                if ((regex = ap_pregcomp(ssl_expr_info.pool, $1, 
+                if ((regex = ap_pregcomp(info->pool, $1,
                                          AP_REG_EXTENDED|AP_REG_NOSUB)) == NULL) {
-                    ssl_expr_error = "Failed to compile regular expression";
+                    info->error = "Failed to compile regular expression";
                     YYERROR;
                 }
-                $$ = ssl_expr_make(op_Regex, regex, NULL);
+                $$ = ssl_expr_make(info->pool, op_Regex, regex, NULL);
             }
           | T_REGEX_I {
                 ap_regex_t *regex;
-                if ((regex = ap_pregcomp(ssl_expr_info.pool, $1, 
+                if ((regex = ap_pregcomp(info->pool, $1,
                                          AP_REG_EXTENDED|AP_REG_NOSUB|AP_REG_ICASE)) == NULL) {
-                    ssl_expr_error = "Failed to compile regular expression";
+                    info->error = "Failed to compile regular expression";
                     YYERROR;
                 }
-                $$ = ssl_expr_make(op_Regex, regex, NULL);
+                $$ = ssl_expr_make(info->pool, op_Regex, regex, NULL);
             }
           ;
 
-funccall  : T_FUNC_FILE '(' T_STRING ')' { 
-               ssl_expr *args = ssl_expr_make(op_ListElement, $3, NULL);
-               $$ = ssl_expr_make(op_Func, "file", args);
+funccall  : T_FUNC_FILE '(' T_STRING ')' {
+               ssl_expr *args = ssl_expr_make(info->pool, op_ListElement, $3, NULL);
+               $$ = ssl_expr_make(info->pool, op_Func, "file", args);
             }
           ;
 
 %%
-
-int yyerror(char *s)
-{
-    ssl_expr_error = s;
-    return 2;
-}
-

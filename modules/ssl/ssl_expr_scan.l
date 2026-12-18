@@ -14,16 +14,16 @@
  * limitations under the License.
  */
 
-/*                      _             _ 
- *  _ __ ___   ___   __| |    ___ ___| |  
- * | '_ ` _ \ / _ \ / _` |   / __/ __| |  
+/*                      _             _
+ *  _ __ ___   ___   __| |    ___ ___| |
+ * | '_ ` _ \ / _ \ / _` |   / __/ __| |
  * | | | | | | (_) | (_| |   \__ \__ \ | mod_ssl - Apache Interface to OpenSSL
  * |_| |_| |_|\___/ \__,_|___|___/___/_| http://www.modssl.org/
- *                      |_____|         
+ *                      |_____|
  *  ssl_expr_scan.l
  *  Expression Scanner
  */
-                             /* ``Killing for peace is 
+                             /* ``Killing for peace is
                                   like fucking for virginity.''
                                              -- Unknown  */
 
@@ -38,26 +38,44 @@
 
 #include "ssl_expr_parse.h"
 
-#define YY_NO_UNPUT 1
-#define YY_NO_INPUT 1
-int yyinput(char *buf, int max_size);
-
-#undef  YY_INPUT
-#define YY_INPUT(buf,result,max_size) \
-    (result = yyinput(buf, max_size))
+#define YY_DECL int ssl_expr_yylex(YYSTYPE *value, void *yyscanner)
+#define YY_INPUT(buf, result, max_size)                                        \
+    do {                                                                     \
+        result = 0;                                                          \
+        while (result < (max_size) && *yyextra->input) {                      \
+            (buf)[result++] = *yyextra->input++;                              \
+        }                                                                    \
+    } while (0)
 
 #define MAX_STR_LEN 2048
+
+#define LEX_ERROR(message)                                                   \
+    do {                                                                     \
+        yyextra->error = (message);                                          \
+        return 0;                                                            \
+    } while (0)
+
+#define APPEND_LITERAL(buffer, cursor, text, count)                           \
+    do {                                                                     \
+        apr_size_t append_len = (count);                                     \
+        if (append_len > sizeof(buffer) - 1 - ((cursor) - (buffer))) {        \
+            LEX_ERROR("Literal exceeds maximum length");                     \
+        }                                                                    \
+        memcpy((cursor), (text), append_len);                                \
+        (cursor) += append_len;                                              \
+    } while (0)
 %}
 
 %pointer
 /* %option stack */
-%option never-interactive
+%option never-interactive reentrant noinput nounput
+%option extra-type="ssl_expr_info_type *"
 %option noyywrap
 %x str
 %x regex regex_flags
 
 %%
-  
+
   char  caStr[MAX_STR_LEN];
   char *cpStr = NULL;
   char  caRegex[MAX_STR_LEN];
@@ -67,7 +85,7 @@ int yyinput(char *buf, int max_size);
  /*
   * Whitespaces
   */
-[ \t\n]+ { 
+[ \t\n]+ {
     /* NOP */
 }
 
@@ -81,39 +99,45 @@ int yyinput(char *buf, int max_size);
 <str>\" {
     BEGIN(INITIAL);
     *cpStr = NUL;
-    yylval.cpVal = apr_pstrdup(ssl_expr_info.pool, caStr);
+    value->cpVal = apr_pstrdup(yyextra->pool, caStr);
     return T_STRING;
 }
 <str>\n {
-    yyerror("Unterminated string");
+    LEX_ERROR("Unterminated string");
 }
 <str>\\[0-7]{1,3} {
-    int result;
+    unsigned int octal;
+    char byte;
 
-    (void)sscanf(yytext+1, "%o", &result);
-    if (result > 0xff)
-        yyerror("Escape sequence out of bound");
-    else
-        *cpStr++ = result;
+    if (sscanf(yytext + 1, "%o", &octal) != 1 || octal == 0 || octal > 0xff) {
+        LEX_ERROR("Invalid octal escape sequence");
+    }
+    byte = (char)octal;
+    APPEND_LITERAL(caStr, cpStr, &byte, 1);
 }
 <str>\\[0-9]+ {
-    yyerror("Bad escape sequence");
+    LEX_ERROR("Bad escape sequence");
 }
-<str>\\n { *cpStr++ = '\n'; }
-<str>\\r { *cpStr++ = '\r'; }
-<str>\\t { *cpStr++ = '\t'; }
-<str>\\b { *cpStr++ = '\b'; }
-<str>\\f { *cpStr++ = '\f'; }
 <str>\\(.|\n) {
-    *cpStr++ = yytext[1];
+    char byte = yytext[1];
+
+    switch (byte) {
+    case 'n': byte = '\n'; break;
+    case 'r': byte = '\r'; break;
+    case 't': byte = '\t'; break;
+    case 'b': byte = '\b'; break;
+    case 'f': byte = '\f'; break;
+    }
+    APPEND_LITERAL(caStr, cpStr, &byte, 1);
 }
 <str>[^\\\n\"]+ {
-    char *cp = yytext;
-    while (*cp != NUL)
-        *cpStr++ = *cp++;
+    APPEND_LITERAL(caStr, cpStr, yytext, yyleng);
 }
-<str>. {
-    *cpStr++ = yytext[1];
+<str>\\ {
+    LEX_ERROR("Incomplete escape sequence");
+}
+<str><<EOF>> {
+    LEX_ERROR("Unterminated string");
 }
 
  /*
@@ -130,22 +154,25 @@ int yyinput(char *buf, int max_size);
         BEGIN(regex_flags);
     }
     else {
-        *cpRegex++ = yytext[0];
+        APPEND_LITERAL(caRegex, cpRegex, yytext, 1);
     }
 }
+<regex><<EOF>> {
+    LEX_ERROR("Unterminated regular expression");
+}
 <regex_flags>i {
-    yylval.cpVal = apr_pstrdup(ssl_expr_info.pool, caRegex);
+    value->cpVal = apr_pstrdup(yyextra->pool, caRegex);
     BEGIN(INITIAL);
     return T_REGEX_I;
 }
 <regex_flags>.|\n {
-    yylval.cpVal = apr_pstrdup(ssl_expr_info.pool, caRegex);
+    value->cpVal = apr_pstrdup(yyextra->pool, caRegex);
     yyless(0);
     BEGIN(INITIAL);
     return T_REGEX;
 }
 <regex_flags><<EOF>> {
-    yylval.cpVal = apr_pstrdup(ssl_expr_info.pool, caRegex);
+    value->cpVal = apr_pstrdup(yyextra->pool, caRegex);
     BEGIN(INITIAL);
     return T_REGEX;
 }
@@ -191,7 +218,7 @@ int yyinput(char *buf, int max_size);
   * Digits
   */
 [0-9]+ {
-    yylval.cpVal = apr_pstrdup(ssl_expr_info.pool, yytext);
+    value->cpVal = apr_pstrdup(yyextra->pool, yytext);
     return T_DIGIT;
 }
 
@@ -199,29 +226,15 @@ int yyinput(char *buf, int max_size);
   * Identifiers
   */
 [a-zA-Z][a-zA-Z0-9_:-]* {
-    yylval.cpVal = apr_pstrdup(ssl_expr_info.pool, yytext);
+    value->cpVal = apr_pstrdup(yyextra->pool, yytext);
     return T_ID;
 }
 
  /*
   * Anything else is returned as is...
   */
-.|\n { 
+.|\n {
     return yytext[0];
 }
 
 %%
-
-int yyinput(char *buf, int max_size)
-{
-    int n;
-
-    if ((n = MIN(max_size, ssl_expr_info.inputbuf
-                         + ssl_expr_info.inputlen 
-                         - ssl_expr_info.inputptr)) <= 0)
-        return YY_NULL;
-    memcpy(buf, ssl_expr_info.inputptr, n);
-    ssl_expr_info.inputptr += n;
-    return n;
-}
-

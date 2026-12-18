@@ -588,10 +588,27 @@ static long bio_filter_in_ctrl(BIO *bio, int cmd, long num, void *ptr) { return 
 static BIO_METHOD *bio_filter_out_method = NULL;
 static BIO_METHOD *bio_filter_in_method = NULL;
 
-static void init_bio_methods(void)
+static apr_status_t free_bio_methods(void *unused)
 {
-    if (bio_filter_out_method) return;
+    BIO_meth_free(bio_filter_out_method);
+    BIO_meth_free(bio_filter_in_method);
+    bio_filter_out_method = NULL;
+    bio_filter_in_method = NULL;
+    return APR_SUCCESS;
+}
+
+static void init_bio_methods(apr_pool_t *p)
+{
+    if (bio_filter_out_method) {
+        return;
+    }
     bio_filter_out_method = BIO_meth_new(BIO_TYPE_MEM, "APR output filter");
+    bio_filter_in_method = BIO_meth_new(BIO_TYPE_MEM, "APR input filter");
+    if (!bio_filter_out_method || !bio_filter_in_method) {
+        free_bio_methods(NULL);
+        return;
+    }
+
     BIO_meth_set_write(bio_filter_out_method, &bio_filter_out_write);
     BIO_meth_set_read(bio_filter_out_method, &bio_filter_out_read);
     BIO_meth_set_puts(bio_filter_out_method, &bio_filter_out_puts);
@@ -600,7 +617,6 @@ static void init_bio_methods(void)
     BIO_meth_set_create(bio_filter_out_method, &bio_filter_create);
     BIO_meth_set_destroy(bio_filter_out_method, &bio_filter_destroy);
 
-    bio_filter_in_method = BIO_meth_new(BIO_TYPE_MEM, "APR input filter");
     BIO_meth_set_write(bio_filter_in_method, &bio_filter_in_write);
     BIO_meth_set_read(bio_filter_in_method, &bio_filter_in_read);
     BIO_meth_set_puts(bio_filter_in_method, &bio_filter_in_puts);
@@ -608,6 +624,8 @@ static void init_bio_methods(void)
     BIO_meth_set_ctrl(bio_filter_in_method, &bio_filter_in_ctrl);
     BIO_meth_set_create(bio_filter_in_method, &bio_filter_create);
     BIO_meth_set_destroy(bio_filter_in_method, &bio_filter_destroy);
+
+    apr_pool_cleanup_register(p, NULL, free_bio_methods, apr_pool_cleanup_null);
 }
 #endif
 
@@ -1132,6 +1150,25 @@ static int ssl_io_filter_connect(ssl_filter_ctx_t *filter_ctx)
         if ((sc->proxy_ssl_check_peer_cn == SSL_ENABLED_TRUE)
             && ((hostname_note =
                  apr_table_get(c->notes, "proxy-request-hostname")) != NULL)) {
+#if OPENSSL_VERSION_NUMBER >= 0x10002000L
+            X509 *peer_cert = SSL_get_peer_certificate(filter_ctx->pssl);
+            int host_ok = 0;
+
+            apr_table_unset(c->notes, "proxy-request-hostname");
+            if (peer_cert) {
+                host_ok = (X509_check_host(peer_cert, hostname_note,
+                                           strlen(hostname_note), 0, NULL) == 1);
+                X509_free(peer_cert);
+            }
+            if (!host_ok) {
+                ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, c,
+                              "SSL Proxy: Peer certificate hostname mismatch:"
+                              " Requested hostname: %s", hostname_note);
+                ssl_filter_io_shutdown(filter_ctx, c, 1);
+                apr_table_set(c->notes, "SSL_connect_rv", "err");
+                return HTTP_BAD_GATEWAY;
+            }
+#else
             const char *hostname;
 
             hostname = ssl_var_lookup(NULL, server, c, NULL,
@@ -1142,11 +1179,11 @@ static int ssl_io_filter_connect(ssl_filter_ctx_t *filter_ctx)
                               "SSL Proxy: Peer certificate CN mismatch:"
                               " Certificate CN: %s Requested hostname: %s",
                               hostname, hostname_note);
-                /* ensure that the SSL structures etc are freed, etc: */
                 ssl_filter_io_shutdown(filter_ctx, c, 1);
                 apr_table_set(c->notes, "SSL_connect_rv", "err");
                 return HTTP_BAD_GATEWAY;
             }
+#endif
         }
 
         apr_table_set(c->notes, "SSL_connect_rv", "ok");
@@ -1378,6 +1415,10 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
     apr_size_t len = sizeof(inctx->buffer);
     int is_init = (mode == AP_MODE_INIT);
 
+    if (readbytes < 0) {
+        return APR_EINVAL;
+    }
+
     if (f->c->aborted) {
         /* XXX: Ok, if we aborted, we ARE at the EOS.  We also have
          * aborted.  This 'double protection' is probably redundant,
@@ -1421,7 +1462,7 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
         inctx->mode == AP_MODE_SPECULATIVE) {
         /* Protected from truncation, readbytes < MAX_SIZE_T
          * FIXME: No, it's *not* protected.  -- jre */
-        if (readbytes < len) {
+        if ((apr_uint64_t)readbytes < (apr_uint64_t)len) {
             len = (apr_size_t)readbytes;
         }
         status = ssl_io_input_read(inctx, inctx->buffer, &len);
@@ -1784,12 +1825,6 @@ static void ssl_io_input_add_filter(ssl_filter_ctx_t *filter_ctx, conn_rec *c,
 
     filter_ctx->pInputFilter = ap_add_input_filter(ssl_io_filter, inctx, NULL, c);
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-    filter_ctx->pbioRead = BIO_new(&bio_filter_in_method);
-#else
-    init_bio_methods();
-    filter_ctx->pbioRead = BIO_new(bio_filter_in_method);
-#endif
     BIO_set_data(filter_ctx->pbioRead, (void *)inctx);
 
     inctx->ssl = ssl;
@@ -1804,24 +1839,32 @@ static void ssl_io_input_add_filter(ssl_filter_ctx_t *filter_ctx, conn_rec *c,
     inctx->filter_ctx = filter_ctx;
 }
 
-void ssl_io_filter_init(conn_rec *c, SSL *ssl)
+apr_status_t ssl_io_filter_init(conn_rec *c, SSL *ssl)
 {
     ssl_filter_ctx_t *filter_ctx;
 
     filter_ctx = apr_palloc(c->pool, sizeof(ssl_filter_ctx_t));
 
-    filter_ctx->config          = myConnConfig(c);
-
-    filter_ctx->nobuffer        = 0;
-    filter_ctx->pOutputFilter   = ap_add_output_filter(ssl_io_filter,
-                                                   filter_ctx, NULL, c);
-
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-    filter_ctx->pbioWrite       = BIO_new(&bio_filter_out_method);
+    filter_ctx->pbioRead = BIO_new(&bio_filter_in_method);
+    filter_ctx->pbioWrite = BIO_new(&bio_filter_out_method);
 #else
-    init_bio_methods();
-    filter_ctx->pbioWrite       = BIO_new(bio_filter_out_method);
+    if (!bio_filter_in_method || !bio_filter_out_method) {
+        return APR_ENOMEM;
+    }
+    filter_ctx->pbioRead = BIO_new(bio_filter_in_method);
+    filter_ctx->pbioWrite = BIO_new(bio_filter_out_method);
 #endif
+    if (!filter_ctx->pbioRead || !filter_ctx->pbioWrite) {
+        BIO_free(filter_ctx->pbioRead);
+        BIO_free(filter_ctx->pbioWrite);
+        return APR_ENOMEM;
+    }
+
+    filter_ctx->config = myConnConfig(c);
+    filter_ctx->nobuffer = 0;
+    filter_ctx->pOutputFilter = ap_add_output_filter(ssl_io_filter, filter_ctx,
+                                                    NULL, c);
     BIO_set_data(filter_ctx->pbioWrite, (void *)bio_filter_out_ctx_new(filter_ctx, c));
 
     /* We insert a clogging input filter. Let the core know. */
@@ -1840,11 +1883,14 @@ void ssl_io_filter_init(conn_rec *c, SSL *ssl)
         BIO_set_callback_arg(SSL_get_rbio(ssl), (void *)ssl);
     }
 
-    return;
+    return APR_SUCCESS;
 }
 
 void ssl_io_filter_register(apr_pool_t *p)
 {
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    init_bio_methods(p);
+#endif
     /* This filter MUST be after the HTTP_HEADER filter, but it also must be
      * a resource-level filter so it has the request_rec.
      */

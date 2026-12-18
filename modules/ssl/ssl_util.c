@@ -197,38 +197,42 @@ char *ssl_util_algotypestr(ssl_algo_t t)
  * rather than apr_palloc and these wrappers to help make sure
  * we do not leak the malloc-ed data.
  */
-unsigned char *ssl_asn1_table_set(apr_hash_t *table,
-                                  const char *key,
-                                  long int length)
+ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+                               const unsigned char *data, long length)
 {
     apr_ssize_t klen = strlen(key);
     ssl_asn1_t *asn1 = apr_hash_get(table, key, klen);
+    unsigned char *copy;
 
-    /*
-     * if a value for this key already exists,
-     * reuse as much of the already malloc-ed data
-     * as possible.
-     */
-    if (asn1) {
-        if (asn1->nData != length) {
-            free(asn1->cpData); /* XXX: realloc? */
-            asn1->cpData = NULL;
+    if (!data || length <= 0) {
+        return NULL;
+    }
+    if (asn1 && asn1->nData == length) {
+        memcpy(asn1->cpData, data, length);
+        return asn1;
+    }
+
+    copy = malloc(length);
+    if (!copy) {
+        return NULL;
+    }
+    memcpy(copy, data, length);
+    if (!asn1) {
+        asn1 = calloc(1, sizeof(*asn1));
+        if (!asn1) {
+            OPENSSL_cleanse(copy, length);
+            free(copy);
+            return NULL;
         }
     }
     else {
-        asn1 = malloc(sizeof(*asn1));
-        asn1->source_mtime = 0; /* used as a note for encrypted private keys */
-        asn1->cpData = NULL;
+        OPENSSL_cleanse(asn1->cpData, asn1->nData);
+        free(asn1->cpData);
     }
-
     asn1->nData = length;
-    if (!asn1->cpData) {
-        asn1->cpData = malloc(length);
-    }
-
+    asn1->cpData = copy;
     apr_hash_set(table, key, klen, asn1);
-
-    return asn1->cpData; /* caller will assign a value to this */
+    return asn1;
 }
 
 ssl_asn1_t *ssl_asn1_table_get(apr_hash_t *table,
@@ -248,6 +252,7 @@ void ssl_asn1_table_unset(apr_hash_t *table,
     }
 
     if (asn1->cpData) {
+        OPENSSL_cleanse(asn1->cpData, asn1->nData);
         free(asn1->cpData);
     }
     free(asn1);

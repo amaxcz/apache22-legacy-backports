@@ -431,7 +431,14 @@ int ssl_init_ssl_connection(conn_rec *c)
 
     SSL_set_verify_result(ssl, X509_V_OK);
 
-    ssl_io_filter_init(c, ssl);
+    if (ssl_io_filter_init(c, ssl) != APR_SUCCESS) {
+        ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c,
+                      "Unable to initialize SSL connection filters");
+        SSL_free(ssl);
+        sslconn->ssl = NULL;
+        c->aborted = 1;
+        return DECLINED;
+    }
 
     return APR_SUCCESS;
 }

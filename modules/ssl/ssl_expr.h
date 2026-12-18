@@ -79,35 +79,27 @@ typedef struct {
     void *node_arg1;
     void *node_arg2;
     apr_pool_t *p;
+    unsigned int boolean_depth;
 } ssl_expr_node;
 
 typedef ssl_expr_node ssl_expr;
 
 typedef struct {
-	apr_pool_t *pool;
-    char     *inputbuf;
-    int       inputlen;
-    char     *inputptr;
+    apr_pool_t *pool;
+    const char *input;
+    const char *error;
     ssl_expr *expr;
 } ssl_expr_info_type;
 
-extern ssl_expr_info_type ssl_expr_info;
-extern char *ssl_expr_error;
+int ssl_expr_yylex_init_extra(ssl_expr_info_type *, void **);
+int ssl_expr_yylex_destroy(void *);
+int ssl_expr_yyparse(ssl_expr_info_type *, void *);
 
-#define yylval  ssl_expr_yylval
-#define yyerror ssl_expr_yyerror
-#define yyinput ssl_expr_yyinput
-
-extern int ssl_expr_yyparse(void);
-extern int ssl_expr_yyerror(char *);
-extern int ssl_expr_yylex(void);
-
-extern ssl_expr *ssl_expr_comp(apr_pool_t *, char *);
-extern int       ssl_expr_has_file_func(ssl_expr *);
-extern int       ssl_expr_exec(request_rec *, ssl_expr *);
-extern char     *ssl_expr_get_error(void);
-extern ssl_expr *ssl_expr_make(ssl_expr_node_op, void *, void *);
-extern BOOL      ssl_expr_eval(request_rec *, ssl_expr *);
+ssl_expr *ssl_expr_comp(apr_pool_t *, const char *, const char **);
+int ssl_expr_has_file_func(ssl_expr *);
+int ssl_expr_exec(request_rec *, ssl_expr *, const char **);
+ssl_expr *ssl_expr_make(apr_pool_t *, ssl_expr_node_op, void *, void *);
+BOOL ssl_expr_eval(request_rec *, ssl_expr *, const char **);
 
 #endif /* __SSL_EXPR_H__ */
 /** @} */

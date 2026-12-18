@@ -254,6 +254,11 @@ static int modssl_client_chain_depth(SSL *ssl, X509 *cert, int partial)
     if (X509_STORE_CTX_init(ctx, store, cert, SSL_get_peer_cert_chain(ssl))
         && (X509_verify_cert(ctx) > 0 || partial)) {
         depth = modssl_verified_chain_depth(ctx);
+        if (depth == UNSET && partial && cert &&
+            (!SSL_get_peer_cert_chain(ssl) ||
+             sk_X509_num(SSL_get_peer_cert_chain(ssl)) == 0)) {
+            depth = 0;
+        }
     }
     X509_STORE_CTX_free(ctx);
     ERR_clear_error();
@@ -283,7 +288,9 @@ static int ssl_check_client_chain_depth(request_rec *r, SSLSrvConfigRec *sc,
     if (chain_depth == UNSET) {
         chain_depth = modssl_client_chain_depth(ssl, cert,
                                   verify == SSL_CVERIFY_OPTIONAL_NO_CA);
-        sslconn->verified_depth = chain_depth;
+        if (verify != SSL_CVERIFY_OPTIONAL_NO_CA) {
+            sslconn->verified_depth = chain_depth;
+        }
     }
     X509_free(cert);
 
@@ -541,8 +548,31 @@ static int ssl_hook_Access_inner(request_rec *r)
             verify |= SSL_VERIFY_PEER;
         }
 
+        /* A full or resumed handshake authenticates the peer against
+         * the handshake virtual host's client verification policy. */
+        if (r->server != handshakeserver && (verify & SSL_VERIFY_PEER)) {
+            SSLSrvConfigRec *hssc = mySrvConfig(handshakeserver);
+
+#define MODSSL_CFG_FILE_NE(f, sc1, sc2) \
+            (sc1->server->f != sc2->server->f && \
+             (!sc1->server->f || !sc2->server->f || \
+              strNE(sc1->server->f, sc2->server->f)))
+
+            if (MODSSL_CFG_FILE_NE(auth.ca_cert_file, sc, hssc) ||
+                MODSSL_CFG_FILE_NE(auth.ca_cert_path, sc, hssc) ||
+                MODSSL_CFG_FILE_NE(crl_file, sc, hssc) ||
+                MODSSL_CFG_FILE_NE(crl_path, sc, hssc) ||
+                sc->server->auth.verify_mode != hssc->server->auth.verify_mode ||
+                sc->server->auth.verify_depth != hssc->server->auth.verify_depth) {
+                ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
+                              "Client verification policy differs from the "
+                              "TLS handshake virtual host");
+                return HTTP_FORBIDDEN;
+            }
+#undef MODSSL_CFG_FILE_NE
+        }
+
         modssl_set_verify(ssl, verify, ssl_callback_SSLVerify);
-        SSL_set_verify_result(ssl, X509_V_OK);
 
         /* determine whether we've to force a renegotiation */
         if (!renegotiate && verify != verify_old) {
@@ -558,8 +588,12 @@ static int ssl_hook_Access_inner(request_rec *r)
                 renegotiate = TRUE;
                 /* optimization */
 
+                /* The quick check does not run the TLS verification
+                 * callback that handles configured CRLs and optional issuers. */
                 if ((dc->nOptions & SSL_OPT_OPTRENEGOTIATE) &&
-                    (verify_old == SSL_VERIFY_NONE) &&
+                    (verify_old == SSL_VERIFY_NONE) && !sc->server->crl &&
+                    dc->nVerifyClient != SSL_CVERIFY_OPTIONAL_NO_CA &&
+                    sc->server->auth.verify_mode != SSL_CVERIFY_OPTIONAL_NO_CA &&
                     ((peercert = SSL_get_peer_certificate(ssl)) != NULL))
                 {
                     renegotiate_quick = TRUE;
@@ -571,34 +605,6 @@ static int ssl_hook_Access_inner(request_rec *r)
                               "%srenegotiation",
                               renegotiate_quick ? "quick " : "");
              }
-        }
-        /* A full or resumed handshake authenticates the peer against
-         * the handshake virtual host's trust store. */
-        if (r->server != handshakeserver && (verify & SSL_VERIFY_PEER)) {
-            SSLSrvConfigRec *hssc = mySrvConfig(handshakeserver);
-
-#define MODSSL_CFG_CA_NE(f, sc1, sc2) \
-            (sc1->server->auth.f != sc2->server->auth.f && \
-             (!sc1->server->auth.f || !sc2->server->auth.f || \
-              strNE(sc1->server->auth.f, sc2->server->auth.f)))
-
-            if (MODSSL_CFG_CA_NE(ca_cert_file, sc, hssc) ||
-                MODSSL_CFG_CA_NE(ca_cert_path, sc, hssc)) {
-                if (verify & SSL_VERIFY_FAIL_IF_NO_PEER_CERT) {
-                    ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
-                         "Non-default virtual host with SSLVerify set to "
-                         "'require' and VirtualHost-specific CA certificate "
-                         "list is only available to clients with TLS server "
-                         "name indication (SNI) support");
-                    modssl_set_verify(ssl, verify_old, NULL);
-                    return HTTP_FORBIDDEN;
-                } else
-                    /* let it pass, possibly with an "incorrect" peer cert,
-                     * so make sure the SSL_CLIENT_VERIFY environment variable
-                     * will indicate partial success only, later on.
-                     */
-                    sslconn->verify_info = "GENEROUS";
-            }
         }
     }
 
@@ -723,50 +729,50 @@ static int ssl_hook_Access_inner(request_rec *r)
 
         if (renegotiate_quick) {
             STACK_OF(X509) *cert_stack;
+            X509 *peer;
 
-            /* perform just a manual re-verification of the peer */
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                         "Performing quick renegotiation: "
-                         "just re-verifying the peer");
+                          "Performing quick renegotiation: "
+                          "just re-verifying the peer");
 
             cert_stack = (STACK_OF(X509) *)SSL_get_peer_cert_chain(ssl);
-
-            cert = SSL_get_peer_certificate(ssl);
-
-            if (!cert_stack && cert) {
-                /* client cert is in the session cache, but there is
-                 * no chain, since ssl3_get_client_certificate()
-                 * sk_X509_shift-ed the peer cert out of the chain.
-                 * we put it back here for the purpose of quick_renegotiation.
-                 */
-                cert_stack = sk_X509_new_null();
-                sk_X509_push(cert_stack, MODSSL_PCHAR_CAST cert);
+            peer = SSL_get_peer_certificate(ssl);
+            cert = peer;
+            if (!cert && cert_stack && sk_X509_num(cert_stack) > 0) {
+                cert = sk_X509_value(cert_stack, 0);
             }
-
-            if (!cert_stack || (sk_X509_num(cert_stack) == 0)) {
+            if (!cert) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "Cannot find peer certificate chain");
-
+                              "Cannot find peer certificate");
                 return HTTP_FORBIDDEN;
             }
-
             if (!(cert_store ||
-                  (cert_store = SSL_CTX_get_cert_store(ctx))))
-            {
+                  (cert_store = SSL_CTX_get_cert_store(ctx)))) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Cannot find certificate storage");
-
+                X509_free(peer);
                 return HTTP_FORBIDDEN;
-            }
-
-            if (!cert) {
-                cert = sk_X509_value(cert_stack, 0);
             }
 
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
             cert_store_ctx_p = X509_STORE_CTX_new();
+            if (!cert_store_ctx_p) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Cannot allocate X509_STORE_CTX");
+                X509_free(peer);
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
 #endif
-            X509_STORE_CTX_init(cert_store_ctx_p, cert_store, cert, cert_stack);
+            if (X509_STORE_CTX_init(cert_store_ctx_p, cert_store, cert,
+                                    cert_stack) != 1) {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+                X509_STORE_CTX_cleanup(cert_store_ctx_p);
+#else
+                X509_STORE_CTX_free(cert_store_ctx_p);
+#endif
+                X509_free(peer);
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
             depth = SSL_get_verify_depth(ssl);
 
             if (depth >= 0) {
@@ -777,23 +783,28 @@ static int ssl_hook_Access_inner(request_rec *r)
                                        SSL_get_ex_data_X509_STORE_CTX_idx(),
                                        (char *)ssl);
 
-            if (!modssl_X509_verify_cert(cert_store_ctx_p)) {
+            ok = modssl_X509_verify_cert(cert_store_ctx_p);
+            if (ok <= 0) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Re-negotiation verification step failed");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
             }
 
             SSL_set_verify_result(ssl, X509_STORE_CTX_get_error(cert_store_ctx_p));
-            sslconn->verified_depth = modssl_verified_chain_depth(cert_store_ctx_p);
+            sslconn->verified_depth = UNSET;
+            if (ok > 0 && SSL_get_verify_result(ssl) == X509_V_OK) {
+                sslconn->verified_depth = modssl_verified_chain_depth(cert_store_ctx_p);
+            }
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
             X509_STORE_CTX_cleanup(cert_store_ctx_p);
 #else
             X509_STORE_CTX_free(cert_store_ctx_p);
 #endif
 
-            if (cert_stack != SSL_get_peer_cert_chain(ssl)) {
-                /* we created this ourselves, so free it */
-                sk_X509_pop_free(cert_stack, X509_free);
+            X509_free(peer);
+            if (ok <= 0 || SSL_get_verify_result(ssl) != X509_V_OK) {
+                r->connection->keepalive = AP_CONN_CLOSE;
+                return HTTP_FORBIDDEN;
             }
         }
         else {
@@ -836,6 +847,8 @@ static int ssl_hook_Access_inner(request_rec *r)
              * handshake to proceed. */
             sslconn->reneg_state = RENEG_ALLOW;
             
+            sslconn->client_cert_expected =
+                !!(SSL_get_verify_mode(ssl) & SSL_VERIFY_PEER);
             SSL_renegotiate(ssl);
             SSL_do_handshake(ssl);
 
@@ -861,13 +874,36 @@ static int ssl_hook_Access_inner(request_rec *r)
 #else
             {
                 char peekbuf[1];
-                SSL_peek(ssl, peekbuf, 0);
+                long mode = SSL_get_mode(ssl);
+                int peek_result;
+                int peek_error = SSL_ERROR_NONE;
+
+                /* Return after processing handshake records even when
+                 * the client is waiting for our HTTP response. */
+                SSL_clear_mode(ssl, SSL_MODE_AUTO_RETRY);
+                peek_result = SSL_peek(ssl, peekbuf, 0);
+                if (peek_result < 0) {
+                    peek_error = SSL_get_error(ssl, peek_result);
+                }
+                SSL_set_mode(ssl, mode);
+                if (peek_error != SSL_ERROR_NONE &&
+                    peek_error != SSL_ERROR_WANT_READ) {
+                    sslconn->reneg_state = RENEG_REJECT;
+                    r->connection->aborted = 1;
+                    ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
+                    return HTTP_FORBIDDEN;
+                }
             }
 #endif
 
+            sslconn->client_cert_expected = 0;
             sslconn->reneg_state = RENEG_REJECT;
 
-            if (SSL_get_state(ssl) != SSL_ST_OK) {
+            if (SSL_get_state(ssl) != SSL_ST_OK
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+                || SSL_renegotiate_pending(ssl)
+#endif
+                ) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Re-negotiation handshake failed: "
                               "Not accepted by client!?");
@@ -961,13 +997,15 @@ static int ssl_hook_Access_inner(request_rec *r)
 
     for (i = 0; i < requires->nelts; i++) {
         ssl_require_t *req = &ssl_requires[i];
-        ok = ssl_expr_exec(r, req->mpExpr);
+        const char *error;
+
+        ok = ssl_expr_exec(r, req->mpExpr, &error);
 
         if (ok < 0) {
             cp = apr_psprintf(r->pool,
                               "Failed to execute "
                               "SSL requirement expression: %s",
-                              ssl_expr_get_error());
+                              error);
 
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "access to %s failed, reason: %s",
@@ -1015,18 +1053,20 @@ int ssl_hook_Access(request_rec *r)
 {
     SSLConnRec *sslconn = myConnConfig(r->connection);
     SSL *ssl = sslconn ? sslconn->ssl : NULL;
+    void *old_request;
+    int old_expected;
     int rc;
 
-    if (ssl) {
-        SSL_set_app_data2(ssl, r);
-        sslconn->client_cert_expected = 1;
-    }
-    rc = ssl_hook_Access_inner(r);
-    if (ssl) {
-        sslconn->client_cert_expected = 0;
-        SSL_set_app_data2(ssl, NULL);
+    if (!ssl) {
+        return ssl_hook_Access_inner(r);
     }
 
+    old_request = SSL_get_app_data2(ssl);
+    old_expected = sslconn->client_cert_expected;
+    SSL_set_app_data2(ssl, r);
+    rc = ssl_hook_Access_inner(r);
+    sslconn->client_cert_expected = old_expected;
+    SSL_set_app_data2(ssl, old_request);
     return rc;
 }
 
@@ -1351,7 +1391,9 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
     int depth = UNSET;
     int verify = SSL_CVERIFY_UNSET;
 
-    if (!sslconn->is_proxy && !sslconn->client_cert_expected) {
+    if (!sslconn->is_proxy &&
+        (!sslconn->client_cert_expected ||
+         !(SSL_get_verify_mode(ssl) & SSL_VERIFY_PEER))) {
         errnum = X509_V_ERR_APPLICATION_VERIFICATION;
         ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, conn,
                       "Certificate Verification: client certificate "
@@ -1375,8 +1417,13 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
      */
     if (s->loglevel >= APLOG_DEBUG) {
         X509 *cert  = X509_STORE_CTX_get_current_cert(ctx);
-        char *sname = X509_NAME_oneline(X509_get_subject_name(cert), NULL, 0);
-        char *iname = X509_NAME_oneline(X509_get_issuer_name(cert),  NULL, 0);
+        char *sname = NULL;
+        char *iname = NULL;
+
+        if (cert != NULL) {
+            sname = X509_NAME_oneline(X509_get_subject_name(cert), NULL, 0);
+            iname = X509_NAME_oneline(X509_get_issuer_name(cert), NULL, 0);
+        }
 
         ap_log_cerror(APLOG_MARK, APLOG_DEBUG, 0, conn,
                       "Certificate Verification: "
@@ -1473,7 +1520,8 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
         ok = FALSE;
     }
 
-    if (ok && errdepth == 0 && !sslconn->is_proxy) {
+    if (ok && errdepth == 0 && !sslconn->is_proxy &&
+        verify != SSL_CVERIFY_OPTIONAL_NO_CA) {
         sslconn->verified_depth = modssl_verified_chain_depth(ctx);
     }
 
@@ -1496,7 +1544,7 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
     X509_OBJECT obj;
     X509_OBJECT *obj_p = &obj;
 #else
-    X509_OBJECT *obj_p = X509_OBJECT_new();
+    X509_OBJECT *obj_p = NULL;
 #endif
     X509_NAME *subject, *issuer;
     X509 *cert;
@@ -1511,11 +1559,23 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
     if (!mctx->crl) {
         return ok;
     }
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    obj_p = X509_OBJECT_new();
+    if (!obj_p) {
+        return FALSE;
+    }
+#endif
 
     /*
      * Determine certificate ingredients in advance
      */
     cert    = X509_STORE_CTX_get_current_cert(ctx);
+    if (cert == NULL) {
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+        X509_OBJECT_free(obj_p);
+#endif
+        return FALSE;
+    }
     subject = X509_get_subject_name(cert);
     issuer  = X509_get_issuer_name(cert);
 
@@ -1573,7 +1633,7 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
         if (s->loglevel >= APLOG_DEBUG) {
             char buff[512]; /* should be plenty */
             BIO *bio = BIO_new(BIO_s_mem());
-
+            if (bio) {
             BIO_printf(bio, "CA CRL: Issuer: ");
             X509_NAME_print(bio, issuer, 0);
 
@@ -1589,11 +1649,12 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
 #endif
 
             n = BIO_read(bio, buff, sizeof(buff) - 1);
-            buff[n] = '\0';
+            buff[n > 0 ? n : 0] = '\0';
 
             BIO_free(bio);
 
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s, "%s", buff);
+            }
         }
 
         /*
@@ -1658,10 +1719,11 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
             return FALSE;
         }
 
-        #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            X509_OBJECT_free_contents(obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+        X509_OBJECT_free_contents(obj_p);
 #else
-            X509_OBJECT_free(obj_p);
+        X509_OBJECT_free(obj_p);
+        obj_p = NULL;
 #endif
     }
 
@@ -1672,8 +1734,14 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     memset((char *)obj_p, 0, sizeof(*obj_p));
 #else
-    if (obj_p) X509_OBJECT_free(obj_p);
+    if (obj_p) {
+        X509_OBJECT_free(obj_p);
+        obj_p = NULL;
+    }
     obj_p = X509_OBJECT_new();
+    if (!obj_p) {
+        return FALSE;
+    }
 #endif
     rc = SSL_X509_STORE_lookup(mctx->crl,
                                X509_LU_CRL, issuer, obj_p);
@@ -1707,22 +1775,28 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
                 }
 
                 X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REVOKED);
-                #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            X509_OBJECT_free_contents(obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+                X509_OBJECT_free_contents(obj_p);
 #else
-            X509_OBJECT_free(obj_p);
+                X509_OBJECT_free(obj_p);
 #endif
 
                 return FALSE;
             }
         }
 
-        #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            X509_OBJECT_free_contents(obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+        X509_OBJECT_free_contents(obj_p);
 #else
-            X509_OBJECT_free(obj_p);
+        X509_OBJECT_free(obj_p);
+        obj_p = NULL;
 #endif
     }
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (obj_p) {
+        X509_OBJECT_free(obj_p);
+    }
+#endif
 
     return ok;
 }
