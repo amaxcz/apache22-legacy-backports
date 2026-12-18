@@ -2186,7 +2186,7 @@ int main(int argc, const char * const argv[])
             ,&c, &optarg)) == APR_SUCCESS) {
         switch (c) {
             case 'n':
-                requests = parse_int_arg(optarg, 'n', 1, MAX_REQUESTS);
+                requests = parse_int_arg(optarg, 'n', 1, INT_MAX);
                 break;
             case 'k':
                 keepalive = 1;
@@ -2195,7 +2195,7 @@ int main(int argc, const char * const argv[])
                 heartbeatres = 0;
                 break;
             case 'c':
-                concurrency = parse_int_arg(optarg, 'c', 1, MAX_REQUESTS);
+                concurrency = parse_int_arg(optarg, 'c', 1, MAX_CONCURRENCY);
                 break;
             case 'b':
                 windowsize = parse_int_arg(optarg, 'b', 1, INT_MAX);
