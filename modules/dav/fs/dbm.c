@@ -38,6 +38,8 @@
 #include "apr_want.h"       /* for ntohs and htons */
 
 #include "mod_dav.h"
+
+#include <limits.h>
 #include "repos.h"
 #include "http_log.h"
 
@@ -736,10 +738,15 @@ static dav_error *dav_set_name(dav_db *db, dav_prop_name *pname)
                 return NULL;
             }
             for (p = start; p < sep; ++p) {
+                int digit;
                 if (*p < '0' || *p > '9') {
                     break;
                 }
-                id = 10 * id + (*p - '0');
+                digit = *p - '0';
+                if (id > (INT_MAX - digit) / 10) {
+                    break;
+                }
+                id = 10 * id + digit;
                 if (id >= db->ns_count) {
                     break;
                 }
