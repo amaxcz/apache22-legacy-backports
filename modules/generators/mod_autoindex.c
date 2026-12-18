@@ -1223,6 +1223,7 @@ static char *find_title(request_rec *r)
     apr_file_t *thefile = NULL;
     int x, y, p;
     apr_size_t n;
+    apr_status_t rv;
 
     if (r->status != HTTP_OK) {
         return NULL;
@@ -1237,8 +1238,8 @@ static char *find_title(request_rec *r)
             return NULL;
         }
         n = sizeof(char) * (MAX_STRING_LEN - 1);
-        apr_file_read(thefile, titlebuf, &n);
-        if (n <= 0) {
+        rv = apr_file_read(thefile, titlebuf, &n);
+        if ((rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) || n == 0) {
             apr_file_close(thefile);
             return NULL;
         }
@@ -1762,11 +1763,16 @@ static void output_directories(struct ent **ar, int n,
                 if (ar[x]->lm != -1) {
                     char time_str[MAX_STRING_LEN];
                     apr_time_exp_t ts;
-                    apr_time_exp_lt(&ts, ar[x]->lm);
-                    apr_strftime(time_str, &rv, MAX_STRING_LEN,
-                                 "</td><td align=\"right\">%d-%b-%Y %H:%M  ",
-                                 &ts);
-                    ap_rputs(time_str, r);
+                    if (apr_time_exp_lt(&ts, ar[x]->lm) == APR_SUCCESS &&
+                        apr_strftime(time_str, &rv, MAX_STRING_LEN,
+                                     "</td><td align=\"right\">%d-%b-%Y %H:%M  ",
+                                     &ts) == APR_SUCCESS &&
+                        rv < MAX_STRING_LEN) {
+                        ap_rputs(time_str, r);
+                    }
+                    else {
+                        ap_rputs("</td><td>&nbsp;", r);
+                    }
                 }
                 else {
                     ap_rputs("</td><td>&nbsp;", r);
@@ -1850,10 +1856,15 @@ static void output_directories(struct ent **ar, int n,
                 if (ar[x]->lm != -1) {
                     char time_str[MAX_STRING_LEN];
                     apr_time_exp_t ts;
-                    apr_time_exp_lt(&ts, ar[x]->lm);
-                    apr_strftime(time_str, &rv, MAX_STRING_LEN,
-                                "%d-%b-%Y %H:%M  ", &ts);
-                    ap_rputs(time_str, r);
+                    if (apr_time_exp_lt(&ts, ar[x]->lm) == APR_SUCCESS &&
+                        apr_strftime(time_str, &rv, MAX_STRING_LEN,
+                                     "%d-%b-%Y %H:%M  ", &ts) == APR_SUCCESS &&
+                        rv < MAX_STRING_LEN) {
+                        ap_rputs(time_str, r);
+                    }
+                    else {
+                        ap_rputs("                   ", r);
+                    }
                 }
                 else {
                     /*Length="22-Feb-1998 23:42  " (see 4 lines above) */

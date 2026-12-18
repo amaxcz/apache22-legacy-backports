@@ -258,7 +258,9 @@ static int log_script(request_rec *r, cgi_server_conf * conf, int ret,
                        r->pool) != APR_SUCCESS)) {
         /* Soak up script output */
         discard_script_output(bb);
+        apr_file_pipe_timeout_set(script_err, r->server->timeout);
         log_script_err(r, script_err);
+        apr_file_close(script_err);
         return ret;
     }
 
@@ -313,6 +315,7 @@ static int log_script(request_rec *r, cgi_server_conf * conf, int ret,
         apr_file_puts("\n", f);
     }
 
+    apr_file_pipe_timeout_set(script_err, r->server->timeout);
     if (apr_file_gets(argsbuffer, HUGE_STRING_LEN, script_err) == APR_SUCCESS) {
         apr_file_puts("%stderr\n", f);
         apr_file_puts(argsbuffer, f);
@@ -1008,7 +1011,6 @@ static int cgi_handler(request_rec *r)
              */
             if (ret == HTTP_NOT_MODIFIED) {
                 r->status = ret;
-                apr_file_close(script_err);
                 return OK;
             }
 
