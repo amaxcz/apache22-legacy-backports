@@ -1076,18 +1076,25 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
          * seconds (in decimal) after the time of the response. Retry-After
          * = "Retry-After" ":" ( HTTP-date | delta-seconds )
          */
-        char *secs_str = ftpmessage;
-        time_t secs;
+        const char *secs_str = ftpmessage;
 
-        /* Look for a number, preceded by whitespace */
-        while (*secs_str)
-            if ((secs_str==ftpmessage || apr_isspace(secs_str[-1])) &&
-                apr_isdigit(secs_str[0]))
+        /* Look for a number preceded by whitespace. */
+        while (*secs_str) {
+            if ((secs_str == ftpmessage || apr_isspace(secs_str[-1])) &&
+                apr_isdigit(*secs_str)) {
                 break;
-        if (*secs_str != '\0') {
-            secs = atol(secs_str);
-            apr_table_add(r->headers_out, "Retry-After",
-                          apr_psprintf(p, "%lu", (unsigned long)(60 * secs)));
+            }
+            ++secs_str;
+        }
+        if (*secs_str) {
+            apr_int64_t minutes;
+
+            errno = 0;
+            minutes = apr_strtoi64(secs_str, NULL, 10);
+            if (!errno && minutes >= 0 && minutes <= APR_INT64_MAX / 60) {
+                apr_table_addn(r->headers_out, "Retry-After",
+                               apr_psprintf(p, "%" APR_INT64_T_FMT, minutes * 60));
+            }
         }
         return ftp_proxyerror(r, backend, HTTP_SERVICE_UNAVAILABLE, ftpmessage);
     }
