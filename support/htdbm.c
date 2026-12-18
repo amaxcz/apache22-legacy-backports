@@ -226,14 +226,14 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
 {
     apr_datum_t key, val;
     char *rec, *cmnt;
-    apr_status_t rv;
+    apr_status_t rv = APR_ENOENT;
 
     key.dptr = htdbm->username;
     key.dsize = strlen(htdbm->username);
     if (!apr_dbm_exists(htdbm->dbm, key))
-        return APR_ENOENT;
+        goto cleanup;
     if (apr_dbm_fetch(htdbm->dbm, key, &val) != APR_SUCCESS || !val.dptr)
-        return APR_ENOENT;
+        goto cleanup;
     rec = apr_pstrndup(htdbm->pool, val.dptr, val.dsize);
     apr_dbm_freedatum(htdbm->dbm, val);
     cmnt = strchr(rec, ':');
@@ -242,6 +242,12 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
     }
     rv = apr_password_validate(htdbm->userpass, rec);
     secure_zero(rec, strlen(rec));
+
+cleanup:
+    if (htdbm->userpass) {
+        secure_zero(htdbm->userpass, strlen(htdbm->userpass));
+        htdbm->userpass = NULL;
+    }
     return rv;
 }
 
@@ -463,6 +469,7 @@ int main(int argc, const char * const argv[])
     int  pwd_supplied = 0;
     int  changed = 0;
     int  cmd = HTDBM_MAKE;
+    int  mode_set = 0;
     int  i;
     int args_left = 2;
 
@@ -493,19 +500,29 @@ int main(int argc, const char * const argv[])
         while (*++arg != '\0') {
             switch (*arg) {
             case 'b':
+                if (pwd_supplied)
+                    htdbm_usage();
                 pwd_supplied = 1;
                 need_pwd = 0;
                 args_left++;
                 break;
             case 'c':
+                if (h->create)
+                    htdbm_usage();
                 h->create = 1;
                 break;
             case 'n':
+                if (mode_set)
+                    htdbm_usage();
+                mode_set = 1;
                 need_file = 0;
                 cmd = HTDBM_NOFILE;
-                    args_left--;
+                args_left--;
                 break;
             case 'l':
+                if (mode_set)
+                    htdbm_usage();
+                mode_set = 1;
                 need_pwd = 0;
                 need_user = 0;
                 cmd = HTDBM_LIST;
@@ -513,6 +530,8 @@ int main(int argc, const char * const argv[])
                 args_left--;
                 break;
             case 't':
+                if (need_cmnt)
+                    htdbm_usage();
                 need_cmnt = 1;
                 args_left++;
                 break;
@@ -523,10 +542,16 @@ int main(int argc, const char * const argv[])
                 --arg; /* so incrementing this in the loop with find a null */
                 break;
             case 'v':
+                if (mode_set)
+                    htdbm_usage();
+                mode_set = 1;
                 h->rdonly = 1;
                 cmd = HTDBM_VERIFY;
                 break;
             case 'x':
+                if (mode_set)
+                    htdbm_usage();
+                mode_set = 1;
                 need_pwd = 0;
                 cmd = HTDBM_DELETE;
                 break;
@@ -550,6 +575,18 @@ int main(int argc, const char * const argv[])
             }
         }
     }
+    /* These modes do not consume a password or comment argument. Rejecting
+     * incompatible switches here keeps the positional count and the later
+     * argv[] accesses governed by the same mode.
+     */
+    if ((cmd == HTDBM_LIST || cmd == HTDBM_DELETE) &&
+        (pwd_supplied || need_cmnt || h->create))
+        htdbm_usage();
+    if (cmd == HTDBM_VERIFY && (need_cmnt || h->create))
+        htdbm_usage();
+    if (cmd == HTDBM_NOFILE && h->create)
+        htdbm_usage();
+
     /*
      * Make sure we still have exactly the right number of arguments left
      * (the filename, the username, and possibly the password if -b was

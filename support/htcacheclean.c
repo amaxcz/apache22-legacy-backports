@@ -798,6 +798,8 @@ static void log_pid(apr_pool_t *pool, const char *pidfilename, apr_file_t **pidf
 {
     apr_status_t status;
     char errmsg[120];
+    char pidbuf[64];
+    apr_size_t pidlen;
     pid_t mypid = getpid();
     const char *tmpname = apr_psprintf(pool, "%s.tmp.%ld", pidfilename,
                                        (long)mypid);
@@ -806,8 +808,9 @@ static void log_pid(apr_pool_t *pool, const char *pidfilename, apr_file_t **pidf
                            APR_FOPEN_WRITE | APR_FOPEN_CREATE | APR_FOPEN_EXCL,
                            APR_FPROT_UREAD | APR_FPROT_UWRITE, pool);
     if (status == APR_SUCCESS) {
-        status = apr_file_printf(*pidfile, "%" APR_PID_T_FMT APR_EOL_STR,
-                                 mypid);
+        pidlen = apr_snprintf(pidbuf, sizeof(pidbuf),
+                              "%" APR_PID_T_FMT APR_EOL_STR, mypid);
+        status = apr_file_write_full(*pidfile, pidbuf, pidlen, NULL);
         if (status == APR_SUCCESS) {
             status = apr_file_close(*pidfile);
             *pidfile = NULL;

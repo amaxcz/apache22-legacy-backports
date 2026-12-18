@@ -1239,6 +1239,9 @@ static void start_connect(struct connection * c)
 
     c->read = 0;
     c->bread = 0;
+    c->connect = 0;
+    c->beginread = 0;
+    c->endwrite = 0;
     c->keepalive = 0;
     c->cbx = 0;
     c->gotheader = 0;
@@ -1610,11 +1613,12 @@ static int read_connection(struct connection * c)
                     apr_int64_t content_length;
                     const char *value = cl + sizeof("Content-Length:") - 1;
 
+                    errno = 0;
                     content_length = apr_strtoi64(value, &end, 10);
                     while (*end == ' ' || *end == '\t') {
                         ++end;
                     }
-                    if (content_length < 0 || end == value ||
+                    if (errno || content_length < 0 || end == value ||
                         (*end != '\r' && *end != '\n' && *end != '\0') ||
                         (apr_uint64_t)content_length > (apr_uint64_t)(apr_size_t)-1) {
                         c->keepalive = 0;
