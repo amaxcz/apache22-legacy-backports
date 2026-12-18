@@ -124,6 +124,7 @@
 
 #include "apr.h"
 #include "apr_signal.h"
+#include <signal.h>
 #include "apr_strings.h"
 #include "apr_network_io.h"
 #include "apr_file_io.h"
@@ -1015,6 +1016,14 @@ static void output_results(int sig)
     }
 }
 
+static volatile sig_atomic_t caught_sigint;
+
+static void catch_sigint(int sig)
+{
+    (void)sig;
+    caught_sigint = 1;
+}
+
 /* --------------------------------------------------------- */
 
 /* calculate and output results in HTML  */
@@ -1733,7 +1742,7 @@ static void test(void)
 
 #ifdef SIGINT 
     /* Output the results if the user terminates the run early. */
-    apr_signal(SIGINT, output_results);
+    apr_signal(SIGINT, catch_sigint);
 #endif
 
     /* initialise lots of requests */
@@ -1749,7 +1758,11 @@ static void test(void)
         n = concurrency;
         do {
         status = apr_pollset_poll(readbits, aprtimeout, &n, &pollresults);
-        } while (APR_STATUS_IS_EINTR(status));
+        } while (APR_STATUS_IS_EINTR(status) && !caught_sigint);
+        if (caught_sigint) {
+            lasttime = apr_time_now();
+            break;
+        }
         if (status != APR_SUCCESS)
             apr_err("apr_poll", status);
 
@@ -1806,6 +1819,12 @@ static void test(void)
                     remove_pollfd.desc.s = c->aprsock;
                     apr_pollset_remove(readbits, &remove_pollfd);
                     if (rv != APR_SUCCESS) {
+#ifdef USE_SSL
+                        if (c->ssl) {
+                            SSL_free(c->ssl);
+                            c->ssl = NULL;
+                        }
+#endif
                         apr_socket_close(c->aprsock);
                         err_conn++;
                         if (bad++ > 10) {

@@ -555,6 +555,9 @@ int main(int argc, const char * const argv[])
         h->userpass = apr_pstrdup(pool, argv[i+2]);
     }
 
+    if (cmd == HTDBM_NOFILE && (!h->username || (!h->userpass && !need_pwd)))
+        htdbm_usage();
+
     if (need_pwd) {
         l = sizeof(pwi);
         if (apr_password_get("Enter password        : ", pwi, &l) != APR_SUCCESS) {

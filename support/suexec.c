@@ -365,7 +365,7 @@ int main(int argc, char *argv[])
      */
     {
         size_t cmdlen = strlen(cmd);
-        if ((cmd[0] == '/') || !strcmp(cmd, "..")
+        if (cmdlen == 0 || (cmd[0] == '/') || !strcmp(cmd, "..")
             || !strncmp(cmd, "../", 3) || strstr(cmd, "/../") != NULL
             || (cmdlen >= 3 && !strcmp(cmd + cmdlen - 3, "/.."))) {
             log_err("invalid command (%s)\n", cmd);

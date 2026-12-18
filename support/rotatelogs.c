@@ -64,6 +64,32 @@
 #define MAX_PATH        1024
 #endif
 
+static apr_status_t write_all(apr_file_t *file, const char *data,
+                              apr_size_t length, apr_size_t *written)
+{
+    apr_size_t offset = 0;
+    apr_status_t rv = APR_SUCCESS;
+
+    while (offset < length) {
+        apr_size_t count = length - offset;
+
+        rv = apr_file_write(file, data + offset, &count);
+        if (APR_STATUS_IS_EINTR(rv)) {
+            continue;
+        }
+        offset += count;
+        if (rv != APR_SUCCESS) {
+            break;
+        }
+        if (count == 0) {
+            rv = APR_EGENERAL;
+            break;
+        }
+    }
+    *written = offset;
+    return offset == length ? APR_SUCCESS : rv;
+}
+
 static void usage(const char *argv0, const char *reason)
 {
     if (reason) {
@@ -348,19 +374,7 @@ int main (int argc, const char * const argv[])
          * then we have nothing to write, so skip this.
          */
         if (!bypass_io) {
-            nWrite = nRead;
-            rv = apr_file_write(nLogFD, buf, &nWrite);
-            if (rv == APR_SUCCESS && nWrite != nRead) {
-                /* buffer partially written, which for rotatelogs means we encountered
-                 * an error such as out of space or quota or some other limit reached;
-                 * try to write the rest so we get the real error code
-                 */
-                apr_size_t nWritten = nWrite;
-
-                nRead  = nRead - nWritten;
-                nWrite = nRead;
-                rv = apr_file_write(nLogFD, buf + nWritten, &nWrite);
-            }
+            rv = write_all(nLogFD, buf, nRead, &nWrite);
             if (nWrite != nRead) {
                 char strerrbuf[120];
                 apr_off_t cur_offset;
