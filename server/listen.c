@@ -30,12 +30,40 @@
 #include "mpm.h"
 #include "mpm_common.h"
 
+#include <limits.h>
+
 AP_DECLARE_DATA ap_listen_rec *ap_listeners = NULL;
 
 static ap_listen_rec *old_listeners;
 static int ap_listenbacklog;
 static int send_buffer_size;
 static int receive_buffer_size;
+
+static int parse_listen_int(const char *arg, int allow_zero, int *value)
+{
+    unsigned int parsed = 0;
+    const unsigned char *p = (const unsigned char *)arg;
+
+    if (!p || !*p) {
+        return 0;
+    }
+    for (; *p; ++p) {
+        unsigned int digit;
+        if (*p < '0' || *p > '9') {
+            return 0;
+        }
+        digit = *p - '0';
+        if (parsed > ((unsigned int)INT_MAX - digit) / 10) {
+            return 0;
+        }
+        parsed = parsed * 10 + digit;
+    }
+    if ((!allow_zero && parsed == 0) || (allow_zero && parsed != 0 && parsed < 512)) {
+        return 0;
+    }
+    *value = (int)parsed;
+    return 1;
+}
 
 /* TODO: make_sock is just begging and screaming for APR abstraction */
 static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
@@ -687,8 +715,7 @@ AP_DECLARE_NONSTD(const char *) ap_set_listenbacklog(cmd_parms *cmd,
         return err;
     }
 
-    b = atoi(arg);
-    if (b < 1) {
+    if (!parse_listen_int(arg, 0, &b)) {
         return "ListenBacklog must be > 0";
     }
 
@@ -700,14 +727,14 @@ AP_DECLARE_NONSTD(const char *) ap_set_send_buffer_size(cmd_parms *cmd,
                                                         void *dummy,
                                                         const char *arg)
 {
-    int s = atoi(arg);
+    int s;
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
 
     if (err != NULL) {
         return err;
     }
 
-    if (s < 512 && s != 0) {
+    if (!parse_listen_int(arg, 1, &s)) {
         return "SendBufferSize must be >= 512 bytes, or 0 for system default.";
     }
 
@@ -719,14 +746,14 @@ AP_DECLARE_NONSTD(const char *) ap_set_receive_buffer_size(cmd_parms *cmd,
                                                            void *dummy,
                                                            const char *arg)
 {
-    int s = atoi(arg);
+    int s;
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
 
     if (err != NULL) {
         return err;
     }
 
-    if (s < 512 && s != 0) {
+    if (!parse_listen_int(arg, 1, &s)) {
         return "ReceiveBufferSize must be >= 512 bytes, or 0 for system default.";
     }
 
