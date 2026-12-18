@@ -519,6 +519,9 @@ static int process_dir(char *path, apr_pool_t *pool, int depth)
                                                     CACHE_DATA_SUFFIX, NULL),
                                         p);
                     }
+                    else {
+                        apr_file_close(fd);
+                    }
                 }
                 else {
                     apr_file_close(fd);
@@ -1186,7 +1189,9 @@ int main(int argc, const char * const argv[])
     }
 
     do {
-        apr_pool_create(&instance, pool);
+        if (apr_pool_create(&instance, pool) != APR_SUCCESS) {
+            return 1;
+        }
 
         now = apr_time_now();
         APR_RING_INIT(&root, _entry, link);

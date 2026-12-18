@@ -260,8 +260,14 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
     fprintf(stderr, "Dumping records from database -- %s\n", htdbm->filename);
     fprintf(stderr, "    %-32s Comment\n", "Username");
     while (key.dptr != NULL) {
+        apr_datum_t prevkey;
+
+        val.dptr = NULL;
         rv = apr_dbm_fetch(htdbm->dbm, key, &val);
         if (rv != APR_SUCCESS) {
+            if (val.dptr != NULL)
+                apr_dbm_freedatum(htdbm->dbm, val);
+            apr_dbm_freedatum(htdbm->dbm, key);
             fprintf(stderr, "Failed getting data from %s\n", htdbm->filename);
             return APR_EGENERAL;
         }
@@ -271,7 +277,10 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
         if (cmnt)
             fprintf(stderr, " %.*s", (int)(val.dptr+val.dsize - (cmnt+1)), cmnt + 1);
         fprintf(stderr, "\n");
+        apr_dbm_freedatum(htdbm->dbm, val);
+        prevkey = key;
         rv = apr_dbm_nextkey(htdbm->dbm, &key);
+        apr_dbm_freedatum(htdbm->dbm, prevkey);
         if (rv != APR_SUCCESS)
             fprintf(stderr, "Failed getting NextKey\n");
         ++i;

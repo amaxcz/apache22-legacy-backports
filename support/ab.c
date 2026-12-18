@@ -862,30 +862,30 @@ static void output_results(int sig)
          */
         qsort(stats, done, sizeof(struct data),
               (int (*) (const void *, const void *)) compradre);
-        if ((done > 1) && (done % 2))
-            mediancon = (stats[done / 2].ctime + stats[done / 2 + 1].ctime) / 2;
+        if ((done > 1) && !(done % 2))
+            mediancon = (stats[done / 2 - 1].ctime + stats[done / 2].ctime) / 2;
         else
             mediancon = stats[done / 2].ctime;
 
         qsort(stats, done, sizeof(struct data),
               (int (*) (const void *, const void *)) compri);
-        if ((done > 1) && (done % 2))
-            mediand = (stats[done / 2].time + stats[done / 2 + 1].time \
-            -stats[done / 2].ctime - stats[done / 2 + 1].ctime) / 2;
+        if ((done > 1) && !(done % 2))
+            mediand = (stats[done / 2 - 1].time + stats[done / 2].time \
+            -stats[done / 2 - 1].ctime - stats[done / 2].ctime) / 2;
         else
             mediand = stats[done / 2].time - stats[done / 2].ctime;
 
         qsort(stats, done, sizeof(struct data),
               (int (*) (const void *, const void *)) compwait);
-        if ((done > 1) && (done % 2))
-            medianwait = (stats[done / 2].waittime + stats[done / 2 + 1].waittime) / 2;
+        if ((done > 1) && !(done % 2))
+            medianwait = (stats[done / 2 - 1].waittime + stats[done / 2].waittime) / 2;
         else
             medianwait = stats[done / 2].waittime;
 
         qsort(stats, done, sizeof(struct data),
               (int (*) (const void *, const void *)) comprando);
-        if ((done > 1) && (done % 2))
-            mediantot = (stats[done / 2].time + stats[done / 2 + 1].time) / 2;
+        if ((done > 1) && !(done % 2))
+            mediantot = (stats[done / 2 - 1].time + stats[done / 2].time) / 2;
         else
             mediantot = stats[done / 2].time;
 
@@ -978,12 +978,15 @@ static void output_results(int sig)
             fprintf(out, "" "Percentage served" "," "Time in ms" "\n");
             for (i = 0; i < 100; i++) {
                 double t;
+                int idx;
                 if (i == 0)
                     t = ap_double_ms(stats[0].time);
-                else if (i == 100)
-                    t = ap_double_ms(stats[done - 1].time);
-                else
-                    t = ap_double_ms(stats[(int) (0.5 + done * i / 100.0)].time);
+                else {
+                    idx = (int) (0.5 + done * i / 100.0);
+                    if (done > 0 && idx >= done)
+                        idx = done - 1;
+                    t = ap_double_ms(stats[idx].time);
+                }
                 fprintf(out, "%d,%.3f\n", i, t);
             }
             fclose(out);
@@ -1215,6 +1218,11 @@ static void start_connect(struct connection * c)
         ssl_rand_seed();
         apr_os_sock_get(&fd, c->aprsock);
         bio = BIO_new_socket(fd, BIO_NOCLOSE);
+        if (bio == NULL) {
+            BIO_printf(bio_err, "Could not create SSL socket BIO.\n");
+            ERR_print_errors(bio_err);
+            exit(1);
+        }
         SSL_set_bio(c->ssl, bio, bio);
         SSL_set_connect_state(c->ssl);
         if (verbosity >= 4) {
