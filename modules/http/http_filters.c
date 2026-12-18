@@ -1391,6 +1391,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
     header_filter_ctx *ctx = f->ctx;
     ap_bucket_error *eb = NULL;
     apr_bucket *eos = NULL;
+    apr_status_t rv;
 
     AP_DEBUG_ASSERT(!r->main);
 
