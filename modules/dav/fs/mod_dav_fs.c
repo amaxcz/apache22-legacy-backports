@@ -16,6 +16,7 @@
 
 #include "httpd.h"
 #include "http_config.h"
+#include "http_request.h"
 #include "apr_strings.h"
 
 #include "mod_dav.h"
@@ -85,6 +86,18 @@ static const command_rec dav_fs_cmds[] =
     { NULL }
 };
 
+static int dav_fs_fixups(request_rec *r)
+{
+    const char *name = dav_get_provider_name(r);
+
+    if (name && !strcmp(name, "filesystem") && r->filename &&
+        (dav_fs_is_state_path(r->filename) ||
+         (r->path_info && dav_fs_is_state_path(r->path_info)))) {
+        return HTTP_FORBIDDEN;
+    }
+    return DECLINED;
+}
+
 static void register_hooks(apr_pool_t *p)
 {
     dav_hook_gather_propsets(dav_fs_gather_propsets, NULL, NULL,
@@ -93,6 +106,7 @@ static void register_hooks(apr_pool_t *p)
     dav_hook_insert_all_liveprops(dav_fs_insert_all_liveprops, NULL, NULL,
                                   APR_HOOK_MIDDLE);
 
+    ap_hook_fixups(dav_fs_fixups, NULL, NULL, APR_HOOK_FIRST);
     dav_fs_register(p);
 }
 
