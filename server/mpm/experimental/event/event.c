@@ -634,6 +634,11 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
         cs->bucket_alloc = apr_bucket_alloc_create(p);
         c = ap_run_create_connection(p, ap_server_conf, sock,
                                      conn_id, sbh, cs->bucket_alloc);
+        if (c == NULL) {
+            apr_pool_clear(p);
+            ap_push_pool(worker_queue_info, p);
+            return 0;
+        }
         cs->c = c;
         c->cs = cs;
         cs->p = p;

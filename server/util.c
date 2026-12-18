@@ -941,8 +941,10 @@ AP_DECLARE(apr_status_t) ap_pcfg_openfile(ap_configfile_t **ret_cfg,
         return status;
 
     status = apr_file_info_get(&finfo, APR_FINFO_TYPE, file);
-    if (status != APR_SUCCESS)
+    if (status != APR_SUCCESS) {
+        apr_file_close(file);
         return status;
+    }
 
     if (finfo.filetype != APR_REG &&
 #if defined(WIN32) || defined(OS2) || defined(NETWARE)

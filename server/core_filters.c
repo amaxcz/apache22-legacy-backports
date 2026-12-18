@@ -925,8 +925,20 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                      * to the input brigade's lifetime
                      */
                     apr_bucket_brigade *tmp_more = more;
+                    apr_status_t save_rv;
                     more = NULL;
-                    ap_save_brigade(f, &more, &tmp_more, input_pool);
+                    save_rv = ap_save_brigade(f, &more, &tmp_more,
+                                              input_pool);
+                    if (save_rv != APR_SUCCESS) {
+                        if (tmp_more) {
+                            apr_brigade_cleanup(tmp_more);
+                        }
+                        if (more) {
+                            apr_brigade_cleanup(more);
+                            more = NULL;
+                        }
+                        rv = save_rv;
+                    }
                 }
             }
             apr_pool_clear(ctx->deferred_write_pool);
