@@ -638,7 +638,9 @@ AP_DECLARE(void) ap_allow_standard_methods(request_rec *r, int reset, ...)
     mask = 0;
     va_start(methods, reset);
     while ((method = va_arg(methods, int)) != -1) {
-        mask |= (AP_METHOD_BIT << method);
+        if (method >= 0 && method < METHODS) {
+            mask |= (AP_METHOD_BIT << method);
+        }
     }
     va_end(methods);
 

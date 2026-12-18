@@ -614,7 +614,7 @@ AP_DECLARE(const char *) ap_get_server_built(void);
 /**
  * The method mask bit to shift for anding with a bitmask.
  */
-#define AP_METHOD_BIT ((apr_int64_t)1)
+#define AP_METHOD_BIT ((apr_uint64_t)1)
 /** @} */
 
 

@@ -248,10 +248,13 @@ static apr_status_t parse_chunk_size(http_ctx_t *ctx, const char *buffer,
                 return APR_EINVAL;
             }
 
-            ctx->remaining = (ctx->remaining << 4) | xvalue;
-            if (ctx->remaining < 0) {
-                /* overflow */
-                return APR_ENOSPC;
+            {
+                apr_uint64_t next = ((apr_uint64_t)ctx->remaining << 4) | (apr_uint64_t)xvalue;
+                if (next > (apr_uint64_t)(((apr_uint64_t)1 << (sizeof(apr_off_t) * 8 - 1)) - 1)) {
+                    /* overflow */
+                    return APR_ENOSPC;
+                }
+                ctx->remaining = (apr_off_t)next;
             }
         }
         else {
@@ -262,11 +265,12 @@ static apr_status_t parse_chunk_size(http_ctx_t *ctx, const char *buffer,
         i++;
     }
 
-    /* sanity check */
-    ctx->chunk_used += len;
-    if (ctx->chunk_used < 0 || ctx->chunk_used > linelimit) {
+    /* Bound the addition before converting the buffer length. */
+    if (ctx->chunk_used < 0 || ctx->chunk_used > linelimit ||
+        len > (apr_size_t)(linelimit - ctx->chunk_used)) {
         return APR_ENOSPC;
     }
+    ctx->chunk_used += (apr_int32_t)len;
 
     return APR_SUCCESS;
 }
@@ -361,22 +365,24 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
         lenp = apr_table_get(f->r->headers_in, "Content-Length");
 
         if (tenc) {
+            /* The request parser has already enforced this for client
+             * requests.  Proxy handling may read the original headers again
+             * after creating an internal request with a different protocol
+             * version, so do not reject it here a second time. */
+            if (!f->r->proxyreq &&
+                f->r->proto_num < HTTP_VERSION(1, 1)) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
+                              "Transfer-Encoding not allowed in HTTP/1.0");
+                return bail_out_on_error(ctx, f, HTTP_BAD_REQUEST);
+            }
             if (!strcasecmp(tenc, "chunked")) {
                 ctx->state = BODY_CHUNK;
             }
             /* test lenp, because it gives another case we can handle */
-            else if (!lenp) {
-                /* Something that isn't in HTTP, unless some future
-                 * edition defines new transfer ecodings, is unsupported.
-                 */
+            else {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
                               "Unknown Transfer-Encoding: %s", tenc);
                 return bail_out_on_error(ctx, f, HTTP_BAD_REQUEST);
-            }
-            else {
-                ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, f->r,
-                  "Unknown Transfer-Encoding: %s; using Content-Length", tenc);
-                tenc = NULL;
             }
         }
         if (lenp && !tenc) {
@@ -388,8 +394,9 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
             /* Protects against over/underflow, non-digit chars in the
              * string (excluding leading space) (the endstr checks)
              * and a negative number. */
-            if (apr_strtoff(&ctx->remaining, lenp, &endstr, 10)
-                || endstr == lenp || *endstr || ctx->remaining < 0) {
+            if (!apr_isdigit(*lenp) ||
+                apr_strtoff(&ctx->remaining, lenp, &endstr, 10) ||
+                endstr == lenp || *endstr || ctx->remaining < 0) {
 
                 ctx->remaining = 0;
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, f->r,
@@ -683,7 +690,7 @@ static int check_header(struct check_header_ctx *ctx,
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, ctx->r,
                       "Response header name '%s' contains invalid "
                       "characters, aborting request",
-                      name);
+                      ap_escape_logitem(ctx->r->pool, name));
         return 0;
     }
 
@@ -695,7 +702,8 @@ static int check_header(struct check_header_ctx *ctx,
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, ctx->r,
                               "Response header '%s' value of '%s' contains "
                               "invalid characters, aborting request",
-                              name, pos);
+                              ap_escape_logitem(ctx->r->pool, name),
+                              ap_escape_logitem(ctx->r->pool, pos));
                 return 0;
             }
             if (!dst) {

@@ -833,12 +833,12 @@ AP_DECLARE(int) ap_send_http_options(request_rec *r)
 
 AP_DECLARE(void) ap_set_content_type(request_rec *r, const char *ct)
 {
+    apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
     if (!ct) {
         r->content_type = NULL;
     }
     else if (!r->content_type || strcmp(r->content_type, ct)) {
         r->content_type = ct;
-        apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
 
         /* Insert filters requested by the AddOutputFiltersByType
          * configuration directive. Content-type filters must be
@@ -1409,8 +1409,8 @@ AP_DECLARE(void) ap_method_list_remove(ap_method_list_t *l,
      * by a module, use the bitmask.
      */
     methnum = ap_method_number_of(method);
-    l->method_mask |= ~(AP_METHOD_BIT << methnum);
     if (methnum != M_INVALID) {
+        l->method_mask &= ~(AP_METHOD_BIT << methnum);
         return;
     }
     /*
@@ -1430,6 +1430,9 @@ AP_DECLARE(void) ap_method_list_remove(ap_method_list_t *l,
                 ++i;
             }
         }
+    }
+    if (l->method_list->nelts == 0) {
+        l->method_mask &= ~(AP_METHOD_BIT << M_INVALID);
     }
 }
 
