@@ -947,6 +947,7 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                       "ef_unified_filter() failed");
         if (ctx->dc->onfail == 1) {
+            ap_remove_output_filter(f);
             return ap_pass_brigade(f->next, bb);
         }
         apr_brigade_cleanup(bb);
@@ -986,7 +987,7 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
             }
             else {
                 f->r->status = HTTP_INTERNAL_SERVER_ERROR;
-                return HTTP_INTERNAL_SERVER_ERROR;
+                return APR_EGENERAL;
             }
         }
         ctx = f->ctx;
@@ -1003,6 +1004,12 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
     }
 
     rv = ef_unified_filter(f, bb);
+    if (rv != APR_SUCCESS && ctx->dc->onfail == 1) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
+                      "ef_unified_filter() failed; removing input filter");
+        ap_remove_input_filter(f);
+        return ap_get_brigade(f->next, bb, mode, block, readbytes);
+    }
     return rv;
 }
 

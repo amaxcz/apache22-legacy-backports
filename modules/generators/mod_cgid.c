@@ -1454,7 +1454,8 @@ static apr_status_t cleanup_script(void *vptr)
 static int cgid_handler(request_rec *r)
 {
     conn_rec *c = r->connection;
-    int retval, nph, dbpos = 0;
+    int retval, nph;
+    apr_size_t dbpos = 0;
     char *argv0, *dbuf = NULL;
     apr_bucket_brigade *bb;
     apr_bucket *b;
@@ -1531,6 +1532,10 @@ static int cgid_handler(request_rec *r)
     if (rv != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                      "write to cgi daemon process");
+        apr_pool_cleanup_run(r->pool, (void *)((long)sd),
+                             close_unix_socket);
+        return log_scripterror(r, conf, HTTP_INTERNAL_SERVER_ERROR, rv,
+                               "failed to send request to cgi daemon");
     }
 
     info = apr_palloc(r->pool, sizeof(struct cleanup_script_info));
@@ -1605,12 +1610,19 @@ static int cgid_handler(request_rec *r)
             }
 
             /* read */
-            apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
+            rv = apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                              "Failed reading request body for CGI script");
+                child_stopped_reading = 1;
+                seen_eos = 1;
+                break;
+            }
 
             if (conf->logname && dbpos < conf->bufbytes) {
-                int cursize;
+                apr_size_t cursize;
 
-                if ((dbpos + len) > conf->bufbytes) {
+                if (len > conf->bufbytes - dbpos) {
                     cursize = conf->bufbytes - dbpos;
                 }
                 else {
@@ -1864,6 +1876,7 @@ static int include_cmd(include_ctx_t *ctx, ap_filter_t *f,
     char **env;
     int sd;
     int retval;
+    apr_status_t rv;
     apr_file_t *tempsock = NULL;
     request_rec *r = f->r;
     cgid_server_conf *conf = ap_get_module_config(r->server->module_config,
@@ -1879,7 +1892,15 @@ static int include_cmd(include_ctx_t *ctx, ap_filter_t *f,
         return retval;
     }
 
-    send_req(sd, r, command, env, SSI_REQ);
+    rv = send_req(sd, r, command, env, SSI_REQ);
+    if (rv != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "write SSI request to cgi daemon process");
+        apr_pool_cleanup_run(r->pool, (void *)((long)sd),
+                             close_unix_socket);
+        return log_scripterror(r, conf, HTTP_INTERNAL_SERVER_ERROR, rv,
+                               "failed to send SSI request to cgi daemon");
+    }
 
     info = apr_palloc(r->pool, sizeof(struct cleanup_script_info));
     info->r = r;

@@ -884,12 +884,19 @@ static int cgi_handler(request_rec *r)
             }
 
             /* read */
-            apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
+            rv = apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                              "Failed reading request body for CGI script");
+                child_stopped_reading = 1;
+                seen_eos = 1;
+                break;
+            }
 
             if (conf->logname && dbpos < conf->bufbytes) {
-                int cursize;
+                apr_size_t cursize;
 
-                if ((dbpos + len) > conf->bufbytes) {
+                if (len > conf->bufbytes - dbpos) {
                     cursize = conf->bufbytes - dbpos;
                 }
                 else {
@@ -977,6 +984,7 @@ static int cgi_handler(request_rec *r)
              */
             if (ret == HTTP_NOT_MODIFIED) {
                 r->status = ret;
+                apr_file_close(script_err);
                 return OK;
             }
 
@@ -1009,12 +1017,14 @@ static int cgi_handler(request_rec *r)
             apr_table_unset(r->headers_in, "Content-Length");
 
             ap_internal_redirect_handler(location, r);
+            apr_file_close(script_err);
             return OK;
         }
         else if (location && r->status == 200) {
             /* XX Note that if a script wants to produce its own Redirect
              * body, it now has to explicitly *say* "Status: 302"
              */
+            apr_file_close(script_err);
             return HTTP_MOVED_TEMPORARILY;
         }
 

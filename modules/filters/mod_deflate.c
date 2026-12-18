@@ -1024,6 +1024,12 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                             ctx->inflate_total, inflate_limit);
                     return APR_ENOSPC;
                 }
+                if (!check_ratio(r, ctx, dc)) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "Inflated content ratio exceeds its configured limit");
+                    return APR_EINVAL;
+                }
 
                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
                 tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
@@ -1156,6 +1162,15 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         ctx->stream.next_out = ctx->buffer;
         len = c->bufferSize - ctx->stream.avail_out;
 
+        ctx->inflate_total += len;
+        if ((inflate_limit && ctx->inflate_total > inflate_limit)
+            || !check_ratio(r, ctx, dc)) {
+            apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+            ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                          "Inflated content exceeds configured limits");
+            return APR_ENOSPC;
+        }
+
         ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
         tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
                                           NULL, f->c->bucket_alloc);
@@ -1167,11 +1182,15 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         apr_bucket_brigade *newbb;
 
         /* May return APR_INCOMPLETE which is fine by us. */
-        apr_brigade_partition(ctx->proc_bb, readbytes, &bkt);
+        rv = apr_brigade_partition(ctx->proc_bb, readbytes, &bkt);
+        if (rv != APR_SUCCESS && !APR_STATUS_IS_INCOMPLETE(rv)) {
+            return rv;
+        }
 
         newbb = apr_brigade_split(ctx->proc_bb, bkt);
         APR_BRIGADE_CONCAT(bb, ctx->proc_bb);
         APR_BRIGADE_CONCAT(ctx->proc_bb, newbb);
+        apr_brigade_destroy(newbb);
     }
 
     return APR_SUCCESS;
