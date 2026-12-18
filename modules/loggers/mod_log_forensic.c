@@ -173,65 +173,110 @@ static apr_status_t write_forensic_record(apr_file_t *fd, const char *data,
     return rv == APR_SUCCESS ? unlock_rv : rv;
 }
 
-/* e is the first _invalid_ location in q
-   N.B. returns the terminating NUL.
- */
-static char *log_escape(char *q, const char *e, const char *p)
-{
-    for ( ; *p ; ++p) {
-        ap_assert(q < e);
-        if (test_char_table[*(unsigned char *)p]&T_ESCAPE_FORENSIC) {
-            ap_assert(q+2 < e);
-            *q++ = '%';
-            sprintf(q, "%02x", *(unsigned char *)p);
-            q += 2;
-        }
-        else
-            *q++ = *p;
-    }
-    ap_assert(q < e);
-    *q = '\0';
-
-    return q;
-}
-
 typedef struct hlog {
     char *log;
     char *pos;
     char *end;
     apr_pool_t *p;
     apr_size_t count;
+    apr_status_t status;
 } hlog;
 
-static int count_string(const char *p)
+static apr_status_t count_string(const char *p, apr_size_t *count)
 {
-    int n;
+    apr_size_t n = 0;
 
-    for (n = 0 ; *p ; ++p, ++n)
-        if (test_char_table[*(unsigned char *)p]&T_ESCAPE_FORENSIC)
-            n += 2;
-    return n;
+    for ( ; *p ; ++p) {
+        apr_size_t add = (test_char_table[*(unsigned char *)p]
+                          & T_ESCAPE_FORENSIC) ? 3 : 1;
+        if (n > APR_SIZE_MAX - add) {
+            return APR_ENOSPC;
+        }
+        n += add;
+    }
+    *count = n;
+    return APR_SUCCESS;
+}
+
+static int add_count(hlog *h, apr_size_t add)
+{
+    if (h->count > APR_SIZE_MAX - add) {
+        h->status = APR_ENOSPC;
+        return 0;
+    }
+    h->count += add;
+    return 1;
+}
+
+/* e is the first invalid location in q. Returns NULL if the escape would
+ * exceed the buffer; otherwise returns the terminating NUL location.
+ */
+static char *log_escape(char *q, const char *e, const char *p)
+{
+    static const char hex[] = "0123456789abcdef";
+
+    for ( ; *p ; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (test_char_table[c] & T_ESCAPE_FORENSIC) {
+            if ((apr_size_t)(e - q) < 4) {
+                return NULL;
+            }
+            *q++ = '%';
+            *q++ = hex[c >> 4];
+            *q++ = hex[c & 0x0f];
+        }
+        else {
+            if (q >= e - 1) {
+                return NULL;
+            }
+            *q++ = *p;
+        }
+    }
+    if (q >= e) {
+        return NULL;
+    }
+    *q = '\0';
+    return q;
 }
 
 static int count_headers(void *h_, const char *key, const char *value)
 {
     hlog *h = h_;
+    apr_size_t key_len, value_len;
 
-    h->count += count_string(key)+count_string(value)+2;
+    h->status = count_string(key, &key_len);
+    if (h->status != APR_SUCCESS) {
+        return 0;
+    }
+    h->status = count_string(value, &value_len);
+    if (h->status != APR_SUCCESS || key_len > APR_SIZE_MAX - value_len ||
+        key_len + value_len > APR_SIZE_MAX - 2) {
+        h->status = APR_ENOSPC;
+        return 0;
+    }
+    return add_count(h, key_len + value_len + 2);
 
-    return 1;
 }
 
 static int log_headers(void *h_, const char *key, const char *value)
 {
     hlog *h = h_;
 
-    /* note that we don't have to check h->pos here, coz its been done
-       for us by log_escape */
+    if (!h->pos || h->pos >= h->end - 1) {
+        h->pos = NULL;
+        return 0;
+    }
     *h->pos++ = '|';
     h->pos = log_escape(h->pos, h->end, key);
+    if (!h->pos || h->pos >= h->end - 1) {
+        h->pos = NULL;
+        return 0;
+    }
     *h->pos++ = ':';
     h->pos = log_escape(h->pos, h->end, value);
+    if (!h->pos) {
+        return 0;
+    }
 
     return 1;
 }
@@ -257,10 +302,27 @@ static int log_before(request_rec *r)
 
     h.p = r->pool;
     h.count = 0;
+    h.status = APR_SUCCESS;
 
     apr_table_do(count_headers, &h, r->headers_in, NULL);
+    if (h.status != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, h.status, r,
+                      "could not size forensic request record");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 
-    h.count += 1+strlen(id)+1+count_string(r->the_request)+1+1;
+    {
+        apr_size_t request_len;
+        h.status = count_string(r->the_request, &request_len);
+        if (h.status != APR_SUCCESS ||
+            strlen(id) > APR_SIZE_MAX - request_len ||
+            strlen(id) + request_len > APR_SIZE_MAX - 4 ||
+            !add_count(&h, strlen(id) + request_len + 4)) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOSPC, r,
+                          "forensic request record is too large");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+    }
     h.log = apr_palloc(r->pool, h.count);
     h.pos = h.log;
     h.end = h.log+h.count;
@@ -270,10 +332,19 @@ static int log_before(request_rec *r)
     h.pos += strlen(h.pos);
     *h.pos++ = '|';
     h.pos = log_escape(h.pos, h.end, r->the_request);
+    if (!h.pos || h.pos >= h.end - 1) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "could not format forensic request record");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 
     apr_table_do(log_headers, &h, r->headers_in, NULL);
 
-    ap_assert(h.pos < h.end);
+    if (!h.pos || h.pos >= h.end - 1) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "forensic request record exceeded its buffer");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     *h.pos++ = '\n';
 
     rv = write_forensic_record(cfg->fd, h.log, h.pos - h.log);
