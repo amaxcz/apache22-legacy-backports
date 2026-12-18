@@ -1308,11 +1308,16 @@ static const char *set_cache_maxex(cmd_parms *parms, void *dummy,
                                    const char *arg)
 {
     cache_server_conf *conf;
+    char *end;
+    apr_int64_t seconds = apr_strtoi64(arg, &end, 10);
+
+    if (!*arg || *end || seconds < 0 || seconds > APR_INT64_MAX / MSEC_ONE_SEC)
+        return "CacheMaxExpire must be a non-negative number of seconds";
 
     conf =
         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
                                                   &cache_module);
-    conf->maxex = (apr_time_t) (atol(arg) * MSEC_ONE_SEC);
+    conf->maxex = (apr_time_t) (seconds * MSEC_ONE_SEC);
     conf->maxex_set = 1;
     return NULL;
 }
@@ -1321,11 +1326,16 @@ static const char *set_cache_defex(cmd_parms *parms, void *dummy,
                                    const char *arg)
 {
     cache_server_conf *conf;
+    char *end;
+    apr_int64_t seconds = apr_strtoi64(arg, &end, 10);
+
+    if (!*arg || *end || seconds < 0 || seconds > APR_INT64_MAX / MSEC_ONE_SEC)
+        return "CacheDefaultExpire must be a non-negative number of seconds";
 
     conf =
         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
                                                   &cache_module);
-    conf->defex = (apr_time_t) (atol(arg) * MSEC_ONE_SEC);
+    conf->defex = (apr_time_t) (seconds * MSEC_ONE_SEC);
     conf->defex_set = 1;
     return NULL;
 }

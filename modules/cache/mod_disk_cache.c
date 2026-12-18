@@ -18,6 +18,19 @@
 #include "apr_strings.h"
 #include "mod_cache.h"
 #include "mod_disk_cache.h"
+
+#include <limits.h>
+
+static int parse_cache_positive_int(const char *arg, int *value)
+{
+    char *end;
+    apr_int64_t parsed = apr_strtoi64(arg, &end, 10);
+
+    if (!*arg || *end || parsed < 1 || parsed > INT_MAX)
+        return 0;
+    *value = (int)parsed;
+    return 1;
+}
 #include "ap_provider.h"
 #include "util_filter.h"
 #include "util_script.h"
@@ -1192,8 +1205,8 @@ static const char
 {
     disk_cache_conf *conf = ap_get_module_config(parms->server->module_config,
                                                  &disk_cache_module);
-    int val = atoi(arg);
-    if (val < 1)
+    int val;
+    if (!parse_cache_positive_int(arg, &val))
         return "CacheDirLevels value must be an integer greater than 0";
     if (val * conf->dirlength > CACHEFILE_LEN)
         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
@@ -1205,8 +1218,8 @@ static const char
 {
     disk_cache_conf *conf = ap_get_module_config(parms->server->module_config,
                                                  &disk_cache_module);
-    int val = atoi(arg);
-    if (val < 1)
+    int val;
+    if (!parse_cache_positive_int(arg, &val))
         return "CacheDirLength value must be an integer greater than 0";
     if (val * conf->dirlevels > CACHEFILE_LEN)
         return "CacheDirLevels*CacheDirLength value must not be higher than 20";

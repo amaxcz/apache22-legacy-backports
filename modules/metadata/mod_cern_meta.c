@@ -258,7 +258,15 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
             ap_set_content_type(r, tmp);
         }
         else if (!strcasecmp(w, "Status")) {
-            sscanf(l, "%d", &r->status);
+            char *end;
+            apr_int64_t status = apr_strtoi64(l, &end, 10);
+            if (end == l || (*end && !apr_isspace((unsigned char)*end)) ||
+                status < 100 || status > 599) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "invalid Status value in meta file: %s", r->filename);
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
+            r->status = (int)status;
             r->status_line = apr_pstrdup(r->pool, l);
         }
         else {
