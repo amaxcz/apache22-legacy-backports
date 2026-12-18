@@ -448,7 +448,9 @@ apr_status_t ajp_msg_get_string(ajp_msg_t *msg, const char **rvalue)
     status = ajp_msg_get_uint16(msg, &size);
     start = msg->pos;
 
-    if ((status != APR_SUCCESS) || (size + start > msg->max_size)) {
+    if ((status != APR_SUCCESS) || (start >= msg->len) ||
+        ((apr_size_t)size + 1 > msg->len - start) ||
+        (msg->buf[start + (apr_size_t)size] != '\0')) {
         return ajp_log_overflow(msg, "ajp_msg_get_string");
     }
 
