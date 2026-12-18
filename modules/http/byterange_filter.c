@@ -317,6 +317,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
                           "-%" APR_OFF_T_FMT ",%" APR_OFF_T_FMT "]",
                           range_start, range_end, clength);
             apr_brigade_cleanup(tmpbb);
+            apr_brigade_cleanup(bsend);
             return rv;
         }
         found = 1;
@@ -354,8 +355,10 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
              * header already present.
              */
             apr_table_unset(r->headers_out, "Content-Length");
-            if ((rv = ap_pass_brigade(f->next, bsend)) != APR_SUCCESS)
+            if ((rv = ap_pass_brigade(f->next, bsend)) != APR_SUCCESS) {
+                apr_brigade_cleanup(bsend);
                 return rv;
+            }
             apr_brigade_cleanup(bsend);
         }
     }
