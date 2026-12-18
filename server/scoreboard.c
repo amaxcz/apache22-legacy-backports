@@ -39,6 +39,38 @@
 #include "mpm.h"
 #include "scoreboard.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SB_READ(field) __sync_val_compare_and_swap(&(field), 0, 0)
+#define SB_WRITE(field, value) ((void)__sync_lock_test_and_set(&(field), (value)))
+#define SB_ADD(field, value) __sync_fetch_and_add(&(field), (value))
+static void sb_copy_bytes(char *dst, const char *src, apr_size_t len)
+{
+    apr_size_t i;
+    for (i = 0; i < len; ++i) {
+        dst[i] = __sync_val_compare_and_swap((char *)&src[i], 0, 0);
+    }
+}
+static void sb_store_bytes(char *dst, const char *src, apr_size_t len)
+{
+    apr_size_t i;
+    for (i = 0; i < len; ++i) {
+        (void)__sync_lock_test_and_set(&dst[i], src[i]);
+    }
+}
+#else
+#define SB_READ(field) (field)
+#define SB_WRITE(field, value) ((field) = (value))
+#define SB_ADD(field, value) ((field) += (value))
+static void sb_copy_bytes(char *dst, const char *src, apr_size_t len)
+{
+    memcpy(dst, src, len);
+}
+static void sb_store_bytes(char *dst, const char *src, apr_size_t len)
+{
+    memcpy(dst, src, len);
+}
+#endif
+
 AP_DECLARE_DATA scoreboard *ap_scoreboard_image = NULL;
 AP_DECLARE_DATA const char *ap_scoreboard_fname = NULL;
 AP_DECLARE_DATA int ap_extended_status = 0;
@@ -376,21 +408,31 @@ AP_DECLARE(int) ap_exists_scoreboard_image(void)
 AP_DECLARE(void) ap_increment_counts(ap_sb_handle_t *sb, request_rec *r)
 {
     worker_score *ws;
+#ifdef HAVE_TIMES
+    struct tms current_times;
+#endif
 
     if (!sb)
         return;
 
-    ws = &ap_scoreboard_image->servers[sb->child_num][sb->thread_num];
+    ws = ap_get_scoreboard_worker(sb->child_num, sb->thread_num);
+    if (!ws) {
+        return;
+    }
 
 #ifdef HAVE_TIMES
-    times(&ws->times);
+    times(&current_times);
+    SB_WRITE(ws->times.tms_utime, current_times.tms_utime);
+    SB_WRITE(ws->times.tms_stime, current_times.tms_stime);
+    SB_WRITE(ws->times.tms_cutime, current_times.tms_cutime);
+    SB_WRITE(ws->times.tms_cstime, current_times.tms_cstime);
 #endif
-    ws->access_count++;
-    ws->my_access_count++;
-    ws->conn_count++;
-    ws->bytes_served += r->bytes_sent;
-    ws->my_bytes_served += r->bytes_sent;
-    ws->conn_bytes += r->bytes_sent;
+    SB_ADD(ws->access_count, 1);
+    SB_ADD(ws->my_access_count, 1);
+    SB_ADD(ws->conn_count, 1);
+    SB_ADD(ws->bytes_served, r->bytes_sent);
+    SB_ADD(ws->my_bytes_served, r->bytes_sent);
+    SB_ADD(ws->conn_bytes, r->bytes_sent);
 }
 
 int find_child_by_pid(apr_proc_t *pid)
@@ -475,7 +517,7 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
 
     if (status == SERVER_READY
         && old_status == SERVER_STARTING) {
-        ws->thread_num = child_num * thread_limit + thread_num;
+        SB_WRITE(ws->thread_num, child_num * thread_limit + thread_num);
         /* The process generation is shared by all worker threads.  Only the
          * first thread slot initializes it, avoiding concurrent writes when
          * several threads leave SERVER_STARTING at the same time.
@@ -486,27 +528,40 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
     }
 
     if (ap_extended_status) {
-        ws->last_used = apr_time_now();
+        SB_WRITE(ws->last_used, apr_time_now());
         if (status == SERVER_READY || status == SERVER_DEAD) {
             /*
              * Reset individual counters
              */
             if (status == SERVER_DEAD) {
-                ws->my_access_count = 0L;
-                ws->my_bytes_served = 0L;
+                SB_WRITE(ws->my_access_count, 0L);
+                SB_WRITE(ws->my_bytes_served, 0L);
             }
-            ws->conn_count = 0;
-            ws->conn_bytes = 0;
+            SB_WRITE(ws->conn_count, 0);
+            SB_WRITE(ws->conn_bytes, 0);
         }
         if (r) {
             conn_rec *c = r->connection;
             const char *client = ap_get_remote_host(c, r->per_dir_config,
                                                     REMOTE_NOLOOKUP, NULL);
-            apr_cpystrn(ws->client, client ? client : c->remote_ip,
-                        sizeof(ws->client));
-            copy_request(ws->request, sizeof(ws->request), r);
-            apr_cpystrn(ws->vhost, r->server->server_hostname,
-                        sizeof(ws->vhost));
+            {
+                char value[sizeof(ws->client)];
+                apr_cpystrn(value, client ? client : (c->remote_ip ? c->remote_ip : ""),
+                            sizeof(value));
+                sb_store_bytes(ws->client, value, sizeof(ws->client));
+            }
+            {
+                char value[sizeof(ws->request)];
+                copy_request(value, sizeof(value), r);
+                sb_store_bytes(ws->request, value, sizeof(ws->request));
+            }
+            {
+                char value[sizeof(ws->vhost)];
+                apr_cpystrn(value, r->server->server_hostname
+                            ? r->server->server_hostname : "",
+                            sizeof(value));
+                sb_store_bytes(ws->vhost, value, sizeof(ws->vhost));
+            }
         }
     }
 
@@ -539,10 +594,10 @@ void ap_time_process_request(ap_sb_handle_t *sbh, int status)
     ws = &ap_scoreboard_image->servers[sbh->child_num][sbh->thread_num];
 
     if (status == START_PREQUEST) {
-        ws->start_time = apr_time_now();
+        SB_WRITE(ws->start_time, apr_time_now());
     }
     else if (status == STOP_PREQUEST) {
-        ws->stop_time = apr_time_now();
+        SB_WRITE(ws->stop_time, apr_time_now());
     }
 }
 
@@ -568,18 +623,33 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
     if (dest == NULL || ws == NULL) {
         return;
     }
-    /* Copy the changing status byte separately so the atomic accessor is
-     * used for both reads and writes to it.
-     */
-    memcpy(dest, ws, offsetof(worker_score, status));
+    dest->thread_num = SB_READ(ws->thread_num);
+#if APR_HAS_THREADS
+    dest->tid = SB_READ(ws->tid);
+#endif
+    dest->pid = SB_READ(ws->pid);
+    dest->generation = SB_READ(ws->generation);
     dest->status = AP_SCOREBOARD_STATUS_READ(ws);
-    memcpy((char *)dest + offsetof(worker_score, status) + sizeof(ws->status),
-           (const char *)ws + offsetof(worker_score, status)
-               + sizeof(ws->status),
-           sizeof(*ws) - offsetof(worker_score, status) - sizeof(ws->status));
+    dest->access_count = SB_READ(ws->access_count);
+    dest->bytes_served = SB_READ(ws->bytes_served);
+    dest->my_access_count = SB_READ(ws->my_access_count);
+    dest->my_bytes_served = SB_READ(ws->my_bytes_served);
+    dest->conn_bytes = SB_READ(ws->conn_bytes);
+    dest->conn_count = SB_READ(ws->conn_count);
+    dest->start_time = SB_READ(ws->start_time);
+    dest->stop_time = SB_READ(ws->stop_time);
+#ifdef HAVE_TIMES
+    dest->times.tms_utime = SB_READ(ws->times.tms_utime);
+    dest->times.tms_stime = SB_READ(ws->times.tms_stime);
+    dest->times.tms_cutime = SB_READ(ws->times.tms_cutime);
+    dest->times.tms_cstime = SB_READ(ws->times.tms_cstime);
+#endif
+    dest->last_used = SB_READ(ws->last_used);
+    sb_copy_bytes(dest->client, ws->client, sizeof(dest->client));
+    sb_copy_bytes(dest->request, ws->request, sizeof(dest->request));
+    sb_copy_bytes(dest->vhost, ws->vhost, sizeof(dest->vhost));
 
-    /* For extra safety, NUL-terminate the strings returned, though it
-     * should be true those last bytes are always zero anyway. */
+    /* Guarantee termination even if a concurrent writer was interrupted. */
     dest->client[sizeof(dest->client) - 1] = '\0';
     dest->request[sizeof(dest->request) - 1] = '\0';
     dest->vhost[sizeof(dest->vhost) - 1] = '\0';

@@ -1154,8 +1154,12 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
 
     free(ti);
 
-    ap_scoreboard_image->servers[process_slot][thread_slot].pid = ap_my_pid;
-    ap_scoreboard_image->servers[process_slot][thread_slot].generation = ap_my_generation;
+    __sync_lock_test_and_set(
+        &ap_scoreboard_image->servers[process_slot][thread_slot].pid,
+        ap_my_pid);
+    __sync_lock_test_and_set(
+        &ap_scoreboard_image->servers[process_slot][thread_slot].generation,
+        ap_my_generation);
     ap_update_child_status_from_indexes(process_slot, thread_slot,
                                         SERVER_STARTING, NULL);
 
@@ -1249,7 +1253,8 @@ static void create_listener_thread(thread_starter * ts)
     if (my_info == NULL) {
         ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
                      "malloc: out of memory creating listener thread");
-        clean_child_exit(APEXIT_CHILDFATAL);
+        /* Worker threads already use pchild; let the OS reclaim it. */
+        _exit(APEXIT_CHILDFATAL);
     }
     my_info->pid = my_child_num;
     my_info->tid = -1;          /* listener thread doesn't have a thread slot */
@@ -1260,13 +1265,13 @@ static void create_listener_thread(thread_starter * ts)
         ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
                      "apr_thread_create: unable to create listener thread");
         /* let the parent decide how bad this really is */
-        clean_child_exit(APEXIT_CHILDSICK);
+        _exit(APEXIT_CHILDSICK);
     }
     {
         apr_os_thread_t *listener;
         if (apr_os_thread_get(&listener, ts->listener) == APR_SUCCESS) {
             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
-                clean_child_exit(APEXIT_CHILDSICK);
+                _exit(APEXIT_CHILDSICK);
             }
             listener_os_thread = listener;
             apr_thread_mutex_unlock(listener_lock);
@@ -1333,6 +1338,9 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
             if (my_info == NULL) {
                 ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
                              "malloc: out of memory");
+                if (threads_created) {
+                    _exit(APEXIT_CHILDFATAL);
+                }
                 clean_child_exit(APEXIT_CHILDFATAL);
             }
             my_info->pid = my_child_num;
@@ -1426,7 +1434,7 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
         }
         else {
             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
-                clean_child_exit(APEXIT_CHILDSICK);
+                _exit(APEXIT_CHILDSICK);
             }
             listener_os_thread = NULL;
             apr_thread_mutex_unlock(listener_lock);
@@ -1434,6 +1442,7 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
             if (rv != APR_SUCCESS) {
                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
                              "apr_thread_join: unable to join listener thread");
+                _exit(APEXIT_CHILDSICK);
             }
         }
     }
@@ -1445,6 +1454,7 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
                              "apr_thread_join: unable to join worker "
                              "thread %d", i);
+                _exit(APEXIT_CHILDSICK);
             }
         }
     }
@@ -1462,6 +1472,7 @@ static void join_start_thread(apr_thread_t * start_thread_id)
     if (rv != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
                      "apr_thread_join: unable to join the start " "thread");
+        _exit(APEXIT_CHILDSICK);
     }
 }
 

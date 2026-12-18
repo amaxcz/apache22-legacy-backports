@@ -241,7 +241,8 @@ static int status_handler(request_rec *r)
 #endif
     int short_report;
     int no_table_report;
-    worker_score *ws_record = apr_palloc(r->pool, sizeof *ws_record);
+    worker_score ws_snapshot;
+    worker_score *ws_record = &ws_snapshot;
     process_score *ps_record;
     char *stat_buffer;
     pid_t *pid_buffer, worker_pid;
@@ -590,10 +591,10 @@ static int status_handler(request_rec *r)
 
         for (i = 0; i < server_limit; ++i) {
             for (j = 0; j < thread_limit; ++j) {
-                ws_record = ap_get_scoreboard_worker(i, j);
-                if (!ws_record) {
+                if (!ap_get_scoreboard_worker(i, j)) {
                     continue;
                 }
+                ap_copy_scoreboard_worker(ws_record, i, j);
 
                 if (ws_record->access_count == 0 &&
                     (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_READY ||
