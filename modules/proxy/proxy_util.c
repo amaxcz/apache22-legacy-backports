@@ -1689,9 +1689,9 @@ PROXY_DECLARE(int) ap_proxy_connect_to_backend(apr_socket_t **newsock,
     return connected ? 0 : 1;
 }
 
-static apr_status_t connection_cleanup(void *theconn)
+static apr_status_t connection_cleanup(proxy_conn_rec **connp)
 {
-    proxy_conn_rec *conn = (proxy_conn_rec *)theconn;
+    proxy_conn_rec *conn = *connp;
     proxy_worker *worker = conn->worker;
 
     /*
@@ -1716,13 +1716,36 @@ static apr_status_t connection_cleanup(void *theconn)
     /* determine if the connection need to be closed */
     if (conn->close_on_recycle || conn->close || worker->disablereuse ||
         !worker->is_address_reusable) {
-        apr_pool_t *p = conn->pool;
-        apr_pool_clear(p);
-        conn = apr_pcalloc(p, sizeof(proxy_conn_rec));
-        conn->pool = p;
-        conn->worker = worker;
-        apr_pool_create(&(conn->scpool), p);
-        apr_pool_tag(conn->scpool, "proxy_conn_scpool");
+        apr_pool_t *new_pool;
+        apr_pool_t *new_scpool;
+        proxy_conn_rec *new_conn;
+        apr_status_t rv;
+
+        /* Build the replacement first. On allocation failure, leave the
+         * original resource valid so the caller can invalidate it safely. */
+        rv = apr_pool_create(&new_pool, worker->cp->pool);
+        if (rv != APR_SUCCESS || !new_pool) {
+            return rv != APR_SUCCESS ? rv : APR_ENOMEM;
+        }
+        rv = apr_pool_create(&new_scpool, new_pool);
+        if (rv != APR_SUCCESS || !new_scpool) {
+            apr_pool_destroy(new_pool);
+            return rv != APR_SUCCESS ? rv : APR_ENOMEM;
+        }
+        new_conn = apr_pcalloc(new_pool, sizeof(*new_conn));
+        if (!new_conn) {
+            apr_pool_destroy(new_pool);
+            return APR_ENOMEM;
+        }
+        new_conn->pool = new_pool;
+        new_conn->scpool = new_scpool;
+        new_conn->worker = worker;
+        apr_pool_tag(new_pool, "proxy_conn_pool");
+        apr_pool_tag(new_scpool, "proxy_conn_scpool");
+
+        apr_pool_destroy(conn->pool);
+        conn = new_conn;
+        *connp = conn;
     }
 #if APR_HAS_THREADS
     if (worker->hmax && worker->cp->res) {
@@ -1735,7 +1758,7 @@ static apr_status_t connection_cleanup(void *theconn)
         worker->cp->conn = conn;
     }
 
-    /* Always return the SUCCESS */
+    /* Return a valid connection resource to its owner or reslist. */
     return APR_SUCCESS;
 }
 
@@ -1795,7 +1818,13 @@ static apr_status_t connection_constructor(void **resource, void *params,
      * This keeps the memory consumption constant
      * when disconnecting from backend.
      */
-    apr_pool_create(&ctx, pool);
+    apr_status_t rv;
+
+    *resource = NULL;
+    rv = apr_pool_create(&ctx, pool);
+    if (rv != APR_SUCCESS || !ctx) {
+        return rv != APR_SUCCESS ? rv : APR_ENOMEM;
+    }
     apr_pool_tag(ctx, "proxy_conn_pool");
     /*
      * Create another subpool that manages the data for the
@@ -1804,9 +1833,17 @@ static apr_status_t connection_constructor(void **resource, void *params,
      * struct like hostname and addr (at least in the case where we have
      * keepalive connections that timed out).
      */
-    apr_pool_create(&scpool, ctx);
+    rv = apr_pool_create(&scpool, ctx);
+    if (rv != APR_SUCCESS || !scpool) {
+        apr_pool_destroy(ctx);
+        return rv != APR_SUCCESS ? rv : APR_ENOMEM;
+    }
     apr_pool_tag(scpool, "proxy_conn_scpool");
     conn = apr_pcalloc(ctx, sizeof(proxy_conn_rec));
+    if (!conn) {
+        apr_pool_destroy(ctx);
+        return APR_ENOMEM;
+    }
 
     conn->pool   = ctx;
     conn->scpool = scpool;
@@ -1827,7 +1864,8 @@ static apr_status_t connection_destructor(void *resource, void *params,
     proxy_conn_rec *conn = (proxy_conn_rec *)resource;
 
     /* Destroy the pool only if not called from reslist_destroy */
-    if (conn->worker->cp->pool) {
+    if (conn != NULL && conn->worker != NULL && conn->pool != NULL &&
+        conn->worker->cp != NULL && conn->worker->cp->pool) {
         apr_pool_destroy(conn->pool);
     }
 
@@ -2045,13 +2083,14 @@ PROXY_DECLARE(int) ap_proxy_acquire_connection(const char *proxy_function,
     {
         /* create the new connection if the previous was destroyed */
         if (!worker->cp->conn) {
-            connection_constructor((void **)conn, worker, worker->cp->pool);
+            rv = connection_constructor((void **)conn, worker,
+                                        worker->cp->pool);
         }
         else {
             *conn = worker->cp->conn;
             worker->cp->conn = NULL;
+            rv = APR_SUCCESS;
         }
-        rv = APR_SUCCESS;
     }
 
     if (rv != APR_SUCCESS) {
@@ -2078,12 +2117,35 @@ PROXY_DECLARE(int) ap_proxy_release_connection(const char *proxy_function,
                                                proxy_conn_rec *conn,
                                                server_rec *s)
 {
+    proxy_worker *worker = conn->worker;
+    apr_pool_t *pool = conn->pool;
+    apr_status_t rv;
+
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "proxy: %s: has released connection for (%s)",
-                 proxy_function, conn->worker->hostname);
+                 proxy_function, worker->hostname);
     /* forward_info belongs to the request pool and must not survive it. */
     conn->forward = NULL;
-    connection_cleanup(conn);
+    rv = connection_cleanup(&conn);
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                     "proxy: %s: failed to recycle connection for (%s); "
+                     "discarding it", proxy_function, worker->hostname);
+#if APR_HAS_THREADS
+        if (worker->hmax && worker->cp->res) {
+            apr_reslist_invalidate(worker->cp->res, conn);
+        }
+        else
+#endif
+        {
+            if (worker->cp->conn == conn) {
+                worker->cp->conn = NULL;
+            }
+            if (pool != NULL) {
+                apr_pool_destroy(pool);
+            }
+        }
+    }
 
     return OK;
 }

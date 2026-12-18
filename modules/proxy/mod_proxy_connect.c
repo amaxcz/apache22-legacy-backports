@@ -119,7 +119,8 @@ static apr_status_t connect_relay(apr_socket_t *client, apr_socket_t *backend,
         sockets[i].desc_type = APR_POLL_SOCKET;
     }
 
-    while (!traffic[0].eof || !traffic[1].eof) {
+    while (!traffic[0].eof || traffic[0].length
+           || !traffic[1].eof || traffic[1].length) {
         apr_pollfd_t active[2];
         apr_int32_t ready;
         int nactive = 0;
@@ -133,6 +134,10 @@ static apr_status_t connect_relay(apr_socket_t *client, apr_socket_t *backend,
             if (sockets[i].reqevents) {
                 active[nactive++] = sockets[i];
             }
+        }
+
+        if (nactive == 0) {
+            return APR_EGENERAL;
         }
 
         rv = apr_poll(active, nactive, &ready, timeout);
@@ -160,24 +165,43 @@ static apr_status_t connect_relay(apr_socket_t *client, apr_socket_t *backend,
                 n = to->length;
                 rv = apr_socket_send(active[i].desc.s, to->data + to->offset,
                                      &n);
-                if (rv != APR_SUCCESS && !APR_STATUS_IS_EAGAIN(rv) &&
-                    !APR_STATUS_IS_EINTR(rv)) {
+                if (rv == APR_SUCCESS) {
+                    if (n == 0) {
+                        return APR_EOF;
+                    }
+                    to->offset += n;
+                    to->length -= n;
+                    if (to->length == 0 && to->eof) {
+                        apr_socket_shutdown(active[i].desc.s,
+                                            APR_SHUTDOWN_WRITE);
+                    }
+                }
+                else if (!APR_STATUS_IS_EAGAIN(rv) &&
+                         !APR_STATUS_IS_EINTR(rv)) {
                     return rv;
                 }
-                to->offset += n;
-                to->length -= n;
             }
             if ((events & (APR_POLLIN | APR_POLLHUP)) &&
                 !from->eof && !from->length) {
-                n = sizeof(from->data);
-                rv = apr_socket_recv(active[i].desc.s, from->data, &n);
-                if (n == 0 && (rv == APR_SUCCESS || APR_STATUS_IS_EOF(rv))) {
+                n = 0;
+                {
+                    apr_size_t capacity = sizeof(from->data);
+                    rv = apr_socket_recv(active[i].desc.s, from->data,
+                                         &capacity);
+                    if (rv == APR_SUCCESS || APR_STATUS_IS_EOF(rv)) {
+                        n = capacity;
+                    }
+                }
+                if (APR_STATUS_IS_EOF(rv) ||
+                    (rv == APR_SUCCESS && n == 0)) {
                     from->eof = 1;
-                    apr_socket_shutdown(sockets[1 - side].desc.s,
-                                        APR_SHUTDOWN_WRITE);
+                    if (n == 0 && !from->length) {
+                        apr_socket_shutdown(sockets[1 - side].desc.s,
+                                            APR_SHUTDOWN_WRITE);
+                    }
                 }
                 else if (rv != APR_SUCCESS && !APR_STATUS_IS_EAGAIN(rv) &&
-                         !APR_STATUS_IS_EINTR(rv) && !APR_STATUS_IS_EOF(rv)) {
+                         !APR_STATUS_IS_EINTR(rv)) {
                     return rv;
                 }
                 from->offset = 0;

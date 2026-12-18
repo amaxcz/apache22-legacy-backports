@@ -43,6 +43,11 @@ apr_status_t ajp_ilink_send(apr_socket_t *sock, ajp_msg_t *msg)
                           "ajp_ilink_send(): send failed");
             return status;
         }
+        if (written == 0 && length != 0) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                         "ajp_ilink_send(): send made no progress");
+            return APR_EGENERAL;
+        }
         length -= written;
         buf    += written;
     } while (length);

@@ -1063,10 +1063,22 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
                          " from %s (%s)",
                          p_conn->addr, p_conn->hostname ? p_conn->hostname: "",
                          c->remote_ip, c->remote_host ? c->remote_host: "");
+            apr_brigade_cleanup(temp_brigade);
+            apr_brigade_cleanup(input_brigade);
             return HTTP_BAD_REQUEST;
         }
 
-        apr_brigade_length(temp_brigade, 1, &bytes);
+        status = apr_brigade_length(temp_brigade, 1, &bytes);
+        if (status != APR_SUCCESS || bytes < 0) {
+            apr_brigade_cleanup(temp_brigade);
+            apr_brigade_cleanup(input_brigade);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        if (bytes > APR_INT64_MAX - bytes_read) {
+            apr_brigade_cleanup(temp_brigade);
+            apr_brigade_cleanup(input_brigade);
+            return HTTP_REQUEST_ENTITY_TOO_LARGE;
+        }
         bytes_read += bytes;
 
         /*
@@ -1085,6 +1097,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
                          " to %pI (%s) from %s (%s)",
                          p_conn->addr, p_conn->hostname ? p_conn->hostname: "",
                          c->remote_ip, c->remote_host ? c->remote_host: "");
+            apr_brigade_cleanup(temp_brigade);
+            apr_brigade_cleanup(input_brigade);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 
@@ -1881,10 +1895,12 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                          */
                         ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c,
                                       "proxy: error reading response");
-                        ap_proxy_backend_broke(r, bb);
-                        ap_pass_brigade(r->output_filters, bb);
+                        apr_brigade_cleanup(pass_bb);
+                        ap_proxy_backend_broke(r, pass_bb);
+                        ap_pass_brigade(r->output_filters, pass_bb);
                         backend_broke = 1;
                         backend->close = 1;
+                        finish = TRUE;
                         break;
                     }
                     /* next time try a non-blocking read */
@@ -1901,7 +1917,10 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
                                       "proxy: failed to determine response body length");
                         backend->close = 1;
-                        ap_proxy_backend_broke(r, bb);
+                        apr_brigade_cleanup(pass_bb);
+                        ap_proxy_backend_broke(r, pass_bb);
+                        ap_pass_brigade(r->output_filters, pass_bb);
+                        backend_broke = 1;
                         finish = TRUE;
                         break;
                     }
@@ -1925,8 +1944,10 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                     status = ap_proxy_buckets_lifetime_transform(r, bb, pass_bb);
                     if (status != APR_SUCCESS) {
                         backend->close = 1;
-                        ap_proxy_backend_broke(r, bb);
-                        ap_pass_brigade(r->output_filters, bb);
+                        apr_brigade_cleanup(pass_bb);
+                        ap_proxy_backend_broke(r, pass_bb);
+                        ap_pass_brigade(r->output_filters, pass_bb);
+                        backend_broke = 1;
                         finish = TRUE;
                         break;
                     }
