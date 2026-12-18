@@ -719,7 +719,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
     apr_off_t bytes_read = 0;
     apr_off_t bytes;
     int force10, rv;
-    apr_table_t *headers_in_copy;
+    apr_table_t *saved_headers_in = r->headers_in;
+    const char *saved_host = apr_table_get(saved_headers_in, "Host");
 
     header_brigade = apr_brigade_create(p, bucket_alloc);
 
@@ -750,6 +751,10 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
     ap_xlate_proto_to_ascii(buf, strlen(buf));
     e = apr_bucket_pool_create(buf, strlen(buf), p, c->bucket_alloc);
     APR_BRIGADE_INSERT_TAIL(header_brigade, e);
+
+    r->headers_in = apr_table_copy(r->pool, saved_headers_in);
+    ap_proxy_clear_connection(p, r->headers_in);
+
     if (conf->preserve_host == 0) {
         if (ap_strchr_c(uri->hostname, ':')) { /* if literal IPv6 address */
             if (uri->port_str && uri->port != DEFAULT_HTTP_PORT) {
@@ -771,7 +776,7 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
         /* don't want to use r->hostname, as the incoming header might have a
          * port attached
          */
-        const char* hostname = apr_table_get(r->headers_in,"Host");
+        const char* hostname = saved_host;
         if (!hostname) {
             hostname =  r->server->server_hostname;
             ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
@@ -849,8 +854,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
         /* Add X-Forwarded-Host: so that upstream knows what the
          * original request hostname was.
          */
-        if ((buf = apr_table_get(r->headers_in, "Host"))) {
-            apr_table_mergen(r->headers_in, "X-Forwarded-Host", buf);
+        if (saved_host) {
+            apr_table_mergen(r->headers_in, "X-Forwarded-Host", saved_host);
         }
 
         /* Add X-Forwarded-Server: so that upstream knows what the
@@ -873,10 +878,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
      * This would trigger the bad pool ancestry abort in apr_table_copy if
      * apr is compiled with APR_POOL_DEBUG.
      */
-    headers_in_copy = apr_table_copy(r->pool, r->headers_in);
-    ap_proxy_clear_connection(p, headers_in_copy);
     /* send request headers */
-    headers_in_array = apr_table_elts(headers_in_copy);
+    headers_in_array = apr_table_elts(r->headers_in);
     headers_in = (const apr_table_entry_t *) headers_in_array->elts;
     for (counter = 0; counter < headers_in_array->nelts; counter++) {
         if (headers_in[counter].key == NULL
@@ -938,6 +941,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
         e = apr_bucket_pool_create(buf, strlen(buf), p, c->bucket_alloc);
         APR_BRIGADE_INSERT_TAIL(header_brigade, e);
     }
+
+    r->headers_in = saved_headers_in;
 
     /* We have headers, let's figure out our request body... */
     input_brigade = apr_brigade_create(p, bucket_alloc);
