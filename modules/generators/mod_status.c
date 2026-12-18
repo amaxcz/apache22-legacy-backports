@@ -222,6 +222,40 @@ static const struct stat_opt status_options[] = /* see #defines above */
 
 static char status_flags[SERVER_NUM_STATUS];
 
+/* Format local status timestamps without strftime().  Some C libraries do
+ * not make concurrent strftime() access to timezone state safe, and the
+ * status handler can run on multiple worker threads at once. */
+static const char *status_time_string(apr_pool_t *pool, apr_time_t value)
+{
+    static const char * const weekdays[] = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+        "Friday", "Saturday"
+    };
+    apr_time_exp_t xt;
+    apr_int32_t offset;
+    long hours;
+    long minutes;
+    char sign;
+
+    if (apr_time_exp_lt(&xt, value) != APR_SUCCESS ||
+        xt.tm_wday < 0 || xt.tm_wday >= (int)(sizeof(weekdays) / sizeof(weekdays[0])) ||
+        xt.tm_mon < 0 || xt.tm_mon >= 12) {
+        return "unavailable";
+    }
+
+    offset = xt.tm_gmtoff;
+    sign = offset < 0 ? '-' : '+';
+    if (offset < 0)
+        offset = -offset;
+    hours = offset / 3600;
+    minutes = (offset % 3600) / 60;
+
+    return apr_psprintf(pool, "%s, %02d-%s-%04d %02d:%02d:%02d %c%02ld%02ld",
+                        weekdays[xt.tm_wday], xt.tm_mday,
+                        apr_month_snames[xt.tm_mon], 1900 + xt.tm_year,
+                        xt.tm_hour, xt.tm_min, xt.tm_sec, sign, hours, minutes);
+}
+
 static int status_handler(request_rec *r)
 {
     const char *loc;
@@ -432,12 +466,11 @@ static int status_handler(request_rec *r)
         ap_rvputs(r, "<dt>Server Built: ",
                   ap_get_server_built(), "\n</dt></dl><hr /><dl>\n", NULL);
         ap_rvputs(r, "<dt>Current Time: ",
-                  ap_ht_time(r->pool, nowtime, DEFAULT_TIME_FORMAT, 0),
+                  status_time_string(r->pool, nowtime),
                              "</dt>\n", NULL);
         ap_rvputs(r, "<dt>Restart Time: ",
-                  ap_ht_time(r->pool,
-                             ap_scoreboard_image->global->restart_time,
-                             DEFAULT_TIME_FORMAT, 0),
+                  status_time_string(r->pool,
+                                     ap_scoreboard_image->global->restart_time),
                   "</dt>\n", NULL);
         ap_rprintf(r, "<dt>Parent Server Generation: %d</dt>\n",
                    (int)ap_my_generation);
