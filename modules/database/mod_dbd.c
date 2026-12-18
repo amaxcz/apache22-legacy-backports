@@ -37,6 +37,8 @@
 #include "http_request.h"
 #include "mod_dbd.h"
 
+#include <limits.h>
+
 extern module AP_MODULE_DECLARE_DATA dbd_module;
 
 /************ svr cfg: manage db connection pool ****************/
@@ -142,12 +144,22 @@ static void *merge_dbd_config(apr_pool_t *pool, void *basev, void *addv)
 }
 
 #define ISINT(val) do {                                                 \
-        const char *p;                                                  \
+        const unsigned char *p = (const unsigned char *)(val);          \
+        unsigned int n = 0;                                             \
+        if (!*p) {                                                      \
+            return "Argument must be numeric!";                       \
+        }                                                               \
                                                                         \
-        for (p = val; *p; ++p) {                                        \
-            if (!apr_isdigit(*p)) {                                     \
+        for (; *p; ++p) {                                               \
+            unsigned int digit;                                         \
+            if (*p < '0' || *p > '9') {                                \
                 return "Argument must be numeric!";                     \
             }                                                           \
+            digit = *p - '0';                                           \
+            if (n > ((unsigned int)INT_MAX - digit) / 10) {             \
+                return "Argument is out of range!";                    \
+            }                                                           \
+            n = n * 10 + digit;                                         \
         }                                                               \
     } while (0)
 

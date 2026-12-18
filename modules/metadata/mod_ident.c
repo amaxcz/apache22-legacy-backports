@@ -42,6 +42,8 @@
 #include "apr_strings.h"
 #include "apr_optional.h"
 
+#include <limits.h>
+
 #define APR_WANT_STDIO
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -256,9 +258,13 @@ static const char *set_timeout(cmd_parms *cmd, void *d_, const char *arg)
 {
     ident_config_rec *d = d_;
     const char *err = ap_check_cmd_context(cmd, NOT_IN_LIMIT);
+    char *end;
+    apr_int64_t seconds = apr_strtoi64(arg, &end, 10);
 
     if (!err) {
-        d->timeout = apr_time_from_sec(atoi(arg));
+        if (!*arg || *end || seconds < 0 || seconds > INT_MAX)
+            return "IdentityCheckTimeout must be a non-negative integer";
+        d->timeout = apr_time_from_sec((int)seconds);
         d->timeout_unset = 0;
     }
 

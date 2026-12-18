@@ -22,6 +22,8 @@
 #include "scoreboard.h"
 #include "mod_status.h"
 
+#include <limits.h>
+
 #if (MODULE_MAGIC_NUMBER_MAJOR > 20020903)
 #include "mod_ssl.h"
 #else
@@ -54,6 +56,40 @@ APR_DECLARE_OPTIONAL_FN(char *, ssl_var_lookup,
 /* -------------------------------------------------------------- */
 /* Translate the URL into a 'filename' */
 
+static int proxy_parse_config_int64(const char *arg, apr_int64_t *value)
+{
+    char *end;
+    apr_int64_t parsed;
+
+    if (!arg || !*arg)
+        return 0;
+    parsed = apr_strtoi64(arg, &end, 10);
+    if (end == arg || *end)
+        return 0;
+    *value = parsed;
+    return 1;
+}
+
+static int proxy_parse_config_int(const char *arg, int *value)
+{
+    apr_int64_t parsed;
+    if (!proxy_parse_config_int64(arg, &parsed) ||
+        parsed < INT_MIN || parsed > INT_MAX)
+        return 0;
+    *value = (int)parsed;
+    return 1;
+}
+
+static int proxy_parse_config_long(const char *arg, long *value)
+{
+    apr_int64_t parsed;
+    if (!proxy_parse_config_int64(arg, &parsed) ||
+        parsed < LONG_MIN || parsed > LONG_MAX)
+        return 0;
+    *value = (long)parsed;
+    return 1;
+}
+
 #define PROXY_COPY_CONF_PARAMS(w, c) \
     do {                             \
         (w)->timeout              = (c)->timeout;               \
@@ -77,7 +113,8 @@ static const char *set_worker_param(apr_pool_t *p,
         /* Normalized load factor. Used with BalancerMamber,
          * it is a number between 1 and 100.
          */
-        worker->lbfactor = atoi(val);
+        if (!proxy_parse_config_int(val, &worker->lbfactor))
+            return "LoadFactor must be a decimal integer between 1..100";
         if (worker->lbfactor < 1 || worker->lbfactor > 100)
             return "LoadFactor must be number between 1..100";
     }
@@ -86,7 +123,8 @@ static const char *set_worker_param(apr_pool_t *p,
          * The default value is 60 seconds, meaning that if
          * in error state, it will be retried after that timeout.
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 0)
             return "Retry must be a positive value";
         worker->retry = apr_time_from_sec(ival);
@@ -96,7 +134,8 @@ static const char *set_worker_param(apr_pool_t *p,
         /* Time in seconds that will destroy all the connections
          * that exceed the smax
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 1)
             return "TTL must be at least one second";
         worker->ttl = apr_time_from_sec(ival);
@@ -104,7 +143,8 @@ static const char *set_worker_param(apr_pool_t *p,
     else if (!strcasecmp(key, "min")) {
         /* Initial number of connections to remote
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 0)
             return "Min must be a positive number";
         worker->min = ival;
@@ -112,7 +152,8 @@ static const char *set_worker_param(apr_pool_t *p,
     else if (!strcasecmp(key, "max")) {
         /* Maximum number of connections to remote
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 0)
             return "Max must be a positive number";
         worker->hmax = ival;
@@ -122,7 +163,8 @@ static const char *set_worker_param(apr_pool_t *p,
         /* Maximum number of connections to remote that
          * will not be destroyed
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 0)
             return "Smax must be a positive number";
         worker->smax = ival;
@@ -143,19 +185,23 @@ static const char *set_worker_param(apr_pool_t *p,
         /* Connection timeout in seconds.
          * Defaults to server timeout.
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 1)
             return "Timeout must be at least one second";
         worker->timeout = apr_time_from_sec(ival);
         worker->timeout_set = 1;
     }
     else if (!strcasecmp(key, "iobuffersize")) {
-        long s = atol(val);
+        long s;
+        if (!proxy_parse_config_long(val, &s))
+            return "IOBufferSize must be a decimal integer";
         worker->io_buffer_size = ((s > AP_IOBUFSIZE) ? s : AP_IOBUFSIZE);
         worker->io_buffer_size_set = 1;
     }
     else if (!strcasecmp(key, "receivebuffersize")) {
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 512 && ival != 0) {
             return "ReceiveBufferSize must be >= 512 bytes, or 0 for system default.";
         }
@@ -254,7 +300,8 @@ static const char *set_worker_param(apr_pool_t *p,
             return "flushpackets must be on|off|auto";
     }
     else if (!strcasecmp(key, "flushwait")) {
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival > 1000 || ival < 0) {
             return "flushwait must be <= 1000, or 0 for system default of 10 millseconds.";
         }
@@ -264,7 +311,8 @@ static const char *set_worker_param(apr_pool_t *p,
             worker->flush_wait = ival * 1000;    /* change to microseconds */
     }
     else if (!strcasecmp(key, "lbset")) {
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 0 || ival > 99)
             return "lbset must be between 0 and 99";
         worker->lbset = ival;
@@ -329,7 +377,8 @@ static const char *set_balancer_param(proxy_server_conf *conf,
          * wait for a free worker.
          * Default is not to wait.
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 1)
             return "timeout must be at least one second";
         balancer->timeout = apr_time_from_sec(ival);
@@ -338,7 +387,8 @@ static const char *set_balancer_param(proxy_server_conf *conf,
         /* Maximum number of failover attempts before
          * giving up.
          */
-        ival = atoi(val);
+        if (!proxy_parse_config_int(val, &ival))
+            return "Worker or balancer numeric parameter must be an integer";
         if (ival < 0)
             return "maximum number of attempts must be a positive number";
         balancer->max_attempts = ival;
@@ -376,7 +426,8 @@ static const char *set_balancer_param(proxy_server_conf *conf,
 
         status = apr_strtok(val_split, ", ", &tok_state);
         while (status != NULL) {
-            ival = atoi(status);
+            if (!proxy_parse_config_int(status, &ival))
+                return "failonstatus must be one or more HTTP response codes";
             if (ap_is_HTTP_VALID_RESPONSE(ival)) {
                 *(int *)apr_array_push(balancer->errstatuses) = ival;
             }
@@ -1564,11 +1615,9 @@ static const char *
         ap_get_module_config(s->module_config, &proxy_module);
     int *New;
 
-    if (!apr_isdigit(arg[0]))
-        return "AllowCONNECT: port number must be numeric";
-
     New = apr_array_push(conf->allowed_connect_ports);
-    *New = atoi(arg);
+    if (!proxy_parse_config_int(arg, New) || *New < 1 || *New > 65535)
+        return "AllowCONNECT: port number must be between 1 and 65535";
     return NULL;
 }
 
@@ -1686,7 +1735,9 @@ static const char *
 {
     proxy_server_conf *psf =
     ap_get_module_config(parms->server->module_config, &proxy_module);
-    int s = atoi(arg);
+    int s;
+    if (!proxy_parse_config_int(arg, &s))
+        return "ProxyReceiveBufferSize must be a decimal integer";
     if (s < 512 && s != 0) {
         return "ProxyReceiveBufferSize must be >= 512 bytes, or 0 for system default.";
     }
@@ -1701,7 +1752,9 @@ static const char *
 {
     proxy_server_conf *psf =
     ap_get_module_config(parms->server->module_config, &proxy_module);
-    long s = atol(arg);
+    long s;
+    if (!proxy_parse_config_long(arg, &s))
+        return "Proxy buffer/forward limit must be a decimal integer";
 
     psf->io_buffer_size = ((s > AP_IOBUFSIZE) ? s : AP_IOBUFSIZE);
     psf->io_buffer_size_set = 1;
@@ -1713,7 +1766,9 @@ static const char *
 {
     proxy_server_conf *psf =
     ap_get_module_config(parms->server->module_config, &proxy_module);
-    long s = atol(arg);
+    long s;
+    if (!proxy_parse_config_long(arg, &s))
+        return "Proxy buffer/forward limit must be a decimal integer";
 
     psf->maxfwd = s;
     psf->maxfwd_set = 1;
@@ -1726,7 +1781,8 @@ static const char*
     ap_get_module_config(parms->server->module_config, &proxy_module);
     int timeout;
 
-    timeout=atoi(arg);
+    if (!proxy_parse_config_int(arg, &timeout))
+        return "Proxy Timeout must be a decimal integer number of seconds.";
     if (timeout<1) {
         return "Proxy Timeout must be at least 1 second.";
     }

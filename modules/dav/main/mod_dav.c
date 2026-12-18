@@ -43,6 +43,8 @@
  */
 
 #include "apr_strings.h"
+
+#include <limits.h>
 #include "apr_lib.h"            /* for apr_is* */
 
 #define APR_WANT_STRFUNC
@@ -299,10 +301,12 @@ static const char *dav_cmd_davmintimeout(cmd_parms *cmd, void *config,
                                          const char *arg1)
 {
     dav_dir_conf *conf = (dav_dir_conf *)config;
+    char *end;
+    apr_int64_t timeout = apr_strtoi64(arg1, &end, 10);
 
-    conf->locktimeout = atoi(arg1);
-    if (conf->locktimeout < 0)
+    if (!*arg1 || *end || timeout < 0 || timeout > INT_MAX)
         return "DAVMinTimeout requires a non-negative integer.";
+    conf->locktimeout = (int)timeout;
 
     return NULL;
 }
