@@ -103,6 +103,7 @@ typedef struct util_url_node_t {
  */
 typedef struct util_search_node_t {
     const char *username;		/* Cache key */
+    const char *attrs;			/* Attribute list used for this search */
     const char *dn;			/* DN returned from search */
     const char *bindpw;			/* The most recently used bind password; 
 					   NULL if the bind failed */

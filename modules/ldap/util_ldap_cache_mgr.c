@@ -321,6 +321,9 @@ util_ald_cache_t *util_ald_create_cache(util_ldap_state_t *st,
     cache->display = displayfunc;
 
     cache->fullmark = cache->maxentries / 4 * 3;
+    if (cache->maxentries && cache->fullmark == 0) {
+        cache->fullmark = 1;
+    }
     cache->marktime = 0;
     cache->avg_purgetime = 0.0;
     cache->numpurges = 0;
@@ -636,7 +639,7 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
                        "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%s (%s)</b></font></td>"
                        "</tr>\n"
                        "</table>\n</p>\n",
-                       buf,
+                       ap_escape_html2(r->pool, buf, 0),
                        cachetype[0] == 'm'? "Main" :
                        (cachetype[0] == 's' ? "Search" :
                         (cachetype[0] == 'c' ? "Compares" : "DNCompares")));

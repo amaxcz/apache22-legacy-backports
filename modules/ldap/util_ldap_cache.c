@@ -26,6 +26,7 @@
 #include "util_ldap.h"
 #include "util_ldap_cache.h"
 #include <apr_strings.h>
+#include <string.h>
 
 #if APR_HAS_LDAP
 
@@ -116,7 +117,7 @@ void util_ldap_url_node_display(request_rec *r, util_ald_cache_t *cache, void *n
                    "<td nowrap>%ld</td>"
                    "<td nowrap>%s</td>"
                    "</tr>",
-                   node->url,
+                   ap_escape_html2(r->pool, node->url, 0),
                    type_str,
                    cache_node->size,
                    cache_node->maxentries,
@@ -133,7 +134,7 @@ void util_ldap_url_node_display(request_rec *r, util_ald_cache_t *cache, void *n
 unsigned long util_ldap_search_node_hash(void *n)
 {
     util_search_node_t *node = n;
-    return util_ald_hash_string(1, node->username);
+    return util_ald_hash_string(2, node->username, node->attrs);
 }
 
 int util_ldap_search_node_compare(void *a, void *b)
@@ -141,7 +142,8 @@ int util_ldap_search_node_compare(void *a, void *b)
     util_search_node_t *na = a;
     util_search_node_t *nb = b;
 
-    return (strcmp(na->username, nb->username) == 0);
+    return (strcmp(na->username, nb->username) == 0 &&
+            strcmp(na->attrs, nb->attrs) == 0);
 }
 
 void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
@@ -151,6 +153,12 @@ void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
 
     /* safety check */
     if (newnode) {
+        newnode->vals = NULL;
+        newnode->numvals = 0;
+        newnode->username = NULL;
+        newnode->attrs = NULL;
+        newnode->dn = NULL;
+        newnode->bindpw = NULL;
 
         /* copy vals */
         if (node->vals) {
@@ -160,6 +168,7 @@ void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
                 util_ldap_search_node_free(cache, newnode);
                 return NULL;
             }
+            memset(newnode->vals, 0, sizeof(char *) * (k + 1));
             newnode->numvals = node->numvals;
             for (;k;k--) {
                 if (node->vals[i]) {
@@ -177,6 +186,7 @@ void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
             newnode->vals = NULL;
         }
         if (!(newnode->username = util_ald_strdup(cache, node->username)) ||
+            !(newnode->attrs = util_ald_strdup(cache, node->attrs)) ||
             !(newnode->dn = util_ald_strdup(cache, node->dn)) ) {
             util_ldap_search_node_free(cache, newnode);
             return NULL;
@@ -210,6 +220,7 @@ void util_ldap_search_node_free(util_ald_cache_t *cache, void *n)
         util_ald_free(cache, node->vals);
     }
     util_ald_free(cache, node->username);
+    util_ald_free(cache, node->attrs);
     util_ald_free(cache, node->dn);
     if (node->bindpw) {
         volatile unsigned char *password = (volatile unsigned char *)node->bindpw;
@@ -234,8 +245,8 @@ void util_ldap_search_node_display(request_rec *r, util_ald_cache_t *cache, void
                "<td nowrap>%s</td>"
                "<td nowrap>%s</td>"
                "</tr>",
-               node->username,
-               node->dn,
+               ap_escape_html2(r->pool, node->username, 0),
+               ap_escape_html2(r->pool, node->dn, 0),
                date_str);
 }
 
@@ -313,9 +324,9 @@ void util_ldap_compare_node_display(request_rec *r, util_ald_cache_t *cache, voi
                "<td nowrap>%s</td>"
                "<td nowrap>%s</td>"
                "</tr>",
-               node->dn,
-               node->attrib,
-               node->value,
+               ap_escape_html2(r->pool, node->dn, 0),
+               ap_escape_html2(r->pool, node->attrib, 0),
+               ap_escape_html2(r->pool, node->value, 0),
                date_str,
                cmp_result);
 }
@@ -371,8 +382,8 @@ void util_ldap_dn_compare_node_display(request_rec *r, util_ald_cache_t *cache, 
                "<td nowrap>%s</td>"
                "<td nowrap>%s</td>"
                "</tr>",
-               node->reqdn,
-               node->dn);
+               ap_escape_html2(r->pool, node->reqdn, 0),
+               ap_escape_html2(r->pool, node->dn, 0));
 }
 
 

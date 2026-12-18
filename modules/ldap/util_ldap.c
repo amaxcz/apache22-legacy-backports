@@ -128,6 +128,33 @@ static int util_ldap_set_credentials(util_ldap_connection_t *connection,
     return 1;
 }
 
+static const char *uldap_attrs_key(apr_pool_t *p, const char *basedn,
+                                   int scope, char **attrs)
+{
+    apr_size_t len = 0;
+    char **attr;
+    char *key, *dst;
+
+    if (attrs == NULL) {
+        key = apr_pstrdup(p, "");
+    }
+    else {
+        for (attr = attrs; *attr; ++attr) {
+            len += strlen(*attr) + 1;
+        }
+        key = apr_palloc(p, len + 1);
+        dst = key;
+        for (attr = attrs; *attr; ++attr) {
+            apr_size_t n = strlen(*attr);
+            memcpy(dst, *attr, n);
+            dst += n;
+            *dst++ = '\n';
+        }
+        *dst = '\0';
+    }
+    return apr_pstrcat(p, basedn, "\n", apr_itoa(p, scope), "\n", key, NULL);
+}
+
 /*
  * Status Handler
  * --------------
@@ -702,10 +729,12 @@ static int uldap_cache_comparedn(request_rec *r, util_ldap_connection_t *ldc,
     if (curl) {
         /* no - it's a server side compare */
         LDAP_CACHE_LOCK();
+        curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
 
         /* is it in the compare cache? */
         newnode.reqdn = (char *)reqdn;
-        node = util_ald_cache_fetch(curl->dn_compare_cache, &newnode);
+        node = curl ? util_ald_cache_fetch(curl->dn_compare_cache, &newnode)
+                    : NULL;
         if (node != NULL && strcmp(dn, node->dn) == 0) {
             /* The cached entry records the DN that reqdn resolved to on
              * the server; it only applies to a caller with that same DN.
@@ -775,6 +804,12 @@ start_over:
         if (curl) {
             /* compare successful - add to the compare cache */
             LDAP_CACHE_LOCK();
+            curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+            if (curl == NULL) {
+                LDAP_CACHE_UNLOCK();
+                ldap_memfree(searchdn);
+                goto comparedn_cached;
+            }
             newnode.reqdn = (char *)reqdn;
             newnode.dn = (char *)dn;
 
@@ -791,6 +826,7 @@ start_over:
         result = LDAP_COMPARE_TRUE;
     }
     ldap_memfree(searchdn);
+comparedn_cached:
     return result;
 
 }
@@ -831,6 +867,11 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
     if (curl) {
         /* make a comparison to the cache */
         LDAP_CACHE_LOCK();
+        curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+        if (curl == NULL) {
+            LDAP_CACHE_UNLOCK();
+            goto start_over;
+        }
         curtime = apr_time_now();
 
         the_compare_node.dn = (char *)dn;
@@ -909,25 +950,26 @@ start_over:
              */
             curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
             if (curl) {
-                the_compare_node.lastcompare = curtime;
+                the_compare_node.lastcompare = apr_time_now();
                 the_compare_node.result = result;
 
             /* If the node doesn't exist then insert it, otherwise just update
-             * it with the last results
+             * it with the last results.
              */
             compare_nodep = util_ald_cache_fetch(curl->compare_cache,
                                                  &the_compare_node);
             if (   (compare_nodep == NULL)
                 || (strcmp(the_compare_node.dn, compare_nodep->dn) != 0)
-                || (strcmp(the_compare_node.attrib,compare_nodep->attrib) != 0)
-                || (strcmp(the_compare_node.value, compare_nodep->value) != 0))
-            {
+                || (strcmp(the_compare_node.attrib,
+                           compare_nodep->attrib) != 0)
+                || (strcmp(the_compare_node.value,
+                           compare_nodep->value) != 0)) {
                 util_ald_cache_insert(curl->compare_cache, &the_compare_node);
             }
-                else {
-                    compare_nodep->lastcompare = curtime;
-                    compare_nodep->result = result;
-                }
+            else {
+                compare_nodep->lastcompare = the_compare_node.lastcompare;
+                compare_nodep->result = result;
+            }
             }
             LDAP_CACHE_UNLOCK();
         }
@@ -965,6 +1007,7 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
     util_url_node_t curnode;
     util_search_node_t *search_nodep;   /* Cached search node */
     util_search_node_t the_search_node;
+    const char *attrs_key;
     apr_time_t curtime;
 
     util_ldap_state_t *st =
@@ -975,6 +1018,7 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
         while (attrs[attr_count])
             ++attr_count;
     }
+    attrs_key = uldap_attrs_key(r->pool, basedn, scope, attrs);
 
     if (!bindpw || !*bindpw) {
         ldc->reason = "Empty password not allowed";
@@ -993,7 +1037,13 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
 
     if (curl) {
         LDAP_CACHE_LOCK();
+        curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+        if (curl == NULL) {
+            LDAP_CACHE_UNLOCK();
+            goto start_over;
+        }
         the_search_node.username = filter;
+        the_search_node.attrs = attrs_key;
         search_nodep = util_ald_cache_fetch(curl->search_cache,
                                             &the_search_node);
         if (search_nodep != NULL) {
@@ -1015,13 +1065,15 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
                      && search_nodep->bindpw[0] != '\0'
                      && bind_password_equal(search_nodep->bindpw, bindpw)
                      && (!attrs || (search_nodep->vals
-                                    && search_nodep->numvals > attr_count)))
+                                    && search_nodep->numvals == attr_count)))
             {
                 /* ...and entry is valid */
                 *binddn = apr_pstrdup(r->pool, search_nodep->dn);
                 if (attrs) {
                     int i;
-                    *retvals = apr_pcalloc(r->pool, sizeof(char *) * search_nodep->numvals);
+                    *retvals = apr_pcalloc(r->pool,
+                                           sizeof(char *) *
+                                           (search_nodep->numvals + 1));
                     for (i = 0; i < search_nodep->numvals; i++) {
                         (*retvals)[i] = apr_pstrdup(r->pool, search_nodep->vals[i]);
                     }
@@ -1142,11 +1194,9 @@ start_over:
      * Get values for the provided attributes.
      */
     if (attrs) {
-        int k = 0;
         int i = 0;
-        while (attrs[k++]);
-        vals = apr_pcalloc(r->pool, sizeof(char *) * (k+1));
-        numvals = k;
+        vals = apr_pcalloc(r->pool, sizeof(char *) * (attr_count + 1));
+        numvals = attr_count;
         while (attrs[i]) {
             char **values;
             int j = 0;
@@ -1170,7 +1220,13 @@ start_over:
      */
     if (curl) {
         LDAP_CACHE_LOCK();
+        curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+        if (curl == NULL) {
+            LDAP_CACHE_UNLOCK();
+            goto checkuserid_cache_done;
+        }
         the_search_node.username = filter;
+        the_search_node.attrs = attrs_key;
         the_search_node.dn = *binddn;
         the_search_node.bindpw = bindpw;
         the_search_node.lastbind = apr_time_now();
@@ -1183,8 +1239,11 @@ start_over:
          */
         search_nodep = util_ald_cache_fetch(curl->search_cache,
                                             &the_search_node);
-        if ((search_nodep == NULL) ||
-            (strcmp(*binddn, search_nodep->dn) != 0)) {
+        if (search_nodep && strcmp(*binddn, search_nodep->dn) != 0) {
+            util_ald_cache_remove(curl->search_cache, search_nodep);
+            search_nodep = NULL;
+        }
+        if (search_nodep == NULL) {
 
             /* Nothing in cache, insert new entry */
             util_ald_cache_insert(curl->search_cache, &the_search_node);
@@ -1201,6 +1260,7 @@ start_over:
         }
         LDAP_CACHE_UNLOCK();
     }
+checkuserid_cache_done:
     ldap_msgfree(res);
 
     ldc->reason = "Authentication successful";
@@ -1230,11 +1290,20 @@ static int uldap_cache_getuserdn(request_rec *r, util_ldap_connection_t *ldc,
     util_url_node_t curnode;
     util_search_node_t *search_nodep;   /* Cached search node */
     util_search_node_t the_search_node;
+    const char *attrs_key;
+    int attr_count = 0;
     apr_time_t curtime;
 
     util_ldap_state_t *st =
         (util_ldap_state_t *)ap_get_module_config(r->server->module_config,
         &ldap_module);
+
+    attrs_key = uldap_attrs_key(r->pool, basedn, scope, attrs);
+    if (attrs) {
+        while (attrs[attr_count]) {
+            ++attr_count;
+        }
+    }
 
     /* Get the cache node for this url */
     LDAP_CACHE_LOCK();
@@ -1248,7 +1317,13 @@ static int uldap_cache_getuserdn(request_rec *r, util_ldap_connection_t *ldc,
 
     if (curl) {
         LDAP_CACHE_LOCK();
+        curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+        if (curl == NULL) {
+            LDAP_CACHE_UNLOCK();
+            goto start_over;
+        }
         the_search_node.username = filter;
+        the_search_node.attrs = attrs_key;
         search_nodep = util_ald_cache_fetch(curl->search_cache,
                                             &the_search_node);
         if (search_nodep != NULL) {
@@ -1263,12 +1338,19 @@ static int uldap_cache_getuserdn(request_rec *r, util_ldap_connection_t *ldc,
                 /* ...but entry is too old */
                 util_ald_cache_remove(curl->search_cache, search_nodep);
             }
+            else if (attrs && (!search_nodep->vals ||
+                               search_nodep->numvals != attr_count)) {
+                /* Never copy a cached array with a different shape. */
+                util_ald_cache_remove(curl->search_cache, search_nodep);
+            }
             else {
                 /* ...and entry is valid */
                 *binddn = apr_pstrdup(r->pool, search_nodep->dn);
                 if (attrs) {
                     int i;
-                    *retvals = apr_pcalloc(r->pool, sizeof(char *) * search_nodep->numvals);
+                    *retvals = apr_pcalloc(r->pool,
+                                           sizeof(char *) *
+                                           (search_nodep->numvals + 1));
                     for (i = 0; i < search_nodep->numvals; i++) {
                         (*retvals)[i] = apr_pstrdup(r->pool, search_nodep->vals[i]);
                     }
@@ -1356,11 +1438,9 @@ start_over:
      * Get values for the provided attributes.
      */
     if (attrs) {
-        int k = 0;
         int i = 0;
-        while (attrs[k++]);
-        vals = apr_pcalloc(r->pool, sizeof(char *) * (k+1));
-        numvals = k;
+        vals = apr_pcalloc(r->pool, sizeof(char *) * (attr_count + 1));
+        numvals = attr_count;
         while (attrs[i]) {
             char **values;
             int j = 0;
@@ -1384,7 +1464,13 @@ start_over:
      */
     if (curl) {
         LDAP_CACHE_LOCK();
+        curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+        if (curl == NULL) {
+            LDAP_CACHE_UNLOCK();
+        }
+        else {
         the_search_node.username = filter;
+        the_search_node.attrs = attrs_key;
         the_search_node.dn = *binddn;
         the_search_node.bindpw = NULL;
         the_search_node.lastbind = apr_time_now();
@@ -1397,8 +1483,11 @@ start_over:
          */
         search_nodep = util_ald_cache_fetch(curl->search_cache,
                                             &the_search_node);
-        if ((search_nodep == NULL) ||
-            (strcmp(*binddn, search_nodep->dn) != 0)) {
+        if (search_nodep && strcmp(*binddn, search_nodep->dn) != 0) {
+            util_ald_cache_remove(curl->search_cache, search_nodep);
+            search_nodep = NULL;
+        }
+        if (search_nodep == NULL) {
 
             /* Nothing in cache, insert new entry */
             util_ald_cache_insert(curl->search_cache, &the_search_node);
@@ -1413,6 +1502,7 @@ start_over:
             search_nodep->lastbind = the_search_node.lastbind;
         }
         LDAP_CACHE_UNLOCK();
+        }
     }
 
     ldap_msgfree(res);
