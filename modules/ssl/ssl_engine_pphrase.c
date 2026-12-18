@@ -619,6 +619,10 @@ next_certificate:
         apr_file_close(writetty);
         readtty = writetty = NULL;
     }
+    else {
+        /* builtin stdout wrappers belong to the temporary config pool */
+        writetty = NULL;
+    }
     return;
 }
 
@@ -640,15 +644,21 @@ static apr_status_t ssl_pipe_child_create(apr_pool_t *p, const char *progname)
         char **args;
         const char *pname;
 
-        apr_tokenize_to_argv(progname, &args, p);
+        rc = apr_tokenize_to_argv(progname, &args, p);
+        if (rc != APR_SUCCESS || args == NULL || args[0] == NULL) {
+            return (rc != APR_SUCCESS) ? rc : APR_EINVAL;
+        }
         pname = apr_pstrdup(p, args[0]);
         procnew = (apr_proc_t *)apr_pcalloc(p, sizeof(*procnew));
+        if (procnew == NULL) {
+            return APR_ENOMEM;
+        }
         rc = apr_proc_create(procnew, pname, (const char * const *)args,
                              NULL, procattr, p);
         if (rc == APR_SUCCESS) {
-            /* XXX: not sure if we aught to...
-             * apr_pool_note_subprocess(p, procnew, APR_KILL_AFTER_TIMEOUT);
-             */
+            /* Closing the dialog pipes asks the helper to exit. Track it in
+             * this configuration pool so APR waits for and reaps it. */
+            apr_pool_note_subprocess(p, procnew, APR_KILL_AFTER_TIMEOUT);
             writetty = procnew->in;
             readtty = procnew->out;
         }

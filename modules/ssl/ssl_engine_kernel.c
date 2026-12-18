@@ -849,8 +849,15 @@ static int ssl_hook_Access_inner(request_rec *r)
             
             sslconn->client_cert_expected =
                 !!(SSL_get_verify_mode(ssl) & SSL_VERIFY_PEER);
-            SSL_renegotiate(ssl);
-            SSL_do_handshake(ssl);
+            if (SSL_renegotiate(ssl) != 1 || SSL_do_handshake(ssl) != 1) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Re-negotiation request failed");
+                ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
+                ERR_clear_error();
+                sslconn->reneg_state = RENEG_REJECT;
+                r->connection->aborted = 1;
+                return HTTP_FORBIDDEN;
+            }
 
             if (SSL_get_state(ssl) != SSL_ST_OK) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
