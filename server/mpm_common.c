@@ -44,6 +44,9 @@
 #include "ap_mpm.h"
 #include "ap_listen.h"
 #include "mpm_default.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 
 #ifdef AP_MPM_WANT_SET_SCOREBOARD
 #include "scoreboard.h"
@@ -869,12 +872,21 @@ int ap_max_requests_per_child = 0;
 const char *ap_mpm_set_max_requests(cmd_parms *cmd, void *dummy,
                                     const char *arg)
 {
+    char *end;
+    long value;
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
     if (err != NULL) {
         return err;
     }
 
-    ap_max_requests_per_child = atoi(arg);
+    errno = 0;
+    value = strtol(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end != '\0'
+        || value < 0 || value > INT_MAX) {
+        return apr_pstrcat(cmd->pool, "Invalid MaxRequestsPerChild value: ",
+                           arg, NULL);
+    }
+    ap_max_requests_per_child = (int)value;
 
     return NULL;
 }
@@ -920,11 +932,21 @@ int ap_graceful_shutdown_timeout = 0;
 const char * ap_mpm_set_graceful_shutdown(cmd_parms *cmd, void *dummy,
                                           const char *arg)
 {
+    char *end;
+    long value;
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
     if (err != NULL) {
         return err;
     }
-    ap_graceful_shutdown_timeout = atoi(arg);
+    errno = 0;
+    value = strtol(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end != '\0'
+        || value < 0 || value > INT_MAX) {
+        return apr_pstrcat(cmd->pool,
+                           "Invalid GracefulShutdownTimeout value: ",
+                           arg, NULL);
+    }
+    ap_graceful_shutdown_timeout = (int)value;
     return NULL;
 }
 #endif
@@ -1169,14 +1191,17 @@ apr_uint32_t ap_max_mem_free = APR_ALLOCATOR_MAX_FREE_UNLIMITED;
 const char *ap_mpm_set_max_mem_free(cmd_parms *cmd, void *dummy,
                                     const char *arg)
 {
+    char *end;
     long value;
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
     if (err != NULL) {
         return err;
     }
 
-    value = strtol(arg, NULL, 0);
-    if (value < 0 || errno == ERANGE)
+    errno = 0;
+    value = strtol(arg, &end, 0);
+    if (errno == ERANGE || end == arg || *end != '\0' || value < 0
+        || (unsigned long)value > APR_UINT32_MAX / 1024U)
         return apr_pstrcat(cmd->pool, "Invalid MaxMemFree value: ",
                            arg, NULL);
 
@@ -1193,14 +1218,18 @@ apr_size_t ap_thread_stacksize = 0; /* use system default */
 const char *ap_mpm_set_thread_stacksize(cmd_parms *cmd, void *dummy,
                                         const char *arg)
 {
+    char *end;
     long value;
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
     if (err != NULL) {
         return err;
     }
 
-    value = strtol(arg, NULL, 0);
-    if (value < 0 || errno == ERANGE)
+    errno = 0;
+    value = strtol(arg, &end, 0);
+    if (errno == ERANGE || end == arg || *end != '\0' || value < 0
+        || (sizeof(apr_size_t) < sizeof(unsigned long)
+            && (unsigned long)value > (apr_size_t)-1))
         return apr_pstrcat(cmd->pool, "Invalid ThreadStackSize value: ",
                            arg, NULL);
 
