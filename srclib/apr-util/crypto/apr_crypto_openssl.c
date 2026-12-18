@@ -735,6 +735,10 @@ static apr_status_t crypto_block_decrypt(unsigned char **out,
         *out = buffer;
     }
 
+    if (!ctx->cipherCtx) {
+        return APR_EINIT;
+    }
+
 #if CRYPT_OPENSSL_CONST_BUFFERS
     if (!EVP_DecryptUpdate(&ctx->cipherCtx, *out, &outl, in, inlen)) {
 #else

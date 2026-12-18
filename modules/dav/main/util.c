@@ -129,6 +129,9 @@ DAV_DECLARE(void) dav_buffer_append(apr_pool_t *p, dav_buffer *pbuf,
 {
     apr_size_t len = strlen(str);
 
+    if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
+        return;
+    }
     dav_check_bufsize(p, pbuf, len + 1);
     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
     pbuf->cur_len += len;
@@ -140,6 +143,9 @@ DAV_DECLARE(void) dav_buffer_place(apr_pool_t *p, dav_buffer *pbuf,
 {
     apr_size_t len = strlen(str);
 
+    if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
+        return;
+    }
     dav_check_bufsize(p, pbuf, len + 1);
     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
 }
@@ -149,6 +155,10 @@ DAV_DECLARE(void) dav_buffer_place_mem(apr_pool_t *p, dav_buffer *pbuf,
                                        const void *mem, apr_size_t amt,
                                        apr_size_t pad)
 {
+    if (amt > APR_SIZE_MAX - pad ||
+        pbuf->cur_len > APR_SIZE_MAX - (amt + pad)) {
+        return;
+    }
     dav_check_bufsize(p, pbuf, amt + pad);
     memcpy(pbuf->buf + pbuf->cur_len, mem, amt);
 }

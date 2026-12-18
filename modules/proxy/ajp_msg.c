@@ -290,12 +290,15 @@ apr_status_t ajp_msg_append_string_ex(ajp_msg_t *msg, const char *value,
     }
 
     len = strlen(value);
-    if ((msg->len + len + 2) > msg->max_size) {
+    if (len > 0xFFFF || msg->len > msg->max_size ||
+        msg->max_size - msg->len < 3 ||
+        len > msg->max_size - msg->len - 3) {
         return ajp_log_overflow(msg, "ajp_msg_append_cvt_string");
     }
 
-    /* ignore error - we checked once */
-    ajp_msg_append_uint16(msg, (apr_uint16_t)len);
+    if (ajp_msg_append_uint16(msg, (apr_uint16_t)len) != APR_SUCCESS) {
+        return ajp_log_overflow(msg, "ajp_msg_append_cvt_string");
+    }
 
     /* We checked for space !!  */
     memcpy(msg->buf + msg->len, value, len + 1); /* including \0 */
@@ -455,9 +458,16 @@ apr_status_t ajp_msg_get_string(ajp_msg_t *msg, const char **rvalue)
     apr_status_t status;
 
     status = ajp_msg_get_uint16(msg, &size);
+    if (status != APR_SUCCESS) {
+        return status;
+    }
+    if (size == 0xFFFF) {
+        *rvalue = NULL;
+        return APR_SUCCESS;
+    }
     start = msg->pos;
 
-    if ((status != APR_SUCCESS) || (start >= msg->len) ||
+    if ((start >= msg->len) ||
         ((apr_size_t)size + 1 > msg->len - start) ||
         (msg->buf[start + (apr_size_t)size] != '\0')) {
         return ajp_log_overflow(msg, "ajp_msg_get_string");

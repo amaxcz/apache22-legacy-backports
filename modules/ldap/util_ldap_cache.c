@@ -437,6 +437,9 @@ apr_status_t util_ldap_cache_init(apr_pool_t *pool, util_ldap_state_t *st)
                               util_ldap_url_node_copy,
                               util_ldap_url_node_free,
                               util_ldap_url_node_display);
+    if (!st->util_ldap_cache) {
+        return APR_ENOMEM;
+    }
     return APR_SUCCESS;
 }
 

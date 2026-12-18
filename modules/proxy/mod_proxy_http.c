@@ -1611,6 +1611,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                  * XXX: We aught to treat such a response as uncachable
                  */
                 apr_table_unset(r->headers_out, "Content-Length");
+                r->no_cache = 1;
                 ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                              "proxy: server %s:%d returned Transfer-Encoding"
                              " and Content-Length", backend->hostname,

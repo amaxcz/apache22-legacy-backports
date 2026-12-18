@@ -854,11 +854,13 @@ static int ssl_server_import_key(server_rec *s,
     if ((pkey_type == EVP_PKEY_DSA) && mctx->pks->certs[idx]) {
         EVP_PKEY *pubkey = X509_get_pubkey(mctx->pks->certs[idx]);
 
-        if (pubkey && EVP_PKEY_missing_parameters(pubkey)) {
-            EVP_PKEY_copy_parameters(pubkey, pkey);
-            ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
-                    "Copying DSA parameters from private key to certificate");
-            ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+        if (pubkey) {
+            if (EVP_PKEY_missing_parameters(pubkey)) {
+                EVP_PKEY_copy_parameters(pubkey, pkey);
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                        "Copying DSA parameters from private key to certificate");
+                ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
+            }
             EVP_PKEY_free(pubkey);
         }
     }
@@ -936,7 +938,7 @@ static void ssl_init_server_certs(server_rec *s,
     const char *rsa_id, *dsa_id;
 #ifndef OPENSSL_NO_EC
     const char *ecc_id;
-    EC_GROUP *ecparams;
+    EC_GROUP *ecparams = NULL;
     int nid;
     EC_KEY *eckey = NULL;
 #endif
@@ -1009,6 +1011,7 @@ static void ssl_init_server_certs(server_rec *s,
                      "Custom DH parameters (%d bits) for %s loaded from %s",
                      DH_bits(dhparams), vhost_id,
                      mctx->pks->cert_files[0]);
+        DH_free(dhparams);
     }
 
 #ifndef OPENSSL_NO_EC
@@ -1039,6 +1042,7 @@ static void ssl_init_server_certs(server_rec *s,
         SSL_CTX_set_tmp_ecdh(mctx->ssl_ctx, eckey);
 #endif
     }
+    EC_GROUP_free(ecparams);
     EC_KEY_free(eckey);
 #endif
 }
@@ -1060,6 +1064,12 @@ static void ssl_init_proxy_certs(server_rec *s,
     }
 
     sk = sk_X509_INFO_new_null();
+    if (!sk) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                     "unable to allocate SSL proxy certificate stack");
+        ssl_die();
+        return;
+    }
 
     if (pkp->cert_file) {
         SSL_X509_INFO_load_file(ptemp, sk, pkp->cert_file);
@@ -1082,7 +1092,7 @@ static void ssl_init_proxy_certs(server_rec *s,
         X509_INFO *inf = sk_X509_INFO_value(sk, n);
 
         if (!inf->x509 || !inf->x_pkey) {
-            sk_X509_INFO_free(sk);
+            sk_X509_INFO_pop_free(sk, X509_INFO_free);
             ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, s,
                          "incomplete client cert configured for SSL proxy "
                          "(missing or encrypted private key?)");

@@ -43,7 +43,8 @@
 
 static int bind_password_equal(const char *a, const char *b)
 {
-    apr_size_t alen, blen, i, maxlen, diff;
+    apr_size_t alen, blen, i, maxlen;
+    volatile apr_size_t diff;
 
     if (!a || !b) {
         return a == b;
@@ -2075,6 +2076,7 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
                          s_vhost->server_hostname);
 #endif
             st_vhost->lock_file = st->lock_file;
+            st_vhost->util_ldap_cache_lock = st->util_ldap_cache_lock;
             s_vhost = s_vhost->next;
         }
 #if APR_HAS_SHARED_MEMORY
@@ -2133,6 +2135,8 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
 static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
 {
     apr_status_t sts;
+    server_rec *s_vhost;
+    util_ldap_state_t *st_vhost;
     util_ldap_state_t *st = ap_get_module_config(s->module_config,
                                                  &ldap_module);
 
@@ -2145,6 +2149,14 @@ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
                      "Failed to initialise global mutex %s in child process %"
                      APR_PID_T_FMT ".",
                      st->lock_file, getpid());
+        return;
+    }
+
+    /* All virtual hosts use the same SHM cache and therefore must use the
+     * child-process instance of its global mutex as well. */
+    for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
+        st_vhost = ap_get_module_config(s_vhost->module_config, &ldap_module);
+        st_vhost->util_ldap_cache_lock = st->util_ldap_cache_lock;
     }
 }
 

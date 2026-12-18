@@ -419,6 +419,7 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
     key.dsize = DAV_GDBM_NS_KEY_LEN;
     if ((err = dav_dbm_fetch(db, key, &value)) != NULL) {
         /* ### push a higher-level description? */
+        dav_dbm_close(db);
         return err;
     }
 

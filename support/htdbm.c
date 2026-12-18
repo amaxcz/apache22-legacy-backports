@@ -43,6 +43,7 @@
 #include <strings.h>
 #endif
 #include <time.h>
+#include <signal.h>
 
 #if APR_CHARSET_EBCDIC
 #include "apr_xlate.h"
@@ -130,11 +131,12 @@ static void htdbm_terminate(htdbm_t *htdbm)
     htdbm->dbm = NULL;
 }
 
-static void htdbm_interrupted(void)
+static volatile sig_atomic_t interrupted;
+
+static void htdbm_interrupted(int sig)
 {
-    htdbm_terminate(h);
-    fprintf(stderr, "htdbm Interrupted !\n");
-    exit(ERR_INTERRUPTED);
+    (void)sig;
+    interrupted = 1;
 }
 
 static apr_status_t htdbm_init(apr_pool_t **pool, htdbm_t **hdbm)
@@ -145,7 +147,7 @@ static apr_status_t htdbm_init(apr_pool_t **pool, htdbm_t **hdbm)
 #endif
 
     apr_pool_create( pool, NULL);
-    apr_signal(SIGINT, (void (*)(int)) htdbm_interrupted);
+    apr_signal(SIGINT, htdbm_interrupted);
 
     (*hdbm) = (htdbm_t *)apr_pcalloc(*pool, sizeof(htdbm_t));
     (*hdbm)->pool = *pool;
@@ -230,7 +232,7 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
     key.dsize = strlen(htdbm->username);
     if (!apr_dbm_exists(htdbm->dbm, key))
         return APR_ENOENT;
-    if (apr_dbm_fetch(htdbm->dbm, key, &val) != APR_SUCCESS)
+    if (apr_dbm_fetch(htdbm->dbm, key, &val) != APR_SUCCESS || !val.dptr)
         return APR_ENOENT;
     rec = apr_pstrndup(htdbm->pool, val.dptr, val.dsize);
     apr_dbm_freedatum(htdbm->dbm, val);
@@ -545,8 +547,13 @@ int main(int argc, const char * const argv[])
         if (htdbm_valid_username(h) != APR_SUCCESS)
             exit(ERR_BADUSER);
     }
-    if (pwd_supplied)
+    if (pwd_supplied) {
+        if (strlen(argv[i+2]) > MAX_STRING_LEN - 1) {
+            fprintf(stderr, "Password too long\n");
+            return ERR_OVERFLOW;
+        }
         h->userpass = apr_pstrdup(pool, argv[i+2]);
+    }
 
     if (need_pwd) {
         l = sizeof(pwi);
@@ -640,6 +647,10 @@ int main(int argc, const char * const argv[])
         }
     }
     htdbm_terminate(h);
+    if (interrupted) {
+        fprintf(stderr, "htdbm Interrupted !\n");
+        return ERR_INTERRUPTED;
+    }
 
     return 0; /* Suppress compiler warning. */
 }

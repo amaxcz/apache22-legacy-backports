@@ -51,6 +51,8 @@
 
 #include "apr_sha1.h"
 #include "apr_base64.h"
+#include <errno.h>
+#include <limits.h>
 #include "apr_lib.h"
 #include "apr_time.h"
 #include "apr_errno.h"
@@ -431,8 +433,13 @@ static int initialize_module(apr_pool_t *p, apr_pool_t *plog,
      * last child dies. Therefore we can never clean up the old stuff,
      * creating a creeping memory leak.
      */
-    initialize_tables(s, p);
-    apr_pool_cleanup_register(p, NULL, cleanup_tables, apr_pool_cleanup_null);
+    if (!client_shm) {
+        initialize_tables(s, s->process->pool);
+        if (client_shm) {
+            apr_pool_cleanup_register(s->process->pool, NULL, cleanup_tables,
+                                      apr_pool_cleanup_null);
+        }
+    }
 #endif  /* APR_HAS_SHARED_MEMORY */
     return OK;
 }
@@ -674,23 +681,33 @@ static const char *set_shmem_size(cmd_parms *cmd, void *config,
                                   const char *size_str)
 {
     char *endptr;
-    long  size, min;
+    long size, min;
+    apr_int64_t parsed, multiplier = 1;
 
-    size = strtol(size_str, &endptr, 10);
-    while (apr_isspace(*endptr)) endptr++;
-    if (*endptr == '\0' || *endptr == 'b' || *endptr == 'B') {
-        ;
-    }
-    else if (*endptr == 'k' || *endptr == 'K') {
-        size *= 1024;
-    }
-    else if (*endptr == 'm' || *endptr == 'M') {
-        size *= 1048576;
-    }
-    else {
+    errno = 0;
+    parsed = apr_strtoi64(size_str, &endptr, 10);
+    if (errno || endptr == size_str || parsed <= 0) {
         return apr_pstrcat(cmd->pool, "Invalid size in AuthDigestShmemSize: ",
                           size_str, NULL);
     }
+    while (apr_isspace(*endptr)) ++endptr;
+    if (*endptr == 'b' || *endptr == 'B') {
+        ++endptr;
+    }
+    else if (*endptr == 'k' || *endptr == 'K') {
+        multiplier = 1024;
+        ++endptr;
+    }
+    else if (*endptr == 'm' || *endptr == 'M') {
+        multiplier = 1048576;
+        ++endptr;
+    }
+    while (apr_isspace(*endptr)) ++endptr;
+    if (*endptr || parsed > LONG_MAX / multiplier) {
+        return apr_pstrcat(cmd->pool, "Invalid size in AuthDigestShmemSize: ",
+                          size_str, NULL);
+    }
+    size = (long)(parsed * multiplier);
 
     min = sizeof(*client_list) + sizeof(client_entry*) + sizeof(client_entry);
     if (size < min) {
@@ -1073,7 +1090,21 @@ static int get_digest_rec(request_rec *r, digest_header_rec *resp)
     }
 
     if (resp->opaque) {
-        resp->opaque_num = (unsigned long) strtol(resp->opaque, NULL, 16);
+        char *end;
+        apr_int64_t opaque_num;
+
+        errno = 0;
+        if (!apr_isxdigit((unsigned char)resp->opaque[0])) {
+            resp->auth_hdr_sts = INVALID;
+            return !OK;
+        }
+        opaque_num = apr_strtoi64(resp->opaque, &end, 16);
+        if (errno == ERANGE || end == resp->opaque || *end != '\0' ||
+            opaque_num <= 0) {
+            resp->auth_hdr_sts = INVALID;
+            return !OK;
+        }
+        resp->opaque_num = (unsigned long)opaque_num;
     }
 
     resp->auth_hdr_sts = VALID;
@@ -1593,6 +1624,11 @@ static int authenticate_digest_user(request_rec *r)
     }
     resp = (digest_header_rec *) ap_get_module_config(mainreq->request_config,
                                                       &auth_digest_module);
+    if (resp == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "Digest: missing request state for authentication");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     resp->needed_auth = 1;
 
 
@@ -1939,8 +1975,10 @@ static int add_auth_info(request_rec *r)
         resp_dig = ap_md5(r->pool,
                           (unsigned char *)apr_pstrcat(r->pool, ha1, ":",
                                                        resp->nonce, ":",
-                                                       resp->nonce_count, ":",
-                                                       resp->cnonce, ":",
+                                                       resp->nonce_count ?
+                                                         resp->nonce_count : "", ":",
+                                                       resp->cnonce ?
+                                                         resp->cnonce : "", ":",
                                                        resp->message_qop ?
                                                          resp->message_qop : "",
                                                        ":", ha2, NULL));

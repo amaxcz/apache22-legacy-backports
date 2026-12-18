@@ -583,6 +583,7 @@ static apr_status_t dbd_setup(server_rec *s, dbd_group_t *group)
      * on each resource, which would then attempt to destroy the sub-pools
      * a second time.
      */
+    group->reslist = NULL;
     rv = apr_reslist_create(&group->reslist,
                             cfg->nmin, cfg->nkeep, cfg->nmax,
                             apr_time_from_sec(cfg->exptime),
@@ -753,10 +754,17 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
     }
 
 #if APR_HAS_THREADS
-    if (!group->reslist) {
+    /* If initial pool setup failed, every retry must inspect and update the
+     * shared pointer while holding the setup mutex.  Once that mutex exists,
+     * don't read reslist outside it, even after a retry succeeds.
+     */
+    if (group->mutex) {
         if (dbd_setup_lock(s, group) != APR_SUCCESS) {
             return NULL;
         }
+    }
+    if (!group->reslist) {
+        return NULL;
     }
 
     rv = apr_reslist_acquire(group->reslist, (void*) &rec);

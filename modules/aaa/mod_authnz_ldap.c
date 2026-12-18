@@ -156,23 +156,44 @@ static apr_xlate_t* get_conv_set (request_rec *r)
 }
 
 
+static apr_status_t authn_ldap_clear_password(void *data)
+{
+    char *password = data;
+    volatile char *p = password;
+
+    while (*p) {
+        *p++ = '\0';
+    }
+    return APR_SUCCESS;
+}
+
 static const char* authn_ldap_xlate_password(request_rec *r,
                                              const char* sent_password)
 {
     apr_xlate_t *convset = NULL;
     apr_size_t inbytes;
     apr_size_t outbytes;
+    apr_size_t capacity;
     char *outbuf;
 
     if (charset_conversions && (convset = get_conv_set(r)) ) {
         inbytes = strlen(sent_password);
-        outbytes = (inbytes+1)*3;
-        outbuf = apr_pcalloc(r->pool, outbytes);
+        if (inbytes == 0 || inbytes > ((apr_size_t)-1 / 3) - 1) {
+            return sent_password;
+        }
+        capacity = (inbytes + 1) * 3;
+        outbytes = capacity - 1;
+        outbuf = apr_pcalloc(r->pool, capacity);
 
         /* Convert the password to UTF-8. */
         if (apr_xlate_conv_buffer(convset, sent_password, &inbytes, outbuf,
-                                  &outbytes) == APR_SUCCESS)
+                                  &outbytes) == APR_SUCCESS && inbytes == 0) {
+            apr_pool_cleanup_register(r->pool, outbuf,
+                                      authn_ldap_clear_password,
+                                      apr_pool_cleanup_null);
             return outbuf;
+        }
+        authn_ldap_clear_password(outbuf);
     }
 
     return sent_password;
@@ -326,7 +347,7 @@ static authn_status authn_ldap_check_password(request_rec *r, const char *user,
     int result = 0;
     int remote_user_attribute_set = 0;
     const char *dn = NULL;
-    const char *utfpassword;
+    char *utfpassword;
 
     authn_ldap_request_t *req =
         (authn_ldap_request_t *)apr_pcalloc(r->pool, sizeof(authn_ldap_request_t));
@@ -389,12 +410,18 @@ start_over:
     }
 
     /* convert password to utf-8 */
-    utfpassword = authn_ldap_xlate_password(r, password);
+    utfpassword = apr_pstrdup(r->pool,
+                                 authn_ldap_xlate_password(r, password));
 
     /* do the user search */
     result = util_ldap_cache_checkuserid(r, ldc, sec->url, sec->basedn, sec->scope,
                                          sec->attributes, filtbuf, utfpassword,
                                          &dn, &vals);
+    if (utfpassword) {
+        volatile char *secret = utfpassword;
+        size_t secret_len = strlen(utfpassword);
+        while (secret_len--) *secret++ = 0;
+    }
     util_ldap_connection_close(ldc);
 
     /* sanity check - if server is down, retry it up to 5 times */

@@ -389,6 +389,9 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
     int data_len;
 
     xsn = X509_get_subject_name(xs);
+    if (!xsn) {
+        return FALSE;
+    }
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     for (i = 0; i < sk_X509_NAME_ENTRY_num((STACK_OF(X509_NAME_ENTRY) *)
                                            X509_NAME_get_entries(xsn)); i++) {
@@ -402,7 +405,7 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
         if (nid == NID_commonName) {
             data_ptr = X509_NAME_ENTRY_get_data_ptr(xsne);
             data_len = X509_NAME_ENTRY_get_data_len(xsne);
-            if (data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
+            if (!data_ptr || data_len <= 0 || memchr(data_ptr, '\0', (size_t)data_len) != NULL) {
                 return FALSE;
             }
             *cppCN = apr_palloc(p, (apr_size_t)data_len + 1);
@@ -558,9 +561,20 @@ char *SSL_SESSION_id2sz(unsigned char *id, int idlen,
     char *cp;
     int n;
 
+    if (!str || strsize <= 0) {
+        return NULL;
+    }
+    str[0] = NUL;
+    if (!id || idlen <= 0) {
+        return str;
+    }
+
     cp = str;
     for (n = 0; n < idlen && n < SSL_MAX_SSL_SESSION_ID_LENGTH; n++) {
-        apr_snprintf(cp, strsize - (cp-str), "%02X", id[n]);
+        if ((size_t)(cp - str) + 3 > (size_t)strsize) {
+            break;
+        }
+        apr_snprintf(cp, strsize - (int)(cp-str), "%02X", id[n]);
         cp += 2;
     }
     *cp = NUL;

@@ -676,8 +676,8 @@ static int add_them_all(void *v, const char *key, const char *val)
     return 1;
 }
 
-static void do_headers_fixup(request_rec *r, apr_table_t *headers,
-                             apr_array_header_t *fixup, int early)
+static int do_headers_fixup(request_rec *r, apr_table_t *headers,
+                            apr_array_header_t *fixup, int early)
 {
     echo_do v;
     int i;
@@ -786,11 +786,28 @@ static void do_headers_fixup(request_rec *r, apr_table_t *headers,
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                                   "Unable to apply regular expression to header %s",
                                   hdr->header);
+                    /* Never leave the original value in place when an edit
+                     * failed: it may be the value this rule was sanitizing. */
+                    apr_table_unset(headers, hdr->header);
+                    r->status = HTTP_INTERNAL_SERVER_ERROR;
+                    return 0;
                 }
             }
             break;
         }
     }
+    return 1;
+}
+
+static void ap_headers_drop_failed_response(ap_filter_t *f,
+                                            apr_bucket_brigade *bb)
+{
+    f->r->status = HTTP_INTERNAL_SERVER_ERROR;
+    f->r->status_line = NULL;
+    apr_table_unset(f->r->headers_out, "Content-Length");
+    apr_table_unset(f->r->err_headers_out, "Content-Length");
+    apr_brigade_cleanup(bb);
+    APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_eos_create(f->c->bucket_alloc));
 }
 
 static void ap_headers_insert_output_filter(request_rec *r)
@@ -826,8 +843,12 @@ static apr_status_t ap_headers_output_filter(ap_filter_t *f,
                  "headers: ap_headers_output_filter()");
 
     /* do the fixup */
-    do_headers_fixup(f->r, f->r->err_headers_out, dirconf->fixup_err, 0);
-    do_headers_fixup(f->r, f->r->headers_out, dirconf->fixup_out, 0);
+    if (!do_headers_fixup(f->r, f->r->err_headers_out,
+                          dirconf->fixup_err, 0) ||
+        !do_headers_fixup(f->r, f->r->headers_out,
+                          dirconf->fixup_out, 0)) {
+        ap_headers_drop_failed_response(f, in);
+    }
 
     /* remove ourselves from the filter chain */
     ap_remove_output_filter(f);
@@ -854,7 +875,10 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
      * Add any header fields defined by "Header always" to r->err_headers_out.
      * Server-wide first, then per-directory to allow overriding.
      */
-    do_headers_fixup(f->r, f->r->err_headers_out, dirconf->fixup_err, 0);
+    if (!do_headers_fixup(f->r, f->r->err_headers_out,
+                          dirconf->fixup_err, 0)) {
+        ap_headers_drop_failed_response(f, in);
+    }
 
     /*
      * We've done our bit; remove ourself from the filter chain so there's
@@ -875,7 +899,9 @@ static apr_status_t ap_headers_fixup(request_rec *r)
 
     /* do the fixup */
     if (dirconf->fixup_in->nelts) {
-        do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 0);
+        if (!do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 0)) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
 
     return DECLINED;
@@ -887,13 +913,20 @@ static apr_status_t ap_headers_early(request_rec *r)
 
     /* do the fixup */
     if (dirconf->fixup_in->nelts) {
-        do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 1);
+        if (!do_headers_fixup(r, r->headers_in, dirconf->fixup_in, 1)) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
     if (dirconf->fixup_err->nelts) {
-        do_headers_fixup(r, r->err_headers_out, dirconf->fixup_err, 1);
+        if (!do_headers_fixup(r, r->err_headers_out,
+                              dirconf->fixup_err, 1)) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
     if (dirconf->fixup_out->nelts) {
-        do_headers_fixup(r, r->headers_out, dirconf->fixup_out, 1);
+        if (!do_headers_fixup(r, r->headers_out, dirconf->fixup_out, 1)) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
 
     return DECLINED;

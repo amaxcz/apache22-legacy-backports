@@ -61,6 +61,7 @@
 #include "httpd.h"
 #include "http_config.h"
 #include "http_core.h"
+#include "http_log.h"
 #include "http_request.h"
 
 
@@ -228,7 +229,8 @@ static int spot_cookie(request_rec *r)
     }
 
     if ((cookie_header = apr_table_get(r->headers_in, "Cookie"))) {
-        if (!ap_regexec(dcfg->regexp, cookie_header, NUM_SUBS, regm, 0)) {
+        int rc = ap_regexec(dcfg->regexp, cookie_header, NUM_SUBS, regm, 0);
+        if (rc == 0) {
             char *cookieval = NULL;
             /* Our regexp,
              * ^cookie_name=([^;]+)|;[ \t]+cookie_name=([^;]+)
@@ -245,9 +247,16 @@ static int spot_cookie(request_rec *r)
                                        NUM_SUBS, regm);
             }
             /* Set the cookie in a note, for logging */
-            apr_table_setn(r->notes, "cookie", cookieval);
+            if (cookieval) {
+                apr_table_setn(r->notes, "cookie", cookieval);
+            }
 
             return DECLINED;    /* There's already a cookie, no new one */
+        }
+        else if (rc != AP_REG_NOMATCH) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "mod_usertrack: cookie regular expression failed (%d)",
+                          rc);
         }
     }
     make_cookie(r);

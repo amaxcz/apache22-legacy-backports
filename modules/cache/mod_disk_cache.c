@@ -107,6 +107,11 @@ static void mkdir_structure(disk_cache_conf *conf, const char *file, apr_pool_t 
     apr_status_t rv;
     char *p;
 
+    if (!file || strlen(file) <= conf->cache_root_len ||
+        strncmp(file, conf->cache_root, conf->cache_root_len) != 0 ||
+        file[conf->cache_root_len] != '/') {
+        return;
+    }
     for (p = (char*)file + conf->cache_root_len + 1;;) {
         p = strchr(p, '/');
         if (!p)

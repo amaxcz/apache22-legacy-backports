@@ -794,7 +794,17 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
         argv[3] = NULL;
 
         result = ssl_util_readfilter(s, p, cmd, argv);
+        if (!result) {
+            if (*cppPassPhraseCur) {
+                OPENSSL_cleanse(*cppPassPhraseCur,
+                                (unsigned int)strlen(*cppPassPhraseCur));
+                *cppPassPhraseCur = NULL;
+            }
+            OPENSSL_cleanse(buf, (unsigned int)bufsize);
+            return -1;
+        }
         apr_cpystrn(buf, result, bufsize);
+        OPENSSL_cleanse(result, strlen(result));
         len = strlen(buf);
     }
 

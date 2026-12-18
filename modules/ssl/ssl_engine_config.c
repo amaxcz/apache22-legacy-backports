@@ -26,6 +26,7 @@
                                       /* ``Damned if you do,
                                            damned if you don't.''
                                                -- Unknown        */
+#include <errno.h>
 #include <limits.h>
 
 #include "ssl_private.h"
@@ -37,6 +38,39 @@
 */
 
 #define SSL_MOD_CONFIG_KEY "ssl_module"
+
+static apr_status_t ssl_asn1_tables_cleanup(void *data)
+{
+    SSLModConfigRec *mc = data;
+    apr_hash_index_t *hi;
+    void *value;
+
+    for (hi = apr_hash_first(mc->pPool, mc->tPrivateKey); hi;
+         hi = apr_hash_next(hi)) {
+        apr_hash_this(hi, NULL, NULL, &value);
+        if (value) {
+            ssl_asn1_t *asn1 = value;
+            if (asn1->cpData) {
+                OPENSSL_cleanse(asn1->cpData, asn1->nData);
+                free(asn1->cpData);
+            }
+            free(asn1);
+        }
+    }
+    for (hi = apr_hash_first(mc->pPool, mc->tPublicCert); hi;
+         hi = apr_hash_next(hi)) {
+        apr_hash_this(hi, NULL, NULL, &value);
+        if (value) {
+            ssl_asn1_t *asn1 = value;
+            if (asn1->cpData) {
+                OPENSSL_cleanse(asn1->cpData, asn1->nData);
+                free(asn1->cpData);
+            }
+            free(asn1);
+        }
+    }
+    return APR_SUCCESS;
+}
 
 SSLModConfigRec *ssl_config_global_create(server_rec *s)
 {
@@ -81,6 +115,8 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
     apr_pool_userdata_set(mc, SSL_MOD_CONFIG_KEY,
                           apr_pool_cleanup_null,
                           pool);
+    apr_pool_cleanup_register(pool, mc, ssl_asn1_tables_cleanup,
+                              apr_pool_cleanup_null);
 
     return mc;
 }
@@ -1041,7 +1077,17 @@ static const char *ssl_cmd_verify_depth_parse(cmd_parms *parms,
                                               const char *arg,
                                               int *depth)
 {
-    if ((*depth = atoi(arg)) >= 0) {
+    char *end;
+    apr_int64_t parsed;
+
+    errno = 0;
+    parsed = apr_strtoi64(arg, &end, 10);
+    while (apr_isspace(*end)) {
+        ++end;
+    }
+    if (errno != ERANGE && end != arg && *end == '\0' &&
+        parsed >= 0 && parsed <= INT_MAX) {
+        *depth = (int)parsed;
         return NULL;
     }
 

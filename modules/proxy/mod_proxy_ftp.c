@@ -114,7 +114,7 @@ static int ftp_check_string(const char *x)
             i += 2;
         }
 #if !APR_CHARSET_EBCDIC
-        if (ch == '\015' || ch == '\012' || (ch & 0x80))
+        if (ch == '\0' || ch == '\015' || ch == '\012' || (ch & 0x80))
 #else                           /* APR_CHARSET_EBCDIC */
         if (ch == '\r' || ch == '\n')
             return 0;
@@ -197,6 +197,11 @@ static int proxy_ftp_canon(request_rec *r, char *url)
         r->args = NULL;
     }
 
+    /* Query arguments are joined after the initial path check. Validate the
+     * final strings before they are decoded into FTP command operands. */
+    if (!ftp_check_string(path) || !ftp_check_string(parms))
+        return HTTP_BAD_REQUEST;
+
 /* now, rebuild URL */
 
     if (port != def_port)
@@ -260,13 +265,23 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
             if (APR_SUCCESS != (rv = ap_proxy_string_read(ftp_ctrl, bb, response, sizeof(response), &eos))) {
                 return -1;
             }
-            if (strlen(response) < (' ' == response[0] ? 1 : 4)) {
-                ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL, "Malformed FTP response '%s'", response);
-                *mb = '\0';
-                return -1;
+            {
+                apr_size_t response_len = strlen(response);
+                if (response_len < (' ' == response[0] ? 1 : 4)) {
+                    ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL,
+                                 "Malformed FTP response '%s'", response);
+                    *mb = '\0';
+                    return -1;
+                }
+                mb = apr_cpystrn(mb,
+                                 response + (' ' == response[0] ? 1 : 4),
+                                 me - mb);
+                if (response_len >= 4 &&
+                    memcmp(response, buff, 4) == 0) {
+                    break;
+                }
             }
-            mb = apr_cpystrn(mb, response + (' ' == response[0] ? 1 : 4), me - mb);
-        } while (memcmp(response, buff, 4) != 0);
+        } while (1);
     }
 
     return status;
@@ -656,13 +671,18 @@ proxy_ftp_command(const char *cmd, request_rec *r, conn_rec *ftp_ctrl,
     char *crlf;
     int rc;
     char message[HUGE_STRING_LEN];
+    apr_status_t rv;
 
     /* If cmd == NULL, we retrieve the next ftp response line */
     if (cmd != NULL) {
         conn_rec *c = r->connection;
         APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_pool_create(cmd, strlen(cmd), r->pool, c->bucket_alloc));
         APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_flush_create(c->bucket_alloc));
-        ap_pass_brigade(ftp_ctrl->output_filters, bb);
+        rv = ap_pass_brigade(ftp_ctrl->output_filters, bb);
+        if (rv != APR_SUCCESS) {
+            apr_brigade_cleanup(bb);
+            return -1;
+        }
 
         /* strip off the CRLF for logging */
         apr_cpystrn(message, cmd, sizeof(message));
@@ -944,9 +964,13 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
     else if ((user = r->parsed_uri.user) != NULL) {
         user = apr_pstrdup(p, user);
         decodeenc(user);
+        if (!ftp_check_string(user))
+            return HTTP_BAD_REQUEST;
         if ((password = r->parsed_uri.password) != NULL) {
             char *tmp = apr_pstrdup(p, password);
             decodeenc(tmp);
+            if (!ftp_check_string(tmp))
+                return HTTP_BAD_REQUEST;
             password = tmp;
         }
     }
@@ -1188,6 +1212,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
         *strp = '\0';
 
         len = decodeenc(path); /* Note! This decodes a %2f -> "/" */
+        if (!ftp_check_string(path))
+            return HTTP_BAD_REQUEST;
 
         if (strchr(path, '/')) { /* are there now any '/' characters? */
             return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
@@ -1443,6 +1469,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
 #ifndef _OSD_POSIX              /* BS2000 has this option "always on" */
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "proxy: FTP: error setting reuseaddr option");
+            apr_socket_close(local_sock);
             proxy_ftp_cleanup(r, backend);
             return HTTP_INTERNAL_SERVER_ERROR;
 #endif                          /* _OSD_POSIX */
@@ -1460,6 +1487,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
         if ((rv = apr_socket_bind(local_sock, local_addr)) != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
             "proxy: FTP: error binding to ftp data socket %pI", local_addr);
+            apr_socket_close(local_sock);
             proxy_ftp_cleanup(r, backend);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
@@ -1468,6 +1496,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
         if ((rv = apr_socket_listen(local_sock, 2)) != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "proxy: FTP: error listening to ftp data socket %pI", local_addr);
+            apr_socket_close(local_sock);
             proxy_ftp_cleanup(r, backend);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
@@ -1520,6 +1549,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
 
     /* set request; "path" holds last path component */
     len = decodeenc(path);
+    if (!ftp_check_string(path))
+        return HTTP_BAD_REQUEST;
 
     if (strchr(path, '/')) { /* are there now any '/' characters? */
        return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,

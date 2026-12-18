@@ -114,7 +114,6 @@ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
     server_rec *server;
     apr_status_t rv;
 
-    forensic_mutex = NULL;
     for (server = s; server; server = server->next) {
         fcfg *cfg = ap_get_module_config(server->module_config,
                                         &log_forensic_module);
@@ -123,7 +122,7 @@ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
         }
         if (cfg->fd && !forensic_mutex) {
             rv = apr_global_mutex_create(&forensic_mutex, NULL,
-                                         APR_LOCK_DEFAULT, p);
+                                         APR_LOCK_DEFAULT, s->process->pool);
 #ifdef AP_NEED_SET_MUTEX_PERMS
             if (rv == APR_SUCCESS) {
                 rv = unixd_set_global_mutex_perms(forensic_mutex);
@@ -185,6 +184,10 @@ typedef struct hlog {
 static apr_status_t count_string(const char *p, apr_size_t *count)
 {
     apr_size_t n = 0;
+
+    if (!p || !count) {
+        return APR_EINVAL;
+    }
 
     for ( ; *p ; ++p) {
         apr_size_t add = (test_char_table[*(unsigned char *)p]

@@ -998,7 +998,13 @@ static dav_error * dav_fs_open_stream(const dav_resource *resource,
 
 static dav_error * dav_fs_close_stream(dav_stream *stream, int commit)
 {
-    apr_status_t rv = apr_file_close(stream->f);
+    apr_status_t rv = APR_SUCCESS;
+    if (commit && stream->temppath) {
+        rv = apr_file_sync(stream->f);
+    }
+    if (apr_file_close(stream->f) != APR_SUCCESS && rv == APR_SUCCESS) {
+        rv = APR_EGENERAL;
+    }
 
     if (!commit || rv != APR_SUCCESS) {
         if (stream->temppath) {

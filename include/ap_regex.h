@@ -69,6 +69,7 @@ extern "C" {
 #define AP_REG_NEWLINE  0x02 /** don't match newlines against '.' etc */
 #define AP_REG_NOTBOL   0x04 /** ^ will not match against start-of-string */
 #define AP_REG_NOTEOL   0x08 /** $ will not match against end-of-string */
+#define AP_REG_DOTALL   0x10 /** '.' matches newline characters */
 
 #define AP_REG_EXTENDED (0)  /** unused */
 #define AP_REG_NOSUB    (0)  /** unused */
@@ -100,7 +101,7 @@ typedef struct {
  * Compile a regular expression.
  * @param preg Returned compiled regex
  * @param regex The regular expression string
- * @param cflags Bitwise OR of AP_REG_* flags (ICASE and NEWLINE supported,
+ * @param cflags Bitwise OR of AP_REG_* flags (ICASE, NEWLINE, and DOTALL supported,
  *                                             other flags are ignored)
  * @return Zero on success or non-zero on error
  */

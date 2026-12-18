@@ -775,9 +775,16 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                 /* Caching a streamed response. Reallocate a buffer of the
                  * correct size and copy the streamed response into that
                  * buffer */
-                mobj->m = realloc(mobj->m, obj->count);
-                if (!mobj->m) {
-                    return APR_ENOMEM;
+                if (obj->count == 0) {
+                    free(mobj->m);
+                    mobj->m = NULL;
+                }
+                else {
+                    char *newbuf = realloc(mobj->m, obj->count);
+                    if (!newbuf) {
+                        return APR_ENOMEM;
+                    }
+                    mobj->m = newbuf;
                 }
 
                 /* Now comes the crufty part... there is no way to tell the

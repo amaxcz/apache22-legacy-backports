@@ -43,6 +43,7 @@
 #include "apr_general.h"
 #include "util_filter.h"
 #include "apr_buckets.h"
+#include <limits.h>
 #include "http_request.h"
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -370,8 +371,8 @@ static int check_ratio(request_rec *r, deflate_ctx *ctx,
                        const deflate_dirconf_t *dc)
 {
     if (ctx->stream.total_in) {
-        int ratio = ctx->stream.total_out / ctx->stream.total_in;
-        if (ratio < dc->ratio_limit) {
+        uLong ratio = ctx->stream.total_out / ctx->stream.total_in;
+        if (ratio < (uLong)dc->ratio_limit) {
             ctx->ratio_hits = 0;
         }
         else if (++ctx->ratio_hits > dc->ratio_burst) {
@@ -724,12 +725,18 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
             }
 
             if (c->note_ratio_name) {
+                double ratio_value;
+                int ratio;
+
+                ratio_value = ctx->stream.total_in > 0
+                            ? ((double)ctx->stream.total_out * 100.0)
+                              / (double)ctx->stream.total_in
+                            : 0.0;
+                ratio = ratio_value >= (double)INT_MAX
+                      ? INT_MAX : (int)ratio_value;
                 apr_table_setn(r->notes, c->note_ratio_name,
                                (ctx->stream.total_in > 0)
-                                ? apr_itoa(r->pool,
-                                           (int)(ctx->stream.total_out
-                                                 * 100
-                                                 / ctx->stream.total_in))
+                                ? apr_itoa(r->pool, ratio)
                                 : "-");
             }
 
@@ -781,6 +788,9 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
             if (rv != APR_SUCCESS) {
                 return rv;
             }
+        }
+        if (len > UINT_MAX) {
+            return APR_EGENERAL;
         }
 
         /* This crc32 function is from zlib. */
@@ -876,7 +886,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             return ap_get_brigade(f->next, bb, mode, block, readbytes);
         }
 
-        f->ctx = ctx = apr_pcalloc(f->r->pool, sizeof(*ctx));
+        ctx = apr_pcalloc(f->r->pool, sizeof(*ctx));
         ctx->bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
         ctx->proc_bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
         ctx->buffer = apr_palloc(r->pool, c->bufferSize);
@@ -912,7 +922,6 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         zRC = inflateInit2(&ctx->stream, c->windowSize);
 
         if (zRC != Z_OK) {
-            f->ctx = NULL;
             inflateEnd(&ctx->stream);
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "unable to init Zlib: "
@@ -921,6 +930,8 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             ap_remove_input_filter(f);
             return ap_get_brigade(f->next, bb, mode, block, readbytes);
         }
+
+        f->ctx = ctx;
 
         /* initialize deflate output buffer */
         ctx->stream.next_out = ctx->buffer;
@@ -999,6 +1010,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
             if (rv != APR_SUCCESS) {
                 return rv;
+            }
+            if (len > UINT_MAX) {
+                return APR_EGENERAL;
             }
 
             /* pass through zlib inflate. */
@@ -1332,6 +1346,9 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
             if (rv != APR_SUCCESS) {
                 return rv;
             }
+        }
+        if (len > UINT_MAX) {
+            return APR_EGENERAL;
         }
 
         /* first bucket contains zlib header */

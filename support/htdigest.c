@@ -304,6 +304,9 @@ int main(int argc, const char * const argv[])
         }
     }
 #endif
+    if (!interrupted && rv == APR_SUCCESS) {
+        rv = apr_file_sync(temp);
+    }
     if (apr_file_close(temp) != APR_SUCCESS && rv == APR_SUCCESS) {
         rv = APR_EGENERAL;
     }

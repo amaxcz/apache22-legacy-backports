@@ -79,7 +79,11 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
     pbuf->cur_len = 0;
 
     /* prep the buffer with a "good" size */
-    dav_check_bufsize(p, pbuf, count * 300);
+    if ((apr_size_t)count > APR_SIZE_MAX / 300 ||
+        (apr_size_t)count * 300 > APR_SIZE_MAX - pbuf->cur_len) {
+        return NULL;
+    }
+    dav_check_bufsize(p, pbuf, (apr_size_t)count * 300);
 
     for (; lock != NULL; lock = lock->next) {
         char tmp[100];

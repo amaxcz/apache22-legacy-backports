@@ -224,7 +224,10 @@ int main (int argc, const char * const argv[])
          * since we reset bypass_io after the 1st loop
          */
         if (!bypass_io) {
-            if (apr_file_read(f_stdin, buf, &nRead) != APR_SUCCESS) {
+            do {
+                rv = apr_file_read(f_stdin, buf, &nRead);
+            } while (APR_STATUS_IS_EINTR(rv));
+            if (rv != APR_SUCCESS) {
                 exit(3);
             }
         }
@@ -310,8 +313,10 @@ int main (int argc, const char * const argv[])
                 }
                 else {
                     nLogFD = nLogFDprev;
+                    nLogFDprev = NULL;
                     apr_pool_destroy(pfile);
                     pfile = pfile_prev;
+                    pfile_prev = NULL;
                     /* Try to keep this error message constant length
                      * in case it occurs several times. */
                     apr_snprintf(errbuf, sizeof errbuf,
@@ -319,7 +324,11 @@ int main (int argc, const char * const argv[])
                                  "new log file, %20" APR_UINT64_T_FMT " messages lost: %-25.25s\n",
                                  nMessCount, error);
                     nWrite = strlen(errbuf);
-                    apr_file_trunc(nLogFD, 0);
+                    rv = apr_file_trunc(nLogFD, 0);
+                    if (rv != APR_SUCCESS) {
+                        fprintf(stderr, "Error truncating log file %s\n", buf2);
+                        exit(2);
+                    }
                     if (apr_file_write(nLogFD, errbuf, &nWrite) != APR_SUCCESS) {
                         fprintf(stderr, "Error writing to the file %s\n", buf2);
                         exit(2);
@@ -367,7 +376,11 @@ int main (int argc, const char * const argv[])
                              "%20" APR_UINT64_T_FMT " messages lost (%s)\n",
                              rv, cur_offset, nMessCount, strerrbuf);
                 nWrite = strlen(errbuf);
-                apr_file_trunc(nLogFD, 0);
+                rv = apr_file_trunc(nLogFD, 0);
+                if (rv != APR_SUCCESS) {
+                    fprintf(stderr, "Error truncating log file %s\n", buf2);
+                    exit(2);
+                }
                 if (apr_file_write(nLogFD, errbuf, &nWrite) != APR_SUCCESS) {
                     fprintf(stderr, "Error writing to the file %s\n", buf2);
                 exit(2);

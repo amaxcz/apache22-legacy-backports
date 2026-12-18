@@ -132,7 +132,11 @@ void ap_mpm_child_main(apr_pool_t *pconf)
     }
 
     ap_calc_scoreboard_size();
-    ap_init_scoreboard(sb_mem);
+    if (ap_init_scoreboard(sb_mem) != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, ap_server_conf,
+                     "scoreboard image allocation failed in child");
+        clean_child_exit(APEXIT_CHILDFATAL);
+    }
 
     /* Gain access to the accpet mutex */
     rc = DosOpenMutexSem(NULL, &ap_mpm_accept_mutex);

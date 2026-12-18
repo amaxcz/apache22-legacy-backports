@@ -504,12 +504,15 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
     r->status = status;
 
     rc = ajp_msg_get_string(msg, &ptr);
-    if (rc == APR_SUCCESS) {
+    if (rc != APR_SUCCESS) {
+        return rc;
+    }
+    if (ptr != NULL) {
 #if defined(AS400) || defined(_OSD_POSIX) /* EBCDIC platforms */
         ptr = apr_pstrdup(r->pool, ptr);
         ap_xlate_proto_from_ascii(ptr, strlen(ptr));
 #endif
-        r->status_line =  apr_psprintf(r->pool, "%d %s", status, ptr);
+        r->status_line = apr_psprintf(r->pool, "%d %s", status, ptr);
     } else {
         r->status_line = NULL;
     }
@@ -558,11 +561,11 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
         } else {
             name = 0;
             rc = ajp_msg_get_string(msg, &stringname);
-            if (rc != APR_SUCCESS) {
+            if (rc != APR_SUCCESS || stringname == NULL) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                        "ajp_unmarshal_response: "
                        "Null header name");
-                return rc;
+                return rc != APR_SUCCESS ? rc : AJP_EBAD_HEADER;
             }
 #if defined(AS400) || defined(_OSD_POSIX)
             ap_xlate_proto_from_ascii(stringname, strlen(stringname));
@@ -570,11 +573,11 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
         }
 
         rc = ajp_msg_get_string(msg, &value);
-        if (rc != APR_SUCCESS) {
+        if (rc != APR_SUCCESS || value == NULL) {
             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                    "ajp_unmarshal_response: "
                    "Null header value");
-            return rc;
+            return rc != APR_SUCCESS ? rc : AJP_EBAD_HEADER;
         }
 
         /* Set-Cookie need additional processing */
@@ -690,6 +693,11 @@ apr_status_t ajp_read_header(apr_socket_t *sock,
         return rc;
     }
     rc = ajp_msg_peek_uint8(*msg, &result);
+    if (rc != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
+                     "ajp_read_header: missing message type");
+        return rc;
+    }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                "ajp_read_header: ajp_ilink_received %02x", result);
     return APR_SUCCESS;
@@ -699,7 +707,12 @@ apr_status_t ajp_read_header(apr_socket_t *sock,
 int ajp_parse_type(request_rec  *r, ajp_msg_t *msg)
 {
     apr_byte_t result;
-    ajp_msg_peek_uint8(msg, &result);
+    apr_status_t rc = ajp_msg_peek_uint8(msg, &result);
+    if (rc != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
+                     "ajp_parse_type: missing message type");
+        return -1;
+    }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                "ajp_parse_type: got %02x", result);
     return (int) result;
@@ -823,6 +836,13 @@ apr_status_t  ajp_alloc_data_msg(apr_pool_t *pool, char **ptr, apr_size_t *len,
 apr_status_t  ajp_send_data_msg(apr_socket_t *sock,
                                 ajp_msg_t *msg, apr_size_t len)
 {
+    if (len > 0xFFFF) {
+        return APR_EINVAL;
+    }
+    if (msg->len > msg->max_size || msg->max_size - msg->len < 2 ||
+        len > msg->max_size - msg->len - 2) {
+        return APR_ENOSPC;
+    }
 
     msg->buf[4] = (apr_byte_t)((len >> 8) & 0xFF);
     msg->buf[5] = (apr_byte_t)(len & 0xFF);

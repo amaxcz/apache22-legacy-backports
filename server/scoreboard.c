@@ -113,7 +113,7 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
     return scoreboard_size;
 }
 
-void ap_init_scoreboard(void *shared_score)
+apr_status_t ap_init_scoreboard(void *shared_score)
 {
     char *more_storage;
     int i;
@@ -121,6 +121,11 @@ void ap_init_scoreboard(void *shared_score)
     ap_calc_scoreboard_size();
     ap_scoreboard_image =
         calloc(1, sizeof(scoreboard) + server_limit * sizeof(worker_score *));
+    if (ap_scoreboard_image == NULL) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, NULL,
+                     "cannot allocate scoreboard image");
+        return APR_ENOMEM;
+    }
     more_storage = shared_score;
     ap_scoreboard_image->global = (global_score *)more_storage;
     more_storage += sizeof(global_score);
@@ -140,6 +145,7 @@ void ap_init_scoreboard(void *shared_score)
     ap_scoreboard_image->global->server_limit = server_limit;
     ap_scoreboard_image->global->thread_limit = thread_limit;
     ap_scoreboard_image->global->lb_limit     = lb_limit;
+    return APR_SUCCESS;
 }
 
 /**
@@ -298,7 +304,9 @@ int ap_create_scoreboard(apr_pool_t *p, ap_scoreboard_e sb_type)
             return HTTP_INTERNAL_SERVER_ERROR;
         }
         memset(sb_shared, 0, scoreboard_size);
-        ap_init_scoreboard(sb_shared);
+        if (ap_init_scoreboard(sb_shared) != APR_SUCCESS) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
     else
 #endif
@@ -311,7 +319,10 @@ int ap_create_scoreboard(apr_pool_t *p, ap_scoreboard_e sb_type)
                          errno, strerror(errno));
             return HTTP_INTERNAL_SERVER_ERROR;
         }
-        ap_init_scoreboard(sb_mem);
+        if (ap_init_scoreboard(sb_mem) != APR_SUCCESS) {
+            free(sb_mem);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
 
     ap_scoreboard_image->global->sb_type = scoreboard_type = sb_type;
@@ -506,9 +517,13 @@ void ap_time_process_request(ap_sb_handle_t *sbh, int status)
 
 AP_DECLARE(worker_score *) ap_get_scoreboard_worker(int x, int y)
 {
-    if (!ap_scoreboard_image || x < 0 || x >= server_limit ||
+    if (!ap_scoreboard_image || !ap_scoreboard_image->servers ||
+        x < 0 || x >= server_limit ||
         y < 0 || y >= thread_limit) {
         return(NULL); /* Out of range */
+    }
+    if (!ap_scoreboard_image->servers[x]) {
+        return(NULL);
     }
     return &ap_scoreboard_image->servers[x][y];
 }
@@ -519,6 +534,9 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
 {
     worker_score *ws = ap_get_scoreboard_worker(child_num, thread_num);
 
+    if (dest == NULL || ws == NULL) {
+        return;
+    }
     memcpy(dest, ws, sizeof *ws);
 
     /* For extra safety, NUL-terminate the strings returned, though it
@@ -530,7 +548,8 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
 
 AP_DECLARE(process_score *) ap_get_scoreboard_process(int x)
 {
-    if ((x < 0) || (server_limit < x)) {
+    if (!ap_scoreboard_image || !ap_scoreboard_image->parent ||
+        x < 0 || x >= server_limit) {
         return(NULL); /* Out of range */
     }
     return &ap_scoreboard_image->parent[x];
@@ -538,12 +557,16 @@ AP_DECLARE(process_score *) ap_get_scoreboard_process(int x)
 
 AP_DECLARE(global_score *) ap_get_scoreboard_global()
 {
+    if (!ap_scoreboard_image || !ap_scoreboard_image->global) {
+        return NULL;
+    }
     return ap_scoreboard_image->global;
 }
 
 AP_DECLARE(lb_score *) ap_get_scoreboard_lb(int lb_num)
 {
-    if (((lb_num < 0) || (lb_limit < lb_num))) {
+    if (!ap_scoreboard_image || !ap_scoreboard_image->balancers ||
+        lb_num < 0 || lb_num >= lb_limit) {
         return(NULL); /* Out of range */
     }
     return &ap_scoreboard_image->balancers[lb_num];

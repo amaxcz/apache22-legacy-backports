@@ -250,11 +250,17 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
 
     /* create the key if it doesn't exist */
     if (!key) {
-        cache_generate_key(r, r->pool, &key);
+        status = cache_generate_key(r, r->pool, &key);
+        if (status != APR_SUCCESS || !key) {
+            return status != APR_SUCCESS ? status : APR_EGENERAL;
+        }
     }
 
     /* create a hashed filename from the key, and save it for later */
     lockname = ap_cache_generate_name(r->pool, 0, 0, key);
+    if (!lockname || strlen(lockname) < 2) {
+        return APR_EINVAL;
+    }
 
     /* lock files represent discrete just-went-stale URLs "in flight", so
      * we support a simple two level directory structure, more is overkill.
@@ -346,6 +352,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
     }
     apr_pool_userdata_get(&dummy, CACHE_LOCKFILE_KEY, r->pool);
     if (dummy) {
+        apr_pool_userdata_setn(NULL, CACHE_LOCKFILE_KEY, NULL, r->pool);
         return apr_file_close((apr_file_t *)dummy);
     }
     apr_pool_userdata_get(&dummy, CACHE_LOCKNAME_KEY, r->pool);
@@ -355,11 +362,17 @@ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
 
         /* create the key if it doesn't exist */
         if (!key) {
-            cache_generate_key(r, r->pool, &key);
+            apr_status_t rv = cache_generate_key(r, r->pool, &key);
+            if (rv != APR_SUCCESS || !key) {
+                return rv != APR_SUCCESS ? rv : APR_EGENERAL;
+            }
         }
 
         /* create a hashed filename from the key, and save it for later */
         lockname = ap_cache_generate_name(r->pool, 0, 0, key);
+        if (!lockname || strlen(lockname) < 2) {
+            return APR_EINVAL;
+        }
 
         /* lock files represent discrete just-went-stale URLs "in flight", so
          * we support a simple two level directory structure, more is overkill.
@@ -834,8 +847,14 @@ CACHE_DECLARE(apr_time_t) ap_cache_hex2usec(const char *x)
 {
     int i, ch;
     apr_time_t j;
+    if (!x || strlen(x) < sizeof(j) * 2) {
+        return 0;
+    }
     for (i = 0, j = 0; i < sizeof(j) * 2; i++) {
         ch = x[i];
+        if (!apr_isxdigit(ch)) {
+            return 0;
+        }
         j <<= 4;
         if (apr_isdigit(ch))
             j |= ch - '0';

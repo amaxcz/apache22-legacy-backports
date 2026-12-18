@@ -93,6 +93,8 @@
 #endif
 
 #include "ap_config.h"
+#include <limits.h>
+
 #include "httpd.h"
 #include "http_config.h"
 #include "http_request.h"
@@ -1787,13 +1789,21 @@ static int mconvert(request_rec *r, union VALUETYPE *p, struct magic *m)
 }
 
 
+static int magic_offset_valid(long offset, apr_size_t nbytes)
+{
+    apr_size_t width = sizeof(union VALUETYPE);
+
+    return offset >= 0 && width <= nbytes &&
+           (apr_size_t)offset <= nbytes - width;
+}
+
 static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
                 struct magic *m, apr_size_t nbytes)
 {
     long offset = m->offset;
 
-    if (offset + sizeof(union VALUETYPE) > nbytes)
-                  return 0;
+    if (!magic_offset_valid(offset, nbytes))
+        return 0;
 
     memcpy(p, s + offset, sizeof(union VALUETYPE));
 
@@ -1804,18 +1814,26 @@ static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
 
         switch (m->in.type) {
         case BYTE:
-            offset = p->b + m->in.offset;
+            offset = p->b;
             break;
         case SHORT:
-            offset = p->h + m->in.offset;
+            offset = p->h;
             break;
         case LONG:
-            offset = p->l + m->in.offset;
+            if (p->l > (unsigned long)LONG_MAX)
+                return 0;
+            offset = (long)p->l;
             break;
+        default:
+            return 0;
         }
 
-        if (offset + sizeof(union VALUETYPE) > nbytes)
-                      return 0;
+        if ((m->in.offset > 0 && offset > LONG_MAX - m->in.offset) ||
+            (m->in.offset < 0 && offset < LONG_MIN - m->in.offset))
+            return 0;
+        offset += m->in.offset;
+        if (!magic_offset_valid(offset, nbytes))
+            return 0;
 
         memcpy(p, s + offset, sizeof(union VALUETYPE));
 

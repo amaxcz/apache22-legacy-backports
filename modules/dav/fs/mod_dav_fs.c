@@ -88,9 +88,7 @@ static const command_rec dav_fs_cmds[] =
 
 static int dav_fs_fixups(request_rec *r)
 {
-    const char *name = dav_get_provider_name(r);
-
-    if (name && !strcmp(name, "filesystem") && r->filename &&
+    if (r->filename &&
         (dav_fs_is_state_path(r->filename) ||
          (r->path_info && dav_fs_is_state_path(r->path_info)))) {
         return HTTP_FORBIDDEN;

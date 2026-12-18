@@ -33,6 +33,7 @@
 #include "apr_lib.h"
 #include "apr_poll.h"
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -144,7 +145,16 @@ static const char *add_options(cmd_parms *cmd, void *in_dc,
     ef_dir_t *dc = in_dc;
 
     if (!strncasecmp(arg, "DebugLevel=", 11)) {
-        dc->debug = atoi(arg + 11);
+        char *end;
+        apr_int64_t level;
+        errno = 0;
+        level = apr_strtoi64(arg + 11, &end, 10);
+        while (apr_isspace(*end)) ++end;
+        if (errno || end == arg + 11 || *end || level < 0 ||
+            level > INT_MAX) {
+            return "DebugLevel must be a non-negative integer.";
+        }
+        dc->debug = (int)level;
     }
     else if (!strcasecmp(arg, "LogStderr")) {
         dc->log_stderr = 1;

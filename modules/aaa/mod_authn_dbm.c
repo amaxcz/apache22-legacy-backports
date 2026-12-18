@@ -110,6 +110,14 @@ static apr_status_t fetch_dbm_value(const char *dbmtype, const char *dbmfile,
     return rv;
 }
 
+static void authn_secure_zero(void *buffer, apr_size_t length)
+{
+    volatile unsigned char *p = buffer;
+    while (length--) {
+        *p++ = 0;
+    }
+}
+
 static authn_status check_dbm_pw(request_rec *r, const char *user,
                                  const char *password)
 {
@@ -139,6 +147,7 @@ static authn_status check_dbm_pw(request_rec *r, const char *user,
     }
 
     rv = apr_password_validate(password, dbm_password);
+    authn_secure_zero(dbm_password, strlen(dbm_password));
 
     if (rv != APR_SUCCESS) {
         return AUTH_DENIED;

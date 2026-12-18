@@ -1117,6 +1117,10 @@ PROXY_DECLARE(const char *) ap_proxy_location_reverse_map(request_rec *r,
              */
             for (n = 0; n < balancer->workers->nelts; n++) {
                 l2 = strlen(worker->name);
+                if (l2 == 0) {
+                    ++worker;
+                    continue;
+                }
                 if (urlpart) {
                     /* urlpart (l3) assuredly starts with its own '/' */
                     if (worker->name[l2 - 1] == '/')

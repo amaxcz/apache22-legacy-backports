@@ -226,10 +226,16 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
                 else {
                     ap_regmatch_t regm[AP_MAX_REG_MATCH];
 
-                    if (ap_regexec(script->regexp, cursor, AP_MAX_REG_MATCH,
-                                   regm, cursor == scratch
-                                         ? 0 : AP_REG_NOTBOL) != 0) {
+                    int regex_status = ap_regexec(script->regexp, cursor,
+                                                  AP_MAX_REG_MATCH, regm,
+                                                  cursor == scratch
+                                                  ? 0 : AP_REG_NOTBOL);
+                    if (regex_status == AP_REG_NOMATCH) {
                         break;
+                    }
+                    if (regex_status != 0) {
+                        rv = APR_EGENERAL;
+                        goto finished;
                     }
                     prefix = regm[0].rm_so;
                     match_len = regm[0].rm_eo - regm[0].rm_so;
@@ -381,7 +387,11 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
          */
         ctx->passbb = apr_brigade_create(f->r->pool, f->c->bucket_alloc);
         /* Create our temporary pool only once */
-        apr_pool_create(&(ctx->tpool), f->r->pool);
+        rv = apr_pool_create(&(ctx->tpool), f->r->pool);
+        if (rv != APR_SUCCESS) {
+            f->ctx = NULL;
+            return rv;
+        }
         apr_table_unset(f->r->headers_out, "Content-Length");
     }
 
@@ -595,7 +605,11 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
          * Provide ap_save_brigade with an existing empty brigade
          * (ctx->linesbb) to avoid creating a new one.
          */
-        ap_save_brigade(f, &(ctx->linesbb), &(ctx->linebb), f->r->pool);
+        rv = ap_save_brigade(f, &(ctx->linesbb), &(ctx->linebb), f->r->pool);
+        if (rv != APR_SUCCESS) {
+            subst_cleanup_on_err(ctx);
+            return rv;
+        }
         tmp_bb = ctx->linebb;
         ctx->linebb = ctx->linesbb;
         ctx->linesbb = tmp_bb;

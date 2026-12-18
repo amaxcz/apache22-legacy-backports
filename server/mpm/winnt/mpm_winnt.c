@@ -393,7 +393,11 @@ static void get_handles_from_parent(server_rec *s, HANDLE *child_exit_event,
     /* We must 'initialize' the scoreboard to relink all the
      * process-local pointer arrays into the shared memory block.
      */
-    ap_init_scoreboard(sb_shared);
+    if (ap_init_scoreboard(sb_shared) != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
+                     "Child %lu: Unable to allocate scoreboard image", my_pid);
+        exit(APEXIT_CHILDINIT);
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
                  "Child %lu: Retrieved our scoreboard from the parent.", my_pid);

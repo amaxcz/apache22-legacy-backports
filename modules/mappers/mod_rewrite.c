@@ -77,6 +77,7 @@
 #if APR_HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
+#include <errno.h>
 #if APR_HAVE_CTYPE_H
 #include <ctype.h>
 #endif
@@ -357,6 +358,7 @@ typedef struct {
     char        *perdir;
     backrefinfo briRR;
     backrefinfo briRC;
+    unsigned int expand_depth;
 } rewrite_ctx;
 
 /*
@@ -821,7 +823,17 @@ static void reduce_uri(request_rec *r)
             }
             *cp = '\0';
 
-            port = atoi(portp);
+            {
+                char *end;
+                apr_int64_t parsed_port;
+                errno = 0;
+                parsed_port = apr_strtoi64(portp, &end, 10);
+                if (errno || end == portp || *end || parsed_port < 1 ||
+                    parsed_port > 65535) {
+                    return;
+                }
+                port = (unsigned short)parsed_port;
+            }
             url = r->filename + (cp - scratch);
             if (!*url) {
                 url = "/";
@@ -1349,6 +1361,13 @@ static char *lookup_map_txtfile(request_rec *r, const char *file, char *key)
     while (apr_file_gets(line, sizeof(line), fp) == APR_SUCCESS) {
         char *p, *c;
 
+        /* Never treat a truncated overlong line as a complete map entry. */
+        if (strlen(line) == REWRITE_MAX_TXT_MAP_LINE &&
+            line[REWRITE_MAX_TXT_MAP_LINE - 1] != '\n') {
+            apr_file_close(fp);
+            return NULL;
+        }
+
         /* ignore comments and lines starting with whitespaces */
         if (*line == '#' || apr_isspace(*line)) {
             continue;
@@ -1451,6 +1470,12 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
      * the Rewritemap falls out of sync with the requests).
      */
     if (ap_strchr(key, '\n')) {
+        return NULL;
+    }
+
+    /* Program map pipes are shared resources and must never be used without
+     * the configured cross-process lock. */
+    if (!rewrite_mapr_lock_acquire) {
         return NULL;
     }
 
@@ -2292,8 +2317,30 @@ static APR_INLINE char *find_char_in_curlies(char *s, const char *end, int c)
  * are interpreted by a later expansion, producing results that
  * were not intended by the administrator.
  */
+#define REWRITE_MAX_EXPANSION (1024 * 1024)
+
+static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
+                       int *unsafe_qmark);
+static char *do_expand_inner(char *input, rewrite_ctx *ctx,
+                             rewriterule_entry *entry, int *unsafe_qmark);
+
 static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                        int *unsafe_qmark)
+{
+    char *result;
+    if (ctx->expand_depth >= 16) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, ctx->r,
+                      "mod_rewrite expansion recursion limit exceeded");
+        return NULL;
+    }
+    ++ctx->expand_depth;
+    result = do_expand_inner(input, ctx, entry, unsafe_qmark);
+    --ctx->expand_depth;
+    return result;
+}
+
+static char *do_expand_inner(char *input, rewrite_ctx *ctx,
+                             rewriterule_entry *entry, int *unsafe_qmark)
 {
 #define EXPAND_SPECIALS "\\$%"
     result_list *result, *current;
@@ -2302,8 +2349,19 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
     apr_size_t span, inputlen, outlen;
     char *p, *c;
     apr_pool_t *pool = ctx->r->pool;
+#define ADD_OUTLEN(n) do { \
+        apr_size_t add_len = (n); \
+        if (add_len > REWRITE_MAX_EXPANSION || \
+            outlen > REWRITE_MAX_EXPANSION - add_len) { \
+            return NULL; \
+        } \
+        outlen += add_len; \
+    } while (0)
 
     inputlen = strlen(input);
+    if (inputlen > REWRITE_MAX_EXPANSION) {
+        return NULL;
+    }
     if (!unsafe_qmark) {
         span = strcspn(input, EXPAND_SPECIALS);
     }
@@ -2347,7 +2405,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
         /* escaped character */
         if (*p == '\\') {
             current->len = 1;
-            ++outlen;
+            ADD_OUTLEN(1);
             if (!p[1]) {
                 current->string = p;
                 break;
@@ -2366,7 +2424,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
             if (!endp) {
                 current->len = 2;
                 current->string = p;
-                outlen += 2;
+                ADD_OUTLEN(2);
                 p += 2;
             }
 
@@ -2377,7 +2435,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                 span = strlen(p);
                 current->len = span;
                 current->string = p;
-                outlen += span;
+                ADD_OUTLEN(span);
                 expanded = 1;
                 p = endp + 1;
             }
@@ -2403,7 +2461,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                 if (!key) {
                     current->len = 2;
                     current->string = p;
-                    outlen += 2;
+                    ADD_OUTLEN(2);
                     p += 2;
                 }
                 else {
@@ -2419,17 +2477,26 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                     }
 
                     /* reuse of key variable as result */
-                    key = lookup_map(ctx->r, map, do_expand(key, ctx, entry, NULL));
+                    {
+                        char *expanded_key = do_expand(key, ctx, entry, NULL);
+                        if (expanded_key == NULL) {
+                            return NULL;
+                        }
+                        key = lookup_map(ctx->r, map, expanded_key);
+                    }
 
                     if (!key && dflt && *dflt) {
                         key = do_expand(dflt, ctx, entry, NULL);
+                        if (key == NULL) {
+                            return NULL;
+                        }
                     }
 
                     if (key && *key) {
                         span = strlen(key);
                         current->len = span;
                         current->string = key;
-                        outlen += span;
+                        ADD_OUTLEN(span);
                     }
 
                     expanded = 1;
@@ -2464,7 +2531,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                     current->string = bri->source + bri->regmatch[n].rm_so;
                 }
                 
-                outlen += span;
+                ADD_OUTLEN(span);
                 expanded = 1;
             }
 
@@ -2475,7 +2542,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
         else {
             current->len = 1;
             current->string = p++;
-            ++outlen;
+            ADD_OUTLEN(1);
         }
 
         if (unsafe_qmark && expanded && current->len
@@ -2509,7 +2576,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
             current->len = span;
             current->string = p;
             p += span;
-            outlen += span;
+            ADD_OUTLEN(span);
         }
 
     } while (p < input+inputlen);
@@ -2530,18 +2597,22 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
 
     p[outlen] = '\0';
 
+#undef ADD_OUTLEN
     return p;
 }
 
 /*
  * perform all the expansions on the environment variables
  */
-static void do_expand_env(data_item *env, rewrite_ctx *ctx)
+static apr_status_t do_expand_env(data_item *env, rewrite_ctx *ctx)
 {
     char *name, *val;
 
     while (env) {
         name = do_expand(env->data, ctx, NULL, NULL);
+        if (name == NULL) {
+            return APR_EGENERAL;
+        }
         if (*name == '!') {
             name++;
             apr_table_unset(ctx->r->subprocess_env, name);
@@ -2562,7 +2633,7 @@ static void do_expand_env(data_item *env, rewrite_ctx *ctx)
         env = env->next;
     }
 
-    return;
+    return APR_SUCCESS;
 }
 
 /*
@@ -2650,14 +2721,18 @@ static void add_cookie(request_rec *r, char *s)
     return;
 }
 
-static void do_expand_cookie(data_item *cookie, rewrite_ctx *ctx)
+static apr_status_t do_expand_cookie(data_item *cookie, rewrite_ctx *ctx)
 {
     while (cookie) {
-        add_cookie(ctx->r, do_expand(cookie->data, ctx, NULL, NULL));
+        char *expanded = do_expand(cookie->data, ctx, NULL, NULL);
+        if (expanded == NULL) {
+            return APR_EGENERAL;
+        }
+        add_cookie(ctx->r, expanded);
         cookie = cookie->next;
     }
 
-    return;
+    return APR_SUCCESS;
 }
 
 #if APR_HAS_USER
@@ -3734,7 +3809,7 @@ static const char *cmd_rewriterule(cmd_parms *cmd, void *in_dconf,
         ++a1;
     }
 
-    regexp = ap_pregcomp(cmd->pool, a1, AP_REG_EXTENDED |
+    regexp = ap_pregcomp(cmd->pool, a1, AP_REG_EXTENDED | AP_REG_DOTALL |
                                         ((newrule->flags & RULEFLAG_NOCASE)
                                          ? AP_REG_ICASE : 0));
     if (!regexp) {
@@ -3810,6 +3885,10 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
     request_rec *rsub, *r = ctx->r;
     ap_regmatch_t regmatch[AP_MAX_REG_MATCH];
     int rc = 0;
+
+    if (input == NULL) {
+        return -1;
+    }
 
     switch (p->ptype) {
     case CONDPAT_FILE_EXISTS:
@@ -3926,13 +4005,16 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
 }
 
 /* check for forced type and handler */
-static APR_INLINE void force_type_handler(rewriterule_entry *p,
-                                          rewrite_ctx *ctx)
+static APR_INLINE apr_status_t force_type_handler(rewriterule_entry *p,
+                                                  rewrite_ctx *ctx)
 {
     char *expanded;
 
     if (p->forced_mimetype) {
         expanded = do_expand(p->forced_mimetype, ctx, p, NULL);
+        if (expanded == NULL) {
+            return APR_EGENERAL;
+        }
 
         if (*expanded) {
             ap_str_tolower(expanded);
@@ -3947,6 +4029,9 @@ static APR_INLINE void force_type_handler(rewriterule_entry *p,
 
     if (p->forced_handler) {
         expanded = do_expand(p->forced_handler, ctx, p, NULL);
+        if (expanded == NULL) {
+            return APR_EGENERAL;
+        }
 
         if (*expanded) {
             ap_str_tolower(expanded);
@@ -3958,6 +4043,7 @@ static APR_INLINE void force_type_handler(rewriterule_entry *p,
                            expanded);
         }
     }
+    return APR_SUCCESS;
 }
 
 /*
@@ -4104,6 +4190,10 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
         else {
             newuri = do_expand(p->output, ctx, p, &unsafe_qmark);
         }
+        if (newuri == NULL) {
+            r->status = HTTP_INTERNAL_SERVER_ERROR;
+            return RULE_RC_STATUS_SET;
+        }
         rewritelog((r, 2, ctx->perdir, "rewrite '%s' -> '%s'", ctx->uri,
                     newuri));
         if (unsafe_qmark > 0) {
@@ -4116,12 +4206,18 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
     }
 
     /* expand [E=var:val] and [CO=<cookie>] */
-    do_expand_env(p->env, ctx);
-    do_expand_cookie(p->cookie, ctx);
+    if (do_expand_env(p->env, ctx) != APR_SUCCESS
+        || do_expand_cookie(p->cookie, ctx) != APR_SUCCESS) {
+        r->status = HTTP_INTERNAL_SERVER_ERROR;
+        return RULE_RC_STATUS_SET;
+    }
 
     /* non-substitution rules ('RewriteRule <pat> -') end here. */
     if (p->flags & RULEFLAG_NOSUB) {
-        force_type_handler(p, ctx);
+        if (force_type_handler(p, ctx) != APR_SUCCESS) {
+            r->status = HTTP_INTERNAL_SERVER_ERROR;
+            return RULE_RC_STATUS_SET;
+        }
 
         if (p->flags & RULEFLAG_STATUS) {
             rewritelog((r, 2, ctx->perdir, "forcing responsecode %d for %s",
@@ -4230,7 +4326,10 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
     }
 
     /* Finally remember the forced mime-type */
-    force_type_handler(p, ctx);
+    if (force_type_handler(p, ctx) != APR_SUCCESS) {
+        r->status = HTTP_INTERNAL_SERVER_ERROR;
+        return RULE_RC_STATUS_SET;
+    }
 
     /* Puuhhhhhhhh... WHAT COMPLICATED STUFF ;_)
      * But now we're done for this particular rule.
@@ -4256,6 +4355,7 @@ static int apply_rewrite_list(request_rec *r, apr_array_header_t *rewriterules,
     ctx = apr_palloc(r->pool, sizeof(*ctx));
     ctx->perdir = perdir;
     ctx->r = r;
+    ctx->expand_depth = 0;
     *lastsub = NULL;
 
     /*
@@ -4462,6 +4562,7 @@ static void init_child(apr_pool_t *p, server_rec *s)
         rv = apr_global_mutex_child_init(&rewrite_mapr_lock_acquire,
                                          lockname, p);
         if (rv != APR_SUCCESS) {
+            rewrite_mapr_lock_acquire = NULL;
             ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
                          "mod_rewrite: could not init rewrite_mapr_lock_acquire"
                          " in child");

@@ -34,6 +34,7 @@
 #include "apr_getopt.h"
 #include "apr_ring.h"
 #include "apr_date.h"
+#include <signal.h>
 #include "../modules/cache/mod_disk_cache.h"
 
 #if APR_HAVE_UNISTD_H
@@ -105,7 +106,7 @@ typedef struct _entry {
 
 
 static int delcount;    /* file deletion count for nice mode */
-static int interrupted; /* flag: true if SIGINT or SIGTERM occurred */
+static volatile sig_atomic_t interrupted; /* SIGINT or SIGTERM received */
 static int realclean;   /* flag: true means user said apache is not running */
 static int verbose;     /* flag: true means print statistics */
 static int benice;      /* flag: true means nice mode is activated */
@@ -290,7 +291,7 @@ static void delete_entry(char *path, char *basename, apr_pool_t *pool)
 /*
  * walk the cache directory tree
  */
-static int process_dir(char *path, apr_pool_t *pool)
+static int process_dir(char *path, apr_pool_t *pool, int depth)
 {
     apr_dir_t *dir;
     apr_pool_t *p;
@@ -302,20 +303,30 @@ static int process_dir(char *path, apr_pool_t *pool)
     apr_size_t len;
     apr_time_t current, deviation;
     char *nextpath, *base, *ext, *orig_basename;
-    APR_RING_ENTRY(_direntry) anchor;
+    DIRENTRY anchor;
     DIRENTRY *d, *t, *n;
     ENTRY *e;
     int skip, retries;
     disk_cache_info_t disk_info;
 
-    APR_RING_INIT(&anchor, _direntry, link);
-    apr_pool_create(&p, pool);
+    if (depth >= 64) {
+        if (errfile) {
+            apr_file_printf(errfile, "directory nesting exceeds 64 levels\n");
+        }
+        return 1;
+    }
+
+    APR_RING_INIT(&anchor.link, _direntry, link);
+    if (apr_pool_create(&p, pool) != APR_SUCCESS) {
+        return 1;
+    }
     h = apr_hash_make(p);
     fd = NULL;
     skip = 0;
     deviation = MAXDEVIATION * APR_USEC_PER_SEC;
 
     if (apr_dir_open(&dir, path, p) != APR_SUCCESS) {
+        apr_pool_destroy(p);
         return 1;
     }
 
@@ -325,19 +336,20 @@ static int process_dir(char *path, apr_pool_t *pool)
         }
         d = apr_pcalloc(p, sizeof(DIRENTRY));
         d->basename = apr_pstrcat(p, path, "/", info.name, NULL);
-        APR_RING_INSERT_TAIL(&anchor, d, _direntry, link);
+        APR_RING_INSERT_TAIL(&anchor.link, d, _direntry, link);
     }
 
     apr_dir_close(dir);
 
     if (interrupted) {
+        apr_pool_destroy(p);
         return 1;
     }
 
     skip = baselen + 1;
 
-    for (d = APR_RING_FIRST(&anchor);
-         !interrupted && d != APR_RING_SENTINEL(&anchor, _direntry, link);
+    for (d = APR_RING_FIRST(&anchor.link);
+         !interrupted && d != APR_RING_SENTINEL(&anchor.link, _direntry, link);
          d=n) {
         n = APR_RING_NEXT(d, link);
         base = strrchr(d->basename, '/');
@@ -378,14 +390,16 @@ static int process_dir(char *path, apr_pool_t *pool)
             if (!realclean && !interrupted) {
                 continue;
             }
-            return 1;
+            apr_pool_destroy(p);
+        return 1;
         }
 
         if (info.filetype == APR_DIR) {
             /* Make a copy of the basename, as process_dir modifies it */
             orig_basename = apr_pstrdup(pool, d->basename);
-            if (process_dir(d->basename, pool)) {
-                return 1;
+            if (process_dir(d->basename, pool, depth + 1)) {
+                apr_pool_destroy(p);
+        return 1;
             }
 
             /* If asked to delete dirs, do so now. We don't care if it fails.
@@ -449,6 +463,7 @@ static int process_dir(char *path, apr_pool_t *pool)
     }
 
     if (interrupted) {
+        apr_pool_destroy(p);
         return 1;
     }
 
@@ -591,6 +606,7 @@ static int process_dir(char *path, apr_pool_t *pool)
     }
 
     if (interrupted) {
+        apr_pool_destroy(p);
         return 1;
     }
 
@@ -778,14 +794,32 @@ static void log_pid(apr_pool_t *pool, const char *pidfilename, apr_file_t **pidf
     apr_status_t status;
     char errmsg[120];
     pid_t mypid = getpid();
+    const char *tmpname = apr_psprintf(pool, "%s.tmp.%ld", pidfilename,
+                                       (long)mypid);
 
-    if (APR_SUCCESS == (status = apr_file_open(pidfile, pidfilename,
-                APR_FOPEN_WRITE | APR_FOPEN_CREATE | APR_FOPEN_TRUNCATE |
-                APR_FOPEN_DELONCLOSE, APR_FPROT_UREAD | APR_FPROT_UWRITE |
-                APR_FPROT_GREAD | APR_FPROT_WREAD, pool))) {
-        apr_file_printf(*pidfile, "%" APR_PID_T_FMT APR_EOL_STR, mypid);
+    status = apr_file_open(pidfile, tmpname,
+                           APR_FOPEN_WRITE | APR_FOPEN_CREATE | APR_FOPEN_EXCL,
+                           APR_FPROT_UREAD | APR_FPROT_UWRITE, pool);
+    if (status == APR_SUCCESS) {
+        status = apr_file_printf(*pidfile, "%" APR_PID_T_FMT APR_EOL_STR,
+                                 mypid);
+        if (status == APR_SUCCESS) {
+            status = apr_file_close(*pidfile);
+            *pidfile = NULL;
+        }
+        else {
+            apr_file_close(*pidfile);
+            *pidfile = NULL;
+        }
+        if (status == APR_SUCCESS) {
+            status = apr_file_rename(tmpname, pidfilename, pool);
+        }
+        if (status == APR_SUCCESS) {
+            return;
+        }
+        apr_file_remove(tmpname, pool);
     }
-    else {
+    if (status != APR_SUCCESS) {
         if (errfile) {
             apr_file_printf(errfile,
                             "Could not write the pid file '%s': %s" APR_EOL_STR,
@@ -940,7 +974,7 @@ int main(int argc, const char * const argv[])
     apr_getopt_init(&o, pool, argc, argv);
 
     while (1) {
-        status = apr_getopt(o, "iDnvrtd:l:L:p:P:" USER_OPT, &opt, &arg);
+        status = apr_getopt(o, "iDnvrtd:l:p:P:" USER_OPT, &opt, &arg);
         if (status == APR_EOF) {
             break;
         }
@@ -997,9 +1031,16 @@ int main(int argc, const char * const argv[])
                     usage(apr_psprintf(pool, "The option '%c' cannot be specified more than once", (int)opt));
                 }
                 isdaemon = 1;
-                repeat = apr_atoi64(arg);
-                repeat *= SECS_PER_MIN;
-                repeat *= APR_USEC_PER_SEC;
+                {
+                    char *end;
+                    apr_int64_t minutes = apr_strtoi64(arg, &end, 10);
+                    if (end == arg || *end != '\0' || minutes <= 0 ||
+                        minutes > APR_INT64_MAX /
+                                 (SECS_PER_MIN * APR_USEC_PER_SEC)) {
+                        usage("invalid daemon interval");
+                    }
+                    repeat = minutes * SECS_PER_MIN * APR_USEC_PER_SEC;
+                }
                 break;
 
             case 'l':
@@ -1122,8 +1163,8 @@ int main(int argc, const char * const argv[])
     if (isdaemon) {
         apr_file_close(errfile);
         errfile = NULL;
-        if (pidfilename) {
-            apr_file_close(pidfile); /* delete original pidfile only in parent */
+        if (pidfile) {
+            apr_file_close(pidfile); /* release the parent's PID file handle */
         }
         apr_proc_detach(APR_PROC_DETACH_DAEMONIZE);
         if (pidfilename) {
@@ -1200,7 +1241,7 @@ int main(int argc, const char * const argv[])
         }
 
         if (dowork && !interrupted) {
-            if (!process_dir(path, instance) && !interrupted) {
+            if (!process_dir(path, instance, 0) && !interrupted) {
                 purge(path, instance, max);
             }
             else if (!isdaemon && !interrupted) {

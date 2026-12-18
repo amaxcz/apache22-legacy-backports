@@ -264,7 +264,10 @@ static char master_main()
             return FALSE;
         }
 
-        ap_init_scoreboard(sb_mem);
+        if (ap_init_scoreboard(sb_mem) != APR_SUCCESS) {
+            DosFreeMem(sb_mem);
+            return FALSE;
+        }
     }
 
     ap_scoreboard_image->global->restart_time = apr_time_now();

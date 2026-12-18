@@ -1247,6 +1247,12 @@ AP_DECLARE(int) ap_location_walk(request_rec *r)
 
 
     entry_uri = r->uri;
+    if (sconf->merge_slashes == AP_CORE_CONFIG_OFF &&
+        ap_strstr_c(entry_uri, "//")) {
+        char *normalized_uri = apr_pstrdup(r->pool, entry_uri);
+        ap_no2slash_ex(normalized_uri, 0);
+        entry_uri = normalized_uri;
+    }
 
     /* If we have an cache->cached location that matches r->uri,
      * and the vhost's list of locations hasn't changed, we can skip

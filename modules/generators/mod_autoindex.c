@@ -2032,6 +2032,13 @@ static int index_directory(request_rec *r,
     char *ctype = "text/html";
     char *charset;
 
+    dirpathlen = strlen(name);
+    if (dirpathlen >= APR_PATH_MAX - 1) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "Directory path is too long to build an index entry");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
     if ((status = apr_dir_open(&thedir, name, r->pool)) != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
                       "Can't open directory for index: %s", r->filename);
@@ -2215,7 +2222,6 @@ static int index_directory(request_rec *r,
         num_ent++;
     }
     fullpath = apr_palloc(r->pool, APR_PATH_MAX);
-    dirpathlen = strlen(name);
     memcpy(fullpath, name, dirpathlen);
 
     do {

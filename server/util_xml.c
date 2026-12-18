@@ -41,6 +41,9 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
     int result = HTTP_BAD_REQUEST;
 
     parser = apr_xml_parser_create(r->pool);
+    if (!parser) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     brigade = apr_brigade_create(r->pool, r->connection->bucket_alloc);
 
     seen_eos = 0;
@@ -79,6 +82,10 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
                 goto read_error;
             }
 
+            if (len > APR_SIZE_MAX - total_read) {
+                result = HTTP_REQUEST_ENTITY_TOO_LARGE;
+                goto read_error;
+            }
             total_read += len;
             if (limit_xml_body && total_read > limit_xml_body) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,

@@ -15,6 +15,7 @@
  */
 
 #include "apr_strings.h"
+#include "apr_lib.h"
 #include "apr_thread_proc.h"    /* for RLIMIT stuff */
 
 #define APR_WANT_STRFUNC
@@ -34,6 +35,8 @@
 #include "scoreboard.h"
 
 #include "mod_core.h"
+#include <errno.h>
+#include <limits.h>
 
 /* Handles for core filters */
 AP_DECLARE_DATA ap_filter_rec_t *ap_http_input_filter_handle;
@@ -48,11 +51,20 @@ static const char *set_keep_alive_timeout(cmd_parms *cmd, void *dummy,
                                           const char *arg)
 {
     const char *err = ap_check_cmd_context(cmd, NOT_IN_DIR_LOC_FILE|NOT_IN_LIMIT);
+    char *end;
+    apr_int64_t timeout;
     if (err != NULL) {
         return err;
     }
 
-    cmd->server->keep_alive_timeout = apr_time_from_sec(atoi(arg));
+    errno = 0;
+    timeout = apr_strtoi64(arg, &end, 10);
+    while (apr_isspace(*end)) ++end;
+    if (errno || end == arg || *end || timeout < 0 ||
+        timeout > APR_INT64_MAX / APR_USEC_PER_SEC) {
+        return "KeepAliveTimeout requires a non-negative integer in seconds.";
+    }
+    cmd->server->keep_alive_timeout = apr_time_from_sec(timeout);
     return NULL;
 }
 
@@ -80,11 +92,19 @@ static const char *set_keep_alive_max(cmd_parms *cmd, void *dummy,
                                       const char *arg)
 {
     const char *err = ap_check_cmd_context(cmd, NOT_IN_DIR_LOC_FILE|NOT_IN_LIMIT);
+    char *end;
+    apr_int64_t max;
     if (err != NULL) {
         return err;
     }
 
-    cmd->server->keep_alive_max = atoi(arg);
+    errno = 0;
+    max = apr_strtoi64(arg, &end, 10);
+    while (apr_isspace(*end)) ++end;
+    if (errno || end == arg || *end || max < 0 || max > INT_MAX) {
+        return "MaxKeepAliveRequests requires a non-negative integer.";
+    }
+    cmd->server->keep_alive_max = (int)max;
     return NULL;
 }
 

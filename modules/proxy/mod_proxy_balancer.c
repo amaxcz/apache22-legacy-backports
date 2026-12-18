@@ -476,12 +476,10 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
 
     /* The manager writes routes under the process mutex. Take it before
      * the per-balancer thread lock, in the same order as the manager. */
-    if ((*balancer)->sticky) {
-        if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
-            return HTTP_SERVICE_UNAVAILABLE;
-        }
-        manager_locked = 1;
+    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+        return HTTP_SERVICE_UNAVAILABLE;
     }
+    manager_locked = 1;
 
     /* Step 2: Lock the LoadBalancer
      * XXX: perhaps we need the process lock here
@@ -574,7 +572,6 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                          "proxy: BALANCER: (%s). All workers are in error state",
                          (*balancer)->name);
-
             return HTTP_SERVICE_UNAVAILABLE;
         }
         if ((*balancer)->sticky && runtime) {
@@ -591,14 +588,17 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         *worker = runtime;
     }
 
-    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+    /* Protect the shared busy counter after the potentially waiting worker
+     * selection has completed. */
+    if (apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
         return HTTP_SERVICE_UNAVAILABLE;
     }
+
     worker_route = apr_pstrdup(r->pool, (*worker)->s->route);
+    PROXY_SHARED_INC((*worker)->s->busy);
     if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
         return HTTP_SERVICE_UNAVAILABLE;
     }
-    PROXY_SHARED_INC((*worker)->s->busy);
 
     /* Add balancer/worker info to env. */
     apr_table_setn(r->subprocess_env,
@@ -640,10 +640,14 @@ static int proxy_balancer_post_request(proxy_worker *worker,
 
     apr_status_t rv;
 
+    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+        return HTTP_SERVICE_UNAVAILABLE;
+    }
     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
             "proxy: BALANCER: (%s). Lock failed for post_request",
             balancer->name);
+        apr_global_mutex_unlock(manager_mutex);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
     if (!apr_is_empty_array(balancer->errstatuses)) {
@@ -661,16 +665,21 @@ static int proxy_balancer_post_request(proxy_worker *worker,
         }
     }
 
+    /* This counter is shared across child processes; decrement while both
+     * the process mutex and per-balancer thread lock are held. */
+    if (worker && PROXY_SHARED_READ(worker->s->busy))
+        PROXY_SHARED_DEC(worker->s->busy);
+
     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
             "proxy: BALANCER: (%s). Unlock failed for post_request",
             balancer->name);
+        apr_global_mutex_unlock(manager_mutex);
+        return HTTP_INTERNAL_SERVER_ERROR;
     }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "proxy_balancer_post_request for (%s)", balancer->name);
-
-    if (worker && PROXY_SHARED_READ(worker->s->busy))
-        PROXY_SHARED_DEC(worker->s->busy);
+    apr_global_mutex_unlock(manager_mutex);
 
     return OK;
 
@@ -715,16 +724,19 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
         return OK;
     }
 
-    rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT, p);
+    if (!manager_mutex) {
+        rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT,
+                                     s->process->pool);
 #ifdef AP_NEED_SET_MUTEX_PERMS
-    if (rv == APR_SUCCESS) {
-        rv = unixd_set_global_mutex_perms(manager_mutex);
-    }
+        if (rv == APR_SUCCESS) {
+            rv = unixd_set_global_mutex_perms(manager_mutex);
+        }
 #endif
-    if (rv != APR_SUCCESS) {
-        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
-                     "proxy: could not initialize balancer-manager mutex");
-        return HTTP_INTERNAL_SERVER_ERROR;
+        if (rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                         "proxy: could not initialize balancer-manager mutex");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
 
     rv = apr_generate_random_bytes(uuid.data, sizeof(uuid.data));

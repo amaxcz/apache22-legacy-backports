@@ -122,7 +122,7 @@ static apr_status_t bucket_socket_ex_read(apr_bucket *a, const char **str,
         apr_bucket_heap *h;
 
         /* count for stats */
-        *data->counter += *len;
+        PROXY_SHARED_ADD(*data->counter, *len);
 
         /* Change the current bucket to refer to what we read */
         a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);

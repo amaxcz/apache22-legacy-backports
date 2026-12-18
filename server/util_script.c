@@ -24,6 +24,7 @@
 #if APR_HAVE_STDLIB_H
 #include <stdlib.h>
 #endif
+#include <errno.h>
 
 #define CORE_PRIVATE
 #include "ap_config.h"
@@ -600,7 +601,17 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
          * we'll use - otherwise we assume 200 OK.
          */
         else if (!strcasecmp(w, "Status")) {
-            r->status = cgi_status = atoi(l);
+            char *end;
+            apr_int64_t parsed_status;
+            errno = 0;
+            parsed_status = apr_strtoi64(l, &end, 10);
+            if (errno || end == l || parsed_status < 100 ||
+                parsed_status > 599 || (*end && !apr_isspace(*end))) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Invalid CGI Status header: %s", l);
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
+            r->status = cgi_status = (int)parsed_status;
             r->status_line = apr_pstrdup(r->pool, l);
         }
         else if (!strcasecmp(w, "Location")) {

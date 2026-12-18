@@ -127,6 +127,14 @@ static authn_status check_password(request_rec *r, const char *user,
     return AUTH_GRANTED;
 }
 
+static void authn_secure_zero(void *buffer, apr_size_t length)
+{
+    volatile unsigned char *p = buffer;
+    while (length--) {
+        *p++ = 0;
+    }
+}
+
 static authn_status get_realm_hash(request_rec *r, const char *user,
                                    const char *realm, char **rethash)
 {
@@ -171,6 +179,7 @@ static authn_status get_realm_hash(request_rec *r, const char *user,
     }
     ap_cfg_closefile(f);
 
+    authn_secure_zero(l, sizeof(l));
     if (!file_hash) {
         return AUTH_USER_NOT_FOUND;
     }

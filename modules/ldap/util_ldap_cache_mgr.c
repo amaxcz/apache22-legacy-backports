@@ -114,6 +114,9 @@ void *util_ald_alloc(util_ald_cache_t *cache, unsigned long size)
 
 const char *util_ald_strdup(util_ald_cache_t *cache, const char *s)
 {
+    if (!s) {
+        return NULL;
+    }
 #if APR_HAS_SHARED_MEMORY
     if (cache->rmm_addr) {
         /* allocate from shared memory */

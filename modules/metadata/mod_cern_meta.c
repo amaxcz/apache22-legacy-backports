@@ -217,6 +217,11 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
 
     /* Delete terminal (CR?)LF */
         p = strlen(w);
+        if (p == MAX_STRING_LEN - 2 && w[p - 1] != '\n') {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "header line too long in meta file: %s", r->filename);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         if (p > 0 && w[p - 1] == '\n') {
             if (p > 1 && w[p - 2] == '\015')
                 w[p - 2] = '\0';

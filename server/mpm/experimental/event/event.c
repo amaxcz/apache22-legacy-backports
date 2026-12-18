@@ -720,12 +720,16 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
         /* Add work to pollset. These are always read events */
         rc = apr_pollset_add(event_pollset, &cs->pfd);
 
-        apr_thread_mutex_unlock(timeout_mutex);
-
         if (rc != APR_SUCCESS) {
+            APR_RING_REMOVE(cs, timeout_list);
+            cs->state = CONN_STATE_LINGER;
+            apr_thread_mutex_unlock(timeout_mutex);
             ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
                          "process_socket: apr_pollset_add failure");
-            AP_DEBUG_ASSERT(rc == APR_SUCCESS);
+            ap_lingering_close(c);
+            apr_pool_clear(p);
+            ap_push_pool(worker_queue_info, p);
+            return 0;
         }
     }
     return 1;
@@ -896,7 +900,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
                      "creation of the timeout mutex failed.  Attempting to "
                      "shutdown process gracefully");
         signal_threads(ST_GRACEFUL);
-        return NULL;
+        goto listener_shutdown;
     }
 
     APR_RING_INIT(&timeout_head, conn_state_t, timeout_list);
@@ -910,7 +914,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
                      "apr_pollset_create with Thread Safety failed. "
                      "Attempting to shutdown process gracefully");
         signal_threads(ST_GRACEFUL);
-        return NULL;
+        goto listener_shutdown;
     }
 
     for (lr = ap_listeners; lr != NULL; lr = lr->next) {
@@ -926,7 +930,13 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
         pfd.client_data = pt;
 
         apr_socket_opt_set(pfd.desc.s, APR_SO_NONBLOCK, 1);
-        apr_pollset_add(event_pollset, &pfd);
+        rc = apr_pollset_add(event_pollset, &pfd);
+        if (rc != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
+                         "apr_pollset_add listener failed");
+            signal_threads(ST_GRACEFUL);
+            goto listener_shutdown;
+        }
     }
 
     /* Unblock the signal used to wake this thread up, and set a handler for
@@ -1002,18 +1012,23 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
                     /* create a new transaction pool for each accepted socket */
                     apr_allocator_t *allocator;
 
-                    apr_allocator_create(&allocator);
+                    rc = apr_allocator_create(&allocator);
+                    if (rc != APR_SUCCESS) {
+                        signal_threads(ST_GRACEFUL);
+                        goto listener_shutdown;
+                    }
                     apr_allocator_max_free_set(allocator,
                                                ap_max_mem_free);
-                    apr_pool_create_ex(&ptrans, pconf, NULL, allocator);
-                    apr_allocator_owner_set(allocator, ptrans);
-                    if (ptrans == NULL) {
+                    rc = apr_pool_create_ex(&ptrans, pconf, NULL, allocator);
+                    if (rc != APR_SUCCESS || ptrans == NULL) {
+                        apr_allocator_destroy(allocator);
                         ap_log_error(APLOG_MARK, APLOG_CRIT, rc,
                                      ap_server_conf,
                                      "Failed to create transaction pool");
                         signal_threads(ST_GRACEFUL);
-                        return NULL;
+                        goto listener_shutdown;
                     }
+                    apr_allocator_owner_set(allocator, ptrans);
                 }
                 else {
                     ptrans = recycled_pool;
@@ -1081,6 +1096,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
 
             if (!get_worker(&have_idle_worker)) {
                 apr_thread_mutex_lock(timeout_mutex);
+                cs->state = CONN_STATE_CHECK_REQUEST_LINE_READABLE;
                 APR_RING_INSERT_HEAD(&timeout_head, cs,
                                      conn_state_t, timeout_list);
                 break;
@@ -1098,6 +1114,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
 
     }     /* listener main loop */
 
+listener_shutdown:
     ap_close_listeners();
     ap_queue_term(worker_queue);
     apr_atomic_xchg32(&dying, 1);
@@ -1395,8 +1412,10 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
             ++iter;
         }
         if (!apr_atomic_cas32(&listener_exited, 0, 0)) {
-            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
-                         "the listener thread didn't exit");
+            ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
+                         "the listener thread didn't exit; terminating child "
+                         "without clearing its live pools");
+            _exit(APEXIT_CHILDSICK);
         }
         else {
             if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
@@ -1652,6 +1671,14 @@ static int make_child(server_rec * s, int slot)
         clean_child_exit(0);
     }
     /* else */
+    if (ap_scoreboard_image->parent[slot].pid != 0) {
+        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
+                     "taking over scoreboard slot from %" APR_PID_T_FMT "%s",
+                     ap_scoreboard_image->parent[slot].pid,
+                     ap_scoreboard_image->parent[slot].quiescing ?
+                         " (quiescing)" : "");
+        ap_register_extra_mpm_process(ap_scoreboard_image->parent[slot].pid);
+    }
     ap_scoreboard_image->parent[slot].quiescing = 0;
     ap_scoreboard_image->parent[slot].pid = pid;
     return 0;

@@ -51,17 +51,27 @@ cache_pqueue_t *cache_pq_init(apr_ssize_t n,
                               cache_pqueue_setpos set)
 {
     cache_pqueue_t *q;
+    apr_size_t initial;
+
+    if (n < 0 || (apr_size_t)n >= (APR_SIZE_MAX >> 1) ||
+        !pri || !get || !set) {
+        return NULL;
+    }
+    initial = (apr_size_t)n + 1;
+    if (initial > APR_SIZE_MAX / sizeof(void *)) {
+        return NULL;
+    }
 
     if (!(q = malloc(sizeof(cache_pqueue_t)))) {
         return NULL;
     }
 
     /* Need to allocate n+1 elements since element 0 isn't used. */
-    if (!(q->d = malloc(sizeof(void*) * (n+1)))) {
+    if (!(q->d = malloc(sizeof(void*) * initial))) {
         free(q);
         return NULL;
     }
-    q->avail = q->step = (n+1);  /* see comment above about n+1 */
+    q->avail = q->step = (apr_ssize_t)initial;
     q->pri = pri;
     q->size = 1;
     q->get = get;
@@ -143,11 +153,18 @@ apr_status_t cache_pq_insert(cache_pqueue_t *q, void *d)
     apr_ssize_t i;
     apr_ssize_t newsize;
 
-    if (!q) return APR_EGENERAL;
+    if (!q || !d || q->size < 1 || q->step < 1 ||
+        q->size > (apr_ssize_t)(APR_SIZE_MAX >> 1) - q->step) {
+        return APR_EINVAL;
+    }
 
     /* allocate more memory if necessary */
     if (q->size >= q->avail) {
         newsize = q->size + q->step;
+        if (newsize < q->size ||
+            (apr_size_t)newsize > APR_SIZE_MAX / sizeof(void *)) {
+            return APR_ENOMEM;
+        }
         if (!(tmp = realloc(q->d, sizeof(void*) * newsize))) {
             return APR_EGENERAL;
         };
@@ -181,7 +198,15 @@ void cache_pq_change_priority(cache_pqueue_t *q,
 
 apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
 {
-    apr_ssize_t posn = q->get(d);
+    apr_ssize_t posn;
+
+    if (!q || !d || q->size <= 1 || !q->get || !q->pri || !q->set) {
+        return APR_EINVAL;
+    }
+    posn = q->get(d);
+    if (posn <= 0 || posn >= q->size) {
+        return APR_EINVAL;
+    }
     q->d[posn] = q->d[--q->size];
     if (q->pri(q->d[posn]) > q->pri(d))
         cache_pq_bubble_up(q, posn);

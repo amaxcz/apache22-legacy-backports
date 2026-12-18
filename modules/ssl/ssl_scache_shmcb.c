@@ -24,6 +24,8 @@
  *  Session Cache via Shared Memory (Cyclic Buffer Variant)
  */
 
+#include <limits.h>
+
 #include "ssl_private.h"
 
 /* 
@@ -163,7 +165,11 @@ static void shmcb_cyclic_ntoc_memcpy(unsigned int buf_size, unsigned char *data,
                                      unsigned int dest_offset, unsigned char *src,
                                      unsigned int src_len)
 {
-    if (dest_offset + src_len < buf_size)
+    if (dest_offset >= buf_size || src_len > buf_size ||
+        src_len > UINT_MAX - dest_offset) {
+        return;
+    }
+    if (dest_offset + src_len <= buf_size)
         /* It be copied all in one go */
         memcpy(data + dest_offset, src, src_len);
     else {
@@ -179,7 +185,11 @@ static void shmcb_cyclic_cton_memcpy(unsigned int buf_size, unsigned char *dest,
                                      unsigned char *data, unsigned int src_offset,
                                      unsigned int src_len)
 {
-    if (src_offset + src_len < buf_size)
+    if (src_offset >= buf_size || src_len > buf_size ||
+        src_len > UINT_MAX - src_offset) {
+        return;
+    }
+    if (src_offset + src_len <= buf_size)
         /* It be copied all in one go */
         memcpy(dest, data + src_offset, src_len);
     else {
@@ -529,6 +539,25 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
  * Subcache-level cache operations 
  */
 
+static void shmcb_subcache_reset(SHMCBSubcache *subcache)
+{
+    subcache->idx_pos = 0;
+    subcache->idx_used = 0;
+    subcache->data_pos = 0;
+    subcache->data_used = 0;
+}
+
+static int shmcb_subcache_valid(const SHMCBHeader *header,
+                                const SHMCBSubcache *subcache)
+{
+    return header && subcache && header->index_num > 0 &&
+           header->subcache_data_size > 0 &&
+           subcache->idx_pos < header->index_num &&
+           subcache->idx_used <= header->index_num &&
+           subcache->data_pos < header->subcache_data_size &&
+           subcache->data_used <= header->subcache_data_size;
+}
+
 static void shmcb_subcache_expire(server_rec *s, SHMCBHeader *header,
                                   SHMCBSubcache *subcache)
 {
@@ -537,8 +566,20 @@ static void shmcb_subcache_expire(server_rec *s, SHMCBHeader *header,
     unsigned int new_idx_pos = subcache->idx_pos;
     SHMCBIndex *idx = NULL;
 
+    if (!shmcb_subcache_valid(header, subcache)) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                     "shmcb_subcache_expire invalid shared-memory bounds");
+        return;
+    }
     while (loop < subcache->idx_used) {
         idx = SHMCB_INDEX(subcache, new_idx_pos);
+        if (idx->data_pos >= header->subcache_data_size ||
+            idx->data_used > header->subcache_data_size) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                         "shmcb_subcache_expire invalid index data bounds");
+            shmcb_subcache_reset(subcache);
+            return;
+        }
         if (idx->expires > now)
             /* it hasn't expired yet, we're done iterating */
             break;
@@ -559,6 +600,10 @@ static void shmcb_subcache_expire(server_rec *s, SHMCBHeader *header,
         unsigned int diff = SHMCB_CYCLIC_SPACE(subcache->data_pos,
                                                idx->data_pos,
                                                header->subcache_data_size);
+        if (diff > subcache->data_used) {
+            shmcb_subcache_reset(subcache);
+            return;
+        }
         /* Adjust the indexes */
         subcache->idx_used -= loop;
         subcache->idx_pos = new_idx_pos;
@@ -579,6 +624,12 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
     unsigned int new_offset, new_idx;
     SHMCBIndex *idx;
 
+    /* Sanity check the shared metadata before using cyclic offsets. */
+    if (!shmcb_subcache_valid(header, subcache)) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                     "shmcb_subcache_store invalid shared-memory bounds");
+        return FALSE;
+    }
     /* Sanity check the input */
     if ((data_len > header->subcache_data_size) || (data_len > SSL_SESSION_MAX_DER)) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
@@ -589,6 +640,9 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
 
     /* If there are entries to expire, ditch them first. */
     shmcb_subcache_expire(s, header, subcache);
+    if (!shmcb_subcache_valid(header, subcache)) {
+        return FALSE;
+    }
 
     /* Loop until there is enough space to insert */
     if (header->subcache_data_size - subcache->data_used < data_len
@@ -613,8 +667,19 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
             }
             /* Adjust the data */
             idx2 = SHMCB_INDEX(subcache, subcache->idx_pos);
-            subcache->data_used -= SHMCB_CYCLIC_SPACE(idx->data_pos, idx2->data_pos,
-                                                      header->subcache_data_size);
+            if (idx->data_pos >= header->subcache_data_size ||
+                idx2->data_pos >= header->subcache_data_size ||
+                idx->data_used > subcache->data_used) {
+                return FALSE;
+            }
+            {
+                unsigned int diff = SHMCB_CYCLIC_SPACE(idx->data_pos,
+                    idx2->data_pos, header->subcache_data_size);
+                if (diff > subcache->data_used) {
+                    return FALSE;
+                }
+                subcache->data_used -= diff;
+            }
             subcache->data_pos = idx2->data_pos;
             /* Stats */
             header->stat_scrolled++;

@@ -1082,8 +1082,8 @@ AP_DECLARE(int) ap_cfg_getline(char *buf, size_t bufsize, ap_configfile_t *cfp)
             ++src;
         /* blast trailing whitespace */
         dst = &src[strlen(src)];
-        while (--dst >= src && apr_isspace(*dst))
-            *dst = '\0';
+        while (dst > src && apr_isspace(dst[-1]))
+            *--dst = '\0';
         /* Zap leading whitespace by shifting */
         if (src != buf)
             for (dst = buf; (*dst++ = *src++) != '\0'; )
@@ -1549,7 +1549,13 @@ AP_DECLARE(char *) ap_escape_shell_cmd(apr_pool_t *p, const char *str)
     unsigned char *d;
     const unsigned char *s;
 
-    cmd = apr_palloc(p, 2 * strlen(str) + 1);        /* Be safe */
+    {
+        apr_size_t len = strlen(str);
+        if (len > (APR_SIZE_MAX - 1) / 2) {
+            return NULL;
+        }
+        cmd = apr_palloc(p, 2 * len + 1);        /* Be safe */
+    }
     d = (unsigned char *)cmd;
     s = (const unsigned char *)str;
     for (; *s; ++s) {
@@ -1755,7 +1761,12 @@ static APR_INLINE unsigned char *c2x(unsigned what, unsigned char prefix,
 
 AP_DECLARE(char *) ap_escape_path_segment(apr_pool_t *p, const char *segment)
 {
-    char *copy = apr_palloc(p, 3 * strlen(segment) + 1);
+    apr_size_t len = strlen(segment);
+    char *copy;
+    if (len > (APR_SIZE_MAX - 1) / 3) {
+        return NULL;
+    }
+    copy = apr_palloc(p, 3 * len + 1);
     const unsigned char *s = (const unsigned char *)segment;
     unsigned char *d = (unsigned char *)copy;
     unsigned c;
@@ -1775,7 +1786,12 @@ AP_DECLARE(char *) ap_escape_path_segment(apr_pool_t *p, const char *segment)
 
 AP_DECLARE(char *) ap_os_escape_path(apr_pool_t *p, const char *path, int partial)
 {
-    char *copy = apr_palloc(p, 3 * strlen(path) + 3);
+    apr_size_t len = strlen(path);
+    char *copy;
+    if (len > (APR_SIZE_MAX - 3) / 3) {
+        return NULL;
+    }
+    copy = apr_palloc(p, 3 * len + 3);
     const unsigned char *s = (const unsigned char *)path;
     unsigned char *d = (unsigned char *)copy;
     unsigned c;
@@ -1806,8 +1822,13 @@ AP_DECLARE(char *) ap_os_escape_path(apr_pool_t *p, const char *path, int partia
 
 AP_DECLARE(char *) ap_escape_html2(apr_pool_t *p, const char *s, int toasc)
 {
-    int i, j;
+    apr_size_t i, j;
     char *x;
+
+    /* At most six output bytes are produced for each input byte. */
+    if (strlen(s) > (APR_SIZE_MAX - 1) / 6) {
+        return NULL;
+    }
 
     /* first, count the number of extra characters */
     for (i = 0, j = 0; s[i] != '\0'; i++)
@@ -1866,7 +1887,13 @@ AP_DECLARE(char *) ap_escape_logitem(apr_pool_t *p, const char *str)
         return NULL;
     }
 
-    ret = apr_palloc(p, 4 * strlen(str) + 1); /* Be safe */
+    {
+        apr_size_t len = strlen(str);
+        if (len > (APR_SIZE_MAX - 1) / 4) {
+            return NULL;
+        }
+        ret = apr_palloc(p, 4 * len + 1); /* Be safe */
+    }
     d = (unsigned char *)ret;
     s = (const unsigned char *)str;
     for (; *s; ++s) {
@@ -2164,7 +2191,7 @@ AP_DECLARE(void) ap_content_type_tolower(char *str)
  */
 AP_DECLARE(char *) ap_escape_quotes(apr_pool_t *p, const char *instring)
 {
-    int newlen = 0;
+    apr_size_t newlen = 0;
     const char *inchr = instring;
     char *outchr, *outstring;
 
@@ -2173,6 +2200,9 @@ AP_DECLARE(char *) ap_escape_quotes(apr_pool_t *p, const char *instring)
      * string up by an extra byte each time we find an unescaped ".
      */
     while (*inchr != '\0') {
+        if (newlen > APR_SIZE_MAX - 3) {
+            return NULL;
+        }
         newlen++;
         if (*inchr == '"') {
             newlen++;

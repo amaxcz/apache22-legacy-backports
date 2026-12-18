@@ -230,7 +230,7 @@ static void clean_env(void)
         exit(120);
     }
 
-    sprintf(pathbuf, "PATH=%s", AP_SAFE_PATH);
+    snprintf(pathbuf, sizeof(pathbuf), "PATH=%s", AP_SAFE_PATH);
     cleanenv[cidx] = strdup(pathbuf);
     if (!cleanenv[cidx]) {
         log_err("failed to allocate PATH for environment\n");
@@ -284,7 +284,7 @@ int main(int argc, char *argv[])
      */
     uid = getuid();
     if ((pw = getpwuid(uid)) == NULL) {
-        log_err("crit: invalid uid: (%ld)\n", uid);
+        log_err("crit: invalid uid: (%ld)\n", (long)uid);
         exit(102);
     }
     /*
@@ -363,10 +363,14 @@ int main(int argc, char *argv[])
      * to protect against attacks.  If any are
      * found, error out.  Naughty naughty crackers.
      */
-    if ((cmd[0] == '/') || (!strncmp(cmd, "../", 3))
-        || (strstr(cmd, "/../") != NULL)) {
-        log_err("invalid command (%s)\n", cmd);
-        exit(104);
+    {
+        size_t cmdlen = strlen(cmd);
+        if ((cmd[0] == '/') || !strcmp(cmd, "..")
+            || !strncmp(cmd, "../", 3) || strstr(cmd, "/../") != NULL
+            || (cmdlen >= 3 && !strcmp(cmd + cmdlen - 3, "/.."))) {
+            log_err("invalid command (%s)\n", cmd);
+            exit(104);
+        }
     }
 
     /*
@@ -497,7 +501,7 @@ int main(int argc, char *argv[])
      * and setgid() to the target group. If unsuccessful, error out.
      */
     if (((setgid(gid)) != 0) || (initgroups(actual_uname, gid) != 0)) {
-        log_err("failed to setgid (%ld: %s)\n", gid, cmd);
+        log_err("failed to setgid (%ld: %s)\n", (long)gid, cmd);
         exit(109);
     }
 
@@ -505,7 +509,7 @@ int main(int argc, char *argv[])
      * setuid() to the target user.  Error out on fail.
      */
     if ((setuid(uid)) != 0) {
-        log_err("failed to setuid (%ld: %s)\n", uid, cmd);
+        log_err("failed to setuid (%ld: %s)\n", (long)uid, cmd);
         exit(110);
     }
 
@@ -549,7 +553,7 @@ int main(int argc, char *argv[])
 
     {
         size_t len = strlen(dwd);
-        if (strncmp(cwd, dwd, len) != 0
+        if (len == 0 || strncmp(cwd, dwd, len) != 0
             || (dwd[len - 1] != '/' && cwd[len] != '/' && cwd[len] != '\0')) {
             log_err("command not in docroot (%s/%s)\n", cwd, cmd);
             exit(114);
@@ -606,9 +610,9 @@ int main(int argc, char *argv[])
         (gid != prg_info.st_gid)) {
         log_err("target uid/gid (%ld/%ld) mismatch "
                 "with directory (%ld/%ld) or program (%ld/%ld)\n",
-                uid, gid,
-                dir_info.st_uid, dir_info.st_gid,
-                prg_info.st_uid, prg_info.st_gid);
+                (long)uid, (long)gid,
+                (long)dir_info.st_uid, (long)dir_info.st_gid,
+                (long)prg_info.st_uid, (long)prg_info.st_gid);
         exit(120);
     }
     /*
@@ -636,11 +640,13 @@ int main(int argc, char *argv[])
      * ask fcntl(2) to set the FD_CLOEXEC flag on the log file,
      * so it'll be automagically closed if the exec() call succeeds.
      */
-    fflush(log);
-    setbuf(log,NULL);
-    if(fcntl(fileno(log),F_SETFD,FD_CLOEXEC)==-1) {
-      log_err("error: can't set close-on-exec flag");
-      exit(122);
+    if (log) {
+        fflush(log);
+        setbuf(log, NULL);
+        if (fcntl(fileno(log), F_SETFD, FD_CLOEXEC) == -1) {
+            log_err("error: can't set close-on-exec flag");
+            exit(122);
+        }
     }
 
     /*

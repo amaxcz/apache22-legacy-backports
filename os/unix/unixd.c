@@ -33,6 +33,7 @@
 #ifdef HAVE_SYS_RESOURCE_H
 #include <sys/resource.h>
 #endif
+#include <errno.h>
 /* XXX */
 #include <sys/stat.h>
 #ifdef HAVE_UNISTD_H
@@ -323,6 +324,8 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
     /* If your platform doesn't define rlim_t then typedef it in ap_config.h */
     rlim_t cur = 0;
     rlim_t max = 0;
+    char *end;
+    apr_int64_t parsed;
 
     *plimit = (struct rlimit *)apr_pcalloc(cmd->pool, sizeof(**plimit));
     limit = *plimit;
@@ -338,7 +341,17 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
             cur = limit->rlim_max;
         }
         else {
-            cur = atol(str);
+            errno = 0;
+            parsed = apr_strtoi64(str, &end, 10);
+            if (errno || end == str || *end || parsed < 0 ||
+                (sizeof(rlim_t) < sizeof(parsed) &&
+                 (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                             "Invalid limit value for %s: %s",
+                             cmd->cmd->name, str);
+                return;
+            }
+            cur = (rlim_t)parsed;
         }
     }
     else {
@@ -348,7 +361,17 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
     }
 
     if (arg2 && (str = ap_getword_conf(cmd->pool, &arg2))) {
-        max = atol(str);
+        errno = 0;
+        parsed = apr_strtoi64(str, &end, 10);
+        if (errno || end == str || *end || parsed < 0 ||
+            (sizeof(rlim_t) < sizeof(parsed) &&
+             (apr_uint64_t)parsed > (apr_uint64_t)((rlim_t)-1))) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                         "Invalid maximum limit for %s: %s",
+                         cmd->cmd->name, str);
+            return;
+        }
+        max = (rlim_t)parsed;
     }
 
     /* if we aren't running as root, cannot increase max */

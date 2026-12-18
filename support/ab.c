@@ -147,6 +147,7 @@
 #endif
 #if APR_HAVE_STDLIB_H
 #include <stdlib.h>
+#include <limits.h>
 #endif
 #if APR_HAVE_UNISTD_H
 #include <unistd.h> /* for getpid() */
@@ -442,24 +443,6 @@ static void ssl_state_cb(const SSL *s, int w, int r)
     }
 }
 
-#ifndef RAND_MAX
-#define RAND_MAX INT_MAX
-#endif
-
-static int ssl_rand_choosenum(int l, int h)
-{
-    int i;
-    char buf[50];
-
-    srand((unsigned int)time(NULL));
-    apr_snprintf(buf, sizeof(buf), "%.0f",
-                 (((double)(rand()%RAND_MAX)/RAND_MAX)*(h-l)));
-    i = atoi(buf)+1;
-    if (i < l) i = l;
-    if (i > h) i = h;
-    return i;
-}
-
 static void ssl_rand_seed(void)
 {
     if (RAND_poll() != 1) {
@@ -608,8 +591,12 @@ static void ssl_proceed_handshake(struct connection *c)
             do_next = 0;
             break;
         case SSL_ERROR_WANT_WRITE:
-            /* Try again */
-            do_next = 1;
+            new_pollfd.desc_type = APR_POLL_SOCKET;
+            new_pollfd.reqevents = APR_POLLOUT;
+            new_pollfd.desc.s = c->aprsock;
+            new_pollfd.client_data = c;
+            apr_pollset_add(readbits, &new_pollfd);
+            do_next = 0;
             break;
         case SSL_ERROR_WANT_CONNECT:
         case SSL_ERROR_SSL:
@@ -659,15 +646,25 @@ static void write_request(struct connection * c)
 
 #ifdef USE_SSL
         if (c->ssl) {
-            apr_size_t e_ssl;
-            e_ssl = SSL_write(c->ssl,request + c->rwrote, l);
-            if (e_ssl != l) {
+            int e_ssl = SSL_write(c->ssl, request + c->rwrote,
+                                  (int)(l > INT_MAX ? INT_MAX : l));
+            if (e_ssl <= 0) {
+                int ssl_error = SSL_get_error(c->ssl, e_ssl);
+                if (ssl_error == SSL_ERROR_WANT_WRITE) {
+                    apr_pollfd_t pollfd;
+                    pollfd.desc_type = APR_POLL_SOCKET;
+                    pollfd.reqevents = APR_POLLOUT;
+                    pollfd.desc.s = c->aprsock;
+                    pollfd.client_data = c;
+                    apr_pollset_add(readbits, &pollfd);
+                    return;
+                }
                 BIO_printf(bio_err, "SSL write failed - closing connection\n");
                 ERR_print_errors(bio_err);
-                close_connection (c);
+                close_connection(c);
                 return;
             }
-            l = e_ssl;
+            l = (apr_size_t)e_ssl;
             e = APR_SUCCESS;
         }
         else
@@ -687,6 +684,12 @@ static void write_request(struct connection * c)
 
     c->state = STATE_READ;
     c->endwrite = lasttime = apr_time_now();
+    {
+        apr_pollfd_t remove_pollfd;
+        remove_pollfd.desc_type = APR_POLL_SOCKET;
+        remove_pollfd.desc.s = c->aprsock;
+        apr_pollset_remove(readbits, &remove_pollfd);
+    }
     {
         apr_pollfd_t new_pollfd;
         new_pollfd.desc_type = APR_POLL_SOCKET;
@@ -1688,7 +1691,12 @@ static void test(void)
      * Combine headers and (optional) post file into one contineous buffer
      */
     if (posting >= 1) {
-        char *buff = malloc(postlen + reqlen + 1);
+        char *buff;
+        if (postlen > APR_SIZE_MAX - reqlen - 1) {
+            fprintf(stderr, "request buffer size overflow\n");
+            return;
+        }
+        buff = malloc(postlen + reqlen + 1);
         if (!buff) {
             fprintf(stderr, "error creating request buffer: out of memory\n");
             return;
@@ -2144,12 +2152,14 @@ int main(int argc, const char * const argv[])
                 break;
             case 'g':
                 gnuplot = strdup(optarg);
+                if (!gnuplot) err("out of memory\n");
                 break;
             case 'd':
                 percentile = 0;
                 break;
             case 'e':
                 csvperc = strdup(optarg);
+                if (!csvperc) err("out of memory\n");
                 break;
             case 'S':
                 confidence = 0;
@@ -2287,6 +2297,7 @@ int main(int argc, const char * const argv[])
 #ifdef USE_SSL
             case 'Z':
                 ssl_cipher = strdup(optarg);
+                if (!ssl_cipher) err("out of memory\n");
                 break;
             case 'f':
                 if (strncasecmp(optarg, "ALL", 3) == 0) {

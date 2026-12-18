@@ -802,16 +802,22 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                             ap_log_cerror(APLOG_MARK, APLOG_ERR, rv,
                                           c, "core_output_filter:"
                                           " Error reading from bucket.");
-                            return HTTP_INTERNAL_SERVER_ERROR;
+                            return rv;
                         }
                     }
                 }
             }
             if (!ctx->deferred_write_pool) {
-                apr_pool_create(&ctx->deferred_write_pool, c->pool);
+                rv = apr_pool_create(&ctx->deferred_write_pool, c->pool);
+                if (rv != APR_SUCCESS) {
+                    return rv;
+                }
                 apr_pool_tag(ctx->deferred_write_pool, "deferred_write");
             }
-            ap_save_brigade(f, &ctx->b, &b, ctx->deferred_write_pool);
+            rv = ap_save_brigade(f, &ctx->b, &b, ctx->deferred_write_pool);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
 
             return APR_SUCCESS;
         }

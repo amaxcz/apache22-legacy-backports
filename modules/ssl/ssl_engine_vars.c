@@ -544,7 +544,9 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
     exp.tm_mday = DIGIT2NUM(tm->data + 4) + 1;
     exp.tm_hour = DIGIT2NUM(tm->data + 6);
     exp.tm_min = DIGIT2NUM(tm->data + 8);
-    exp.tm_sec = DIGIT2NUM(tm->data + 10);
+    exp.tm_sec = (tm->length >= 13 && tm->data[10] >= '0'
+                  && tm->data[10] <= '9')
+                 ? DIGIT2NUM(tm->data + 10) : 0;
 
     if (exp.tm_year <= 50) exp.tm_year += 100;
 

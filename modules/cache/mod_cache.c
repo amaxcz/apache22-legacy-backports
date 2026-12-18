@@ -379,6 +379,16 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
         return APR_SUCCESS;
     }
 
+    for (e = APR_BRIGADE_FIRST(in); e != APR_BRIGADE_SENTINEL(in);
+         e = APR_BUCKET_NEXT(e)) {
+        if (AP_BUCKET_IS_ERROR(e)) {
+            ap_remove_output_filter(f);
+            ap_cache_remove_lock(conf, r, cache->handle ?
+                    (char *)cache->handle->cache_obj->key : NULL, NULL);
+            return ap_pass_brigade(f->next, in);
+        }
+    }
+
     /* have we already run the cachability check and set up the
      * cached file handle?
      */

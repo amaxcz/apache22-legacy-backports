@@ -90,6 +90,12 @@ void ap_register_extra_mpm_process(pid_t pid)
 {
     extra_process_t *p = (extra_process_t *)malloc(sizeof(extra_process_t));
 
+    if (p == NULL) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, ap_server_conf,
+                     "Unable to track exiting MPM child process");
+        return;
+    }
+
     p->next = extras;
     p->pid = pid;
     extras = p;
@@ -264,7 +270,9 @@ void ap_reclaim_child_processes(int terminate)
             extra_process_t *next = cur_extra->next;
 
             if (reclaim_one_pid(cur_extra->pid, action_table[cur_action].action)) {
-                AP_DEBUG_ASSERT(1 == ap_unregister_extra_mpm_process(cur_extra->pid));
+                if (!ap_unregister_extra_mpm_process(cur_extra->pid)) {
+                    AP_DEBUG_ASSERT(0);
+                }
             }
             else {
                 ++not_dead_yet;
@@ -305,7 +313,9 @@ void ap_relieve_child_processes(void)
         extra_process_t *next = cur_extra->next;
 
         if (reclaim_one_pid(cur_extra->pid, DO_NOTHING)) {
-            AP_DEBUG_ASSERT(1 == ap_unregister_extra_mpm_process(cur_extra->pid));
+            if (!ap_unregister_extra_mpm_process(cur_extra->pid)) {
+                AP_DEBUG_ASSERT(0);
+            }
         }
         cur_extra = next;
     }
@@ -348,13 +358,29 @@ apr_status_t ap_mpm_safe_kill(pid_t pid, int sig)
     }
 #else
     pid_t pg;
+    apr_proc_t proc;
+    apr_status_t rv;
+    apr_exit_why_e why;
+    int status;
 
-    /* Ensure pid sanity. */
+    /* getpgid() alone is not an ownership check: the master and unrelated
+     * helpers can share the same process group. Only signal a direct child. */
     if (pid < 1) {
         return APR_EINVAL;
     }
+    proc.pid = pid;
+    rv = apr_proc_wait(&proc, &status, &why, APR_NOWAIT);
+    if (rv == APR_CHILD_DONE) {
+#ifdef AP_MPM_WANT_PROCESS_CHILD_STATUS
+        ap_process_child_status(&proc, why, status);
+#endif
+        return APR_EINVAL;
+    }
+    if (rv != APR_CHILD_NOTDONE) {
+        return APR_EINVAL;
+    }
 
-    pg = getpgid(pid);    
+    pg = getpgid(pid);
     if (pg == -1) {
         /* Process already dead... */
         return errno;
