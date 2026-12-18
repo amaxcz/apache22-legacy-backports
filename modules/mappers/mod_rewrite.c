@@ -1255,7 +1255,6 @@ static apr_status_t run_rewritemap_programs(server_rec *s, apr_pool_t *p)
     rewrite_server_conf *conf;
     apr_hash_index_t *hi;
     apr_status_t rc;
-    int lock_warning_issued = 0;
 
     conf = ap_get_module_config(s->module_config, &rewrite_module);
 
@@ -1282,11 +1281,11 @@ static apr_status_t run_rewritemap_programs(server_rec *s, apr_pool_t *p)
             continue;
         }
 
-        if (!lock_warning_issued && (!lockname || !*lockname)) {
-            ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s,
-                         "mod_rewrite: Running external rewrite maps "
-                         "without defining a RewriteLock is DANGEROUS!");
-            ++lock_warning_issued;
+        if (!lockname || !*lockname) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                         "mod_rewrite: external RewriteMap programs require "
+                         "RewriteLock to serialize shared pipe access");
+            return APR_EINVAL;
         }
 
         rc = rewritemap_program_child(p, map->argv[0], map->argv,
@@ -1299,6 +1298,27 @@ static apr_status_t run_rewritemap_programs(server_rec *s, apr_pool_t *p)
         }
         map->fpin  = fpin;
         map->fpout = fpout;
+    }
+
+    return APR_SUCCESS;
+}
+
+/* Discard the remainder of an oversized program-map response while the
+ * cross-process RewriteLock is still held.  The pipe is inherited by every
+ * child, so leaving bytes behind would make the next worker read this
+ * response as the answer to its own key.
+ */
+static apr_status_t rewrite_map_discard_line(apr_file_t *fpout, char current)
+{
+    apr_status_t rv;
+    apr_size_t nbytes;
+
+    while (current != '\n') {
+        nbytes = 1;
+        rv = apr_file_read(fpout, &current, &nbytes);
+        if (rv != APR_SUCCESS || nbytes != 1) {
+            return rv == APR_SUCCESS ? APR_EOF : rv;
+        }
     }
 
     return APR_SUCCESS;
@@ -1400,19 +1420,20 @@ static char *lookup_map_dbmfile(request_rec *r, const char *file,
 static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
                                 char *key)
 {
-    char *buf;
+    char *buf = NULL;
     char c;
-    apr_size_t i, nbytes, combined_len = 0;
+    apr_size_t i = 0, nbytes, combined_len = 0;
     apr_status_t rv;
     const char *eol = APR_EOL_STR;
     apr_size_t eolc = 0;
     int found_nl = 0;
     int lock_held = 0;
     int disable_map = 0;
+    int output_too_large = 0;
     int io_error = 0;
     result_list *buflist = NULL, *curbuf = NULL;
-    apr_file_t *fpin = map->fpin;
-    apr_file_t *fpout = map->fpout;
+    apr_file_t *fpin = NULL;
+    apr_file_t *fpout = NULL;
 
 #ifndef NO_WRITEV
     struct iovec iova[2];
@@ -1429,7 +1450,7 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
      * after the \n instead of the new key etc etc - in other words,
      * the Rewritemap falls out of sync with the requests).
      */
-    if (fpin == NULL || fpout == NULL || ap_strchr(key, '\n')) {
+    if (ap_strchr(key, '\n')) {
         return NULL;
     }
 
@@ -1443,6 +1464,17 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
             return NULL; /* Maybe this should be fatal? */
         }
         lock_held = 1;
+    }
+
+    /* Program map handles are shared across requests and processes. Read
+     * them only while holding RewriteLock, just like their I/O and cleanup. */
+    fpin = map->fpin;
+    fpout = map->fpout;
+    if (fpin == NULL || fpout == NULL) {
+        if (lock_held) {
+            apr_global_mutex_unlock(rewrite_mapr_lock_acquire);
+        }
+        return NULL;
     }
 
     /* write out the request key */
@@ -1516,8 +1548,14 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "mod_rewrite: RewriteMap response exceeds %lu bytes",
                               (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
-                rv = APR_ENOSPC;
-                disable_map = 1;
+                output_too_large = 1;
+                rv = rewrite_map_discard_line(fpout, c);
+                if (rv != APR_SUCCESS) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                                  "mod_rewrite: failed to drain oversized "
+                                  "RewriteMap response");
+                    disable_map = 1;
+                }
                 goto cleanup;
             }
             buf[i++] = c;
@@ -1554,8 +1592,14 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                                   "mod_rewrite: RewriteMap response exceeds %lu bytes",
                                   (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
-                    rv = APR_ENOSPC;
-                    disable_map = 1;
+                    output_too_large = 1;
+                    rv = rewrite_map_discard_line(fpout, c);
+                    if (rv != APR_SUCCESS) {
+                        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                                      "mod_rewrite: failed to drain oversized "
+                                      "RewriteMap response");
+                        disable_map = 1;
+                    }
                     goto cleanup;
                 }
                 combined_len += i;
@@ -1611,12 +1655,12 @@ cleanup:
         }
     }
 
-    if (disable_map) {
+    if (disable_map || output_too_large) {
         return NULL;
     }
 
     /* catch the "failed" case */
-    if (i == 4 && !strcasecmp(buf, "NULL")) {
+    if (i == 4 && buf && !strcasecmp(buf, "NULL")) {
         return NULL;
     }
 
