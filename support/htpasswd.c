@@ -49,6 +49,27 @@
 #include <signal.h>
 #ifdef __linux__
 #include <unistd.h>
+#include <sys/stat.h>
+#include <errno.h>
+
+static mode_t apr_perms_to_mode(apr_fileperms_t perms)
+{
+    mode_t mode = 0;
+
+    if (perms & APR_FPROT_UREAD)  mode |= S_IRUSR;
+    if (perms & APR_FPROT_UWRITE) mode |= S_IWUSR;
+    if (perms & APR_FPROT_UEXECUTE) mode |= S_IXUSR;
+    if (perms & APR_FPROT_GREAD)  mode |= S_IRGRP;
+    if (perms & APR_FPROT_GWRITE) mode |= S_IWGRP;
+    if (perms & APR_FPROT_GEXECUTE) mode |= S_IXGRP;
+    if (perms & APR_FPROT_WREAD)  mode |= S_IROTH;
+    if (perms & APR_FPROT_WWRITE) mode |= S_IWOTH;
+    if (perms & APR_FPROT_WEXECUTE) mode |= S_IXOTH;
+    if (perms & APR_FPROT_USETID) mode |= S_ISUID;
+    if (perms & APR_FPROT_GSETID) mode |= S_ISGID;
+    if (perms & APR_FPROT_WSTICKY) mode |= S_ISVTX;
+    return mode;
+}
 #endif
 
 #if APR_HAVE_STDIO_H
@@ -714,15 +735,36 @@ int main(int argc, const char * const argv[])
             exit(ERR_FILEPERM);
         }
     }
+#else
+    if (existing_file &&
+        apr_file_perms_set(temp_path, original.protection) != APR_SUCCESS) {
+        apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
+                        argv[0]);
+        apr_file_close(ftemp);
+        exit(ERR_FILEPERM);
+    }
 #endif
     if (apr_file_sync(ftemp) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to sync temporary password file" NL,
                         argv[0]);
         exit(ERR_FILEPERM);
     }
-    if (apr_file_close(ftemp) != APR_SUCCESS ||
-        (existing_file && apr_file_perms_set(temp_path, original.protection)
-                          != APR_SUCCESS)) {
+#ifdef __linux__
+    if (existing_file) {
+        apr_os_file_t fd;
+        rv = apr_os_file_get(&fd, ftemp);
+        if (rv == APR_SUCCESS && fchmod(fd, apr_perms_to_mode(original.protection)) != 0) {
+            rv = APR_FROM_OS_ERROR(errno);
+        }
+        if (rv != APR_SUCCESS) {
+            apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
+                            argv[0]);
+            apr_file_close(ftemp);
+            exit(ERR_FILEPERM);
+        }
+    }
+#endif
+    if (apr_file_close(ftemp) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to finalize temporary file" NL,
                         argv[0]);
         exit(ERR_FILEPERM);

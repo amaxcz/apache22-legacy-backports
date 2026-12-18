@@ -324,6 +324,8 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
     /* If your platform doesn't define rlim_t then typedef it in ap_config.h */
     rlim_t cur = 0;
     rlim_t max = 0;
+    int cur_set = 0;
+    int max_set = 0;
     char *end;
     apr_int64_t parsed;
 
@@ -339,6 +341,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
     if ((str = ap_getword_conf(cmd->pool, &arg))) {
         if (!strcasecmp(str, "max")) {
             cur = limit->rlim_max;
+            cur_set = 1;
         }
         else {
             errno = 0;
@@ -353,6 +356,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
                 return;
             }
             cur = (rlim_t)parsed;
+            cur_set = 1;
         }
     }
     else {
@@ -365,6 +369,7 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
     if (arg2 && (str = ap_getword_conf(cmd->pool, &arg2))) {
         if (!strcasecmp(str, "max")) {
             max = limit->rlim_max;
+            max_set = 1;
         }
         else {
             errno = 0;
@@ -379,22 +384,38 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
                 return;
             }
             max = (rlim_t)parsed;
+            max_set = 1;
         }
     }
 
-    /* if we aren't running as root, cannot increase max */
+    if (max_set && cur_set && cur > max) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                     "Soft limit exceeds maximum for %s", cmd->cmd->name);
+        *plimit = NULL;
+        return;
+    }
+
+    /* Non-root callers may lower the hard limit but cannot raise it. */
     if (geteuid()) {
-        limit->rlim_cur = cur;
-        if (max) {
-            ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
-                         "Must be uid 0 to raise maximum %s", cmd->cmd->name);
+        if (cur_set) {
+            limit->rlim_cur = cur;
+        }
+        if (max_set) {
+            if (max > limit->rlim_max) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+                             "Must be uid 0 to raise maximum %s",
+                             cmd->cmd->name);
+            }
+            else {
+                limit->rlim_max = max;
+            }
         }
     }
     else {
-        if (cur) {
+        if (cur_set) {
             limit->rlim_cur = cur;
         }
-        if (max) {
+        if (max_set) {
             limit->rlim_max = max;
         }
     }
@@ -419,7 +440,7 @@ static apr_status_t ap_unix_create_privileged_process(
                               apr_procattr_t *attr, ap_unix_identity_t *ugid,
                               apr_pool_t *p)
 {
-    int i = 0;
+    apr_size_t i = 0;
     const char **newargs;
     char *newprogname;
     char *execuser, *execgroup;
@@ -454,19 +475,25 @@ static apr_status_t ap_unix_create_privileged_process(
         return APR_ENOMEM;
     }
 
-    i = 0;
-    if (args) {
-        while (args[i]) {
-            i++;
-            }
+    while (args && args[i]) {
+        if (i >= APR_SIZE_MAX / sizeof(char *) - 4) {
+            return APR_ENOMEM;
+        }
+        ++i;
     }
-    /* allocate space for 4 new args, the input args, and a null terminator */
+    /* allocate space for the identity arguments and the null terminator */
     newargs = apr_palloc(p, sizeof(char *) * (i + 4));
+    if (!newargs) {
+        return APR_ENOMEM;
+    }
     newprogname = SUEXEC_BIN;
     newargs[0] = SUEXEC_BIN;
     newargs[1] = execuser;
     newargs[2] = execgroup;
     newargs[3] = apr_pstrdup(p, argv0);
+    if (!newargs[3]) {
+        return APR_ENOMEM;
+    }
 
     /*
     ** using a shell to execute suexec makes no sense thus

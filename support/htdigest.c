@@ -57,6 +57,27 @@
 #include <conio.h>
 #endif
 
+#ifdef __linux__
+static mode_t apr_perms_to_mode(apr_fileperms_t perms)
+{
+    mode_t mode = 0;
+
+    if (perms & APR_FPROT_UREAD)  mode |= S_IRUSR;
+    if (perms & APR_FPROT_UWRITE) mode |= S_IWUSR;
+    if (perms & APR_FPROT_UEXECUTE) mode |= S_IXUSR;
+    if (perms & APR_FPROT_GREAD)  mode |= S_IRGRP;
+    if (perms & APR_FPROT_GWRITE) mode |= S_IWGRP;
+    if (perms & APR_FPROT_GEXECUTE) mode |= S_IXGRP;
+    if (perms & APR_FPROT_WREAD)  mode |= S_IROTH;
+    if (perms & APR_FPROT_WWRITE) mode |= S_IWOTH;
+    if (perms & APR_FPROT_WEXECUTE) mode |= S_IXOTH;
+    if (perms & APR_FPROT_USETID) mode |= S_ISUID;
+    if (perms & APR_FPROT_GSETID) mode |= S_ISGID;
+    if (perms & APR_FPROT_WSTICKY) mode |= S_ISVTX;
+    return mode;
+}
+#endif
+
 
 #define MAX_STRING_LEN 256
 
@@ -310,7 +331,7 @@ int main(int argc, const char * const argv[])
 #ifdef __linux__
         apr_os_file_t fd;
         rv = apr_os_file_get(&fd, temp);
-        if (rv == APR_SUCCESS && fchmod(fd, permissions) != 0) {
+        if (rv == APR_SUCCESS && fchmod(fd, apr_perms_to_mode(permissions)) != 0) {
             rv = APR_FROM_OS_ERROR(errno);
         }
 #else

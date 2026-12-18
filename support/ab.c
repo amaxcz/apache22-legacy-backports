@@ -232,6 +232,13 @@ typedef STACK_OF(X509) X509_STACK_TYPE;
 #define STATE_CONNECTED   2     /* we know TCP connect completed */
 #define STATE_READ        3
 
+#ifdef USE_SSL
+#define SSL_RETRY_NONE      0
+#define SSL_RETRY_HANDSHAKE 1
+#define SSL_RETRY_WRITE     2
+#define SSL_RETRY_READ      3
+#endif
+
 #define CBUFFSIZE (2048)
 
 struct connection {
@@ -257,6 +264,8 @@ struct connection {
     int socknum;
 #ifdef USE_SSL
     SSL *ssl;
+    int ssl_retry;
+    apr_int16_t ssl_wait_events;
 #endif
 };
 
@@ -363,6 +372,32 @@ struct data *stats;         /* data for each request */
 apr_pool_t *cntxt;
 
 apr_pollset_t *readbits;
+
+#ifdef USE_SSL
+static apr_status_t ssl_update_poll(struct connection *c,
+                                    apr_int16_t events, int retry)
+{
+    apr_pollfd_t pollfd;
+    apr_status_t rv;
+
+    memset(&pollfd, 0, sizeof(pollfd));
+    pollfd.desc_type = APR_POLL_SOCKET;
+    pollfd.desc.s = c->aprsock;
+    pollfd.client_data = c;
+    pollfd.reqevents = events;
+
+    rv = apr_pollset_remove(readbits, &pollfd);
+    if (rv != APR_SUCCESS && rv != APR_NOTFOUND) {
+        return rv;
+    }
+    rv = apr_pollset_add(readbits, &pollfd);
+    if (rv == APR_SUCCESS) {
+        c->ssl_retry = retry;
+        c->ssl_wait_events = events;
+    }
+    return rv;
+}
+#endif
 
 apr_sockaddr_t *destsa;
 
@@ -492,11 +527,11 @@ static void ssl_print_cert_info(BIO *bio, X509 *cert)
 
     BIO_printf(bio, "Certificate version: %ld\n", X509_get_version(cert)+1);
     BIO_printf(bio,"Valid from: ");
-    ASN1_UTCTIME_print(bio, X509_get_notBefore(cert));
+    ASN1_TIME_print(bio, X509_get0_notBefore(cert));
     BIO_printf(bio,"\n");
 
     BIO_printf(bio,"Valid to  : ");
-    ASN1_UTCTIME_print(bio, X509_get_notAfter(cert));
+    ASN1_TIME_print(bio, X509_get0_notAfter(cert));
     BIO_printf(bio,"\n");
 
     {
@@ -553,13 +588,14 @@ static void ssl_proceed_handshake(struct connection *c)
 
     while (do_next) {
         int ret, ecode;
-        apr_pollfd_t new_pollfd = { 0 };
 
         ret = SSL_do_handshake(c->ssl);
         ecode = SSL_get_error(c->ssl, ret);
 
         switch (ecode) {
         case SSL_ERROR_NONE:
+            c->ssl_retry = SSL_RETRY_NONE;
+            c->ssl_wait_events = 0;
             if (verbosity >= 2)
                 ssl_print_info(c);
             if (ssl_info == NULL) {
@@ -598,19 +634,17 @@ static void ssl_proceed_handshake(struct connection *c)
             do_next = 0;
             break;
         case SSL_ERROR_WANT_READ:
-            new_pollfd.desc_type = APR_POLL_SOCKET;
-            new_pollfd.reqevents = APR_POLLIN;
-            new_pollfd.desc.s = c->aprsock;
-            new_pollfd.client_data = c;
-            apr_pollset_add(readbits, &new_pollfd);
+            if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_HANDSHAKE)
+                != APR_SUCCESS) {
+                close_connection(c);
+            }
             do_next = 0;
             break;
         case SSL_ERROR_WANT_WRITE:
-            new_pollfd.desc_type = APR_POLL_SOCKET;
-            new_pollfd.reqevents = APR_POLLOUT;
-            new_pollfd.desc.s = c->aprsock;
-            new_pollfd.client_data = c;
-            apr_pollset_add(readbits, &new_pollfd);
+            if (ssl_update_poll(c, APR_POLLOUT, SSL_RETRY_HANDSHAKE)
+                != APR_SUCCESS) {
+                close_connection(c);
+            }
             do_next = 0;
             break;
         case SSL_ERROR_WANT_CONNECT:
@@ -666,22 +700,14 @@ static void write_request(struct connection * c)
             if (e_ssl <= 0) {
                 int ssl_error = SSL_get_error(c->ssl, e_ssl);
                 if (ssl_error == SSL_ERROR_WANT_WRITE) {
-                    apr_pollfd_t pollfd = { 0 };
-                    pollfd.desc_type = APR_POLL_SOCKET;
-                    pollfd.reqevents = APR_POLLOUT;
-                    pollfd.desc.s = c->aprsock;
-                    pollfd.client_data = c;
-                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
+                    if (ssl_update_poll(c, APR_POLLOUT, SSL_RETRY_WRITE)
+                        != APR_SUCCESS)
                         close_connection(c);
                     return;
                 }
                 if (ssl_error == SSL_ERROR_WANT_READ) {
-                    apr_pollfd_t pollfd = { 0 };
-                    pollfd.desc_type = APR_POLL_SOCKET;
-                    pollfd.reqevents = APR_POLLIN;
-                    pollfd.desc.s = c->aprsock;
-                    pollfd.client_data = c;
-                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
+                    if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_WRITE)
+                        != APR_SUCCESS)
                         close_connection(c);
                     return;
                 }
@@ -691,6 +717,8 @@ static void write_request(struct connection * c)
                 return;
             }
             l = (apr_size_t)e_ssl;
+            c->ssl_retry = SSL_RETRY_NONE;
+            c->ssl_wait_events = 0;
             e = APR_SUCCESS;
         }
         else
@@ -710,14 +738,21 @@ static void write_request(struct connection * c)
 
     c->state = STATE_READ;
     c->endwrite = lasttime = apr_time_now();
+#ifdef USE_SSL
+    if (c->ssl) {
+        if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_NONE) != APR_SUCCESS) {
+            close_connection(c);
+            return;
+        }
+    }
+    else
+#endif
     {
         apr_pollfd_t remove_pollfd = { 0 };
+        apr_pollfd_t new_pollfd = { 0 };
         remove_pollfd.desc_type = APR_POLL_SOCKET;
         remove_pollfd.desc.s = c->aprsock;
         apr_pollset_remove(readbits, &remove_pollfd);
-    }
-    {
-        apr_pollfd_t new_pollfd = { 0 };
         new_pollfd.desc_type = APR_POLL_SOCKET;
         new_pollfd.reqevents = APR_POLLIN;
         new_pollfd.desc.s = c->aprsock;
@@ -1364,6 +1399,10 @@ static void close_connection(struct connection * c)
         apr_socket_close(c->aprsock);
     }
     c->state = STATE_UNCONNECTED;
+#ifdef USE_SSL
+    c->ssl_retry = SSL_RETRY_NONE;
+    c->ssl_wait_events = 0;
+#endif
 
     /* connect again */
     start_connect(c);
@@ -1388,14 +1427,22 @@ static int read_connection(struct connection * c)
         if (status <= 0) {
             int scode = SSL_get_error(c->ssl, status);
 
+            if (scode == SSL_ERROR_WANT_READ || scode == SSL_ERROR_WANT_WRITE) {
+                apr_int16_t events = (scode == SSL_ERROR_WANT_READ)
+                    ? APR_POLLIN : APR_POLLOUT;
+                if (ssl_update_poll(c, events, SSL_RETRY_READ) != APR_SUCCESS) {
+                    close_connection(c);
+                    return 1;
+                }
+                return 0;
+            }
             if (scode == SSL_ERROR_ZERO_RETURN) {
                 /* connection closed cleanly: */
                 good++;
                 close_connection(c);
                 return 1;
             }
-            else if (scode != SSL_ERROR_WANT_WRITE
-                     && scode != SSL_ERROR_WANT_READ) {
+            else {
                 /* some fatal error: */
                 c->read = 0;
                 BIO_printf(bio_err, "SSL read failed - closing connection\n");
@@ -1828,6 +1875,22 @@ static void test(void)
             rv = next_fd->rtnevents;
 
 #ifdef USE_SSL
+            if (c->ssl_retry != SSL_RETRY_NONE &&
+                (rv & c->ssl_wait_events)) {
+                int retry = c->ssl_retry;
+                c->ssl_retry = SSL_RETRY_NONE;
+                c->ssl_wait_events = 0;
+                if (retry == SSL_RETRY_HANDSHAKE) {
+                    ssl_proceed_handshake(c);
+                }
+                else if (retry == SSL_RETRY_WRITE) {
+                    write_request(c);
+                }
+                else if (retry == SSL_RETRY_READ && read_connection(c)) {
+                    continue;
+                }
+                continue;
+            }
             if (c->state == STATE_CONNECTED && c->ssl && SSL_in_init(c->ssl)) {
                 ssl_proceed_handshake(c);
                 continue;
@@ -1920,7 +1983,11 @@ static void test(void)
              * connection is in STATE_READ or STATE_CONNECTING we'll add the
              * socket back in as APR_POLLIN.
              */
-                if (c->state == STATE_READ) {
+                if (c->state == STATE_READ
+#ifdef USE_SSL
+                    && (!c->ssl || c->ssl_retry == SSL_RETRY_NONE)
+#endif
+                   ) {
                     apr_pollfd_t new_pollfd = { 0 };
                     new_pollfd.desc_type = APR_POLL_SOCKET;
                     new_pollfd.reqevents = APR_POLLIN;
