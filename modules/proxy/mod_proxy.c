@@ -17,6 +17,7 @@
 #define CORE_PRIVATE
 
 #include "mod_proxy.h"
+#include <errno.h>
 #include "mod_core.h"
 #include "apr_optional.h"
 #include "scoreboard.h"
@@ -61,10 +62,11 @@ static int proxy_parse_config_int64(const char *arg, apr_int64_t *value)
     char *end;
     apr_int64_t parsed;
 
-    if (!arg || !*arg)
+    if (!arg || !*arg || apr_isspace(*arg))
         return 0;
+    errno = 0;
     parsed = apr_strtoi64(arg, &end, 10);
-    if (end == arg || *end)
+    if (errno == ERANGE || end == arg || *end)
         return 0;
     *value = parsed;
     return 1;
@@ -1314,6 +1316,8 @@ static const char *
     char *p, *q;
     char *r, *f, *scheme;
     ap_regex_t *reg = NULL;
+    char *port_end;
+    apr_int64_t parsed_port;
     int port;
 
     r = apr_pstrdup(cmd->pool, r1);
@@ -1331,12 +1335,15 @@ static const char *
     }
     q = strchr(p + 3, ':');
     if (q != NULL) {
-        if (sscanf(q + 1, "%u", &port) != 1 || port > 65535) {
+        parsed_port = apr_strtoi64(q + 1, &port_end, 10);
+        if (port_end == q + 1 || *port_end != '\0'
+            || parsed_port < 1 || parsed_port > 65535) {
             if (regex)
                 return "ProxyRemoteMatch: Bad syntax for a remote proxy server (bad port number)";
             else
                 return "ProxyRemote: Bad syntax for a remote proxy server (bad port number)";
         }
+        port = (int)parsed_port;
         *q = '\0';
     }
     else

@@ -39,8 +39,10 @@
 
 #include "apr.h"
 #include "apr_network_io.h"
+#include "apr_lib.h"
 #include "apr_strings.h"
 #include "apr_optional.h"
+#include <limits.h>
 
 #include <limits.h>
 
@@ -164,6 +166,8 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
     apr_port_t sav_rmt_port, sav_our_port;
     apr_size_t i;
     char *cp;
+    char *port_end;
+    apr_int64_t parsed_port;
     char buffer[RFC1413_MAXDATA + 1];
     char user[RFC1413_USERLEN + 1];     /* XXX */
     apr_size_t buflen;
@@ -224,9 +228,35 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
 
 /* RFC1413_USERLEN = 512 */
     ap_xlate_proto_from_ascii(buffer, i);
-    if (sscanf(buffer, "%hu , %hu : USERID :%*[^:]:%512s", &rmt_port, &our_port,
-               user) != 3 || sav_rmt_port != rmt_port
-        || sav_our_port != our_port)
+    cp = buffer;
+    if (apr_isspace(*cp) || *cp == '+')
+        return APR_EINVAL;
+    parsed_port = apr_strtoi64(cp, &port_end, 10);
+    if (port_end == cp || parsed_port < 0 || parsed_port > USHRT_MAX)
+        return APR_EINVAL;
+    rmt_port = (apr_port_t)parsed_port;
+    cp = port_end;
+    while (apr_isspace(*cp)) {
+        ++cp;
+    }
+    if (*cp++ != ',')
+        return APR_EINVAL;
+    while (apr_isspace(*cp)) {
+        ++cp;
+    }
+    if (*cp == '+' || *cp == '-')
+        return APR_EINVAL;
+    parsed_port = apr_strtoi64(cp, &port_end, 10);
+    if (port_end == cp || parsed_port < 0 || parsed_port > USHRT_MAX)
+        return APR_EINVAL;
+    our_port = (apr_port_t)parsed_port;
+    cp = port_end;
+    while (apr_isspace(*cp)) {
+        ++cp;
+    }
+    if (*cp++ != ':'
+        || sscanf(cp, " USERID :%*[^:]:%512s", user) != 1
+        || sav_rmt_port != rmt_port || sav_our_port != our_port)
         return APR_EINVAL;
 
     /*

@@ -19,6 +19,9 @@
 #include "apr_lib.h"
 #include "apr_strings.h"
 #include "apr_hash.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 #include "httpd.h"
 #include "http_config.h"
 #include "http_request.h"
@@ -163,6 +166,24 @@ static int filter_init(ap_filter_t *f)
     return OK;
 }
 
+static int filter_parse_int(const char *text, int *value)
+{
+    char *end;
+    long parsed;
+
+    if (text == NULL || *text == '\0' || apr_isspace(*text)) {
+        return 0;
+    }
+    errno = 0;
+    parsed = strtol(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0'
+        || parsed < INT_MIN || parsed > INT_MAX) {
+        return 0;
+    }
+    *value = (int)parsed;
+    return 1;
+}
+
 static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
 {
     ap_filter_provider_t *provider;
@@ -240,31 +261,43 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
                 }
                 break;
             case INT_EQ:
-                if (atoi(str) != provider->match.number) {
-                    match = 0;
+                {
+                    int number;
+                    if (!filter_parse_int(str, &number)
+                        || number != provider->match.number) {
+                        match = 0;
+                    }
                 }
                 break;
             /* Integer comparisons should be [var] OP [match]
              * We need to set match = 0 if the condition fails
              */
             case INT_LT:
-                if (atoi(str) >= provider->match.number) {
-                    match = 0;
+                {
+                    int number;
+                    if (!filter_parse_int(str, &number)
+                        || number >= provider->match.number) match = 0;
                 }
                 break;
             case INT_LE:
-                if (atoi(str) > provider->match.number) {
-                    match = 0;
+                {
+                    int number;
+                    if (!filter_parse_int(str, &number)
+                        || number > provider->match.number) match = 0;
                 }
                 break;
             case INT_GT:
-                if (atoi(str) <= provider->match.number) {
-                    match = 0;
+                {
+                    int number;
+                    if (!filter_parse_int(str, &number)
+                        || number <= provider->match.number) match = 0;
                 }
                 break;
             case INT_GE:
-                if (atoi(str) < provider->match.number) {
-                    match = 0;
+                {
+                    int number;
+                    if (!filter_parse_int(str, &number)
+                        || number < provider->match.number) match = 0;
                 }
                 break;
             case DEFINED:        /* we already handled this:-) */
@@ -517,6 +550,7 @@ static const char *filter_provider(cmd_parms *cmd, void *CFG, const char *args)
     const char *rxend;
     const char *c;
     char *str;
+    int number;
     const char *eq;
     ap_filter_rec_t* frec;
     ap_filter_rec_t* provider_frec;
@@ -571,7 +605,10 @@ static const char *filter_provider(cmd_parms *cmd, void *CFG, const char *args)
         else {
             provider->match_type = INT_LT;
         }
-        provider->match.number = atoi(match);
+        if (!filter_parse_int(match, &number)) {
+            return "FilterProvider: invalid integer match";
+        }
+        provider->match.number = number;
         break;
     case '>':
         if (*match == '=') {
@@ -581,11 +618,17 @@ static const char *filter_provider(cmd_parms *cmd, void *CFG, const char *args)
         else {
             provider->match_type = INT_GT;
         }
-        provider->match.number = atoi(match);
+        if (!filter_parse_int(match, &number)) {
+            return "FilterProvider: invalid integer match";
+        }
+        provider->match.number = number;
         break;
     case '=':
         provider->match_type = INT_EQ;
-        provider->match.number = atoi(match);
+        if (!filter_parse_int(match, &number)) {
+            return "FilterProvider: invalid integer match";
+        }
+        provider->match.number = number;
         break;
     case '/':
         provider->match_type = REGEX_MATCH;

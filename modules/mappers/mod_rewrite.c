@@ -2680,9 +2680,33 @@ static void add_cookie(request_rec *r, char *s)
             httponly = secure ? apr_strtok(NULL, ":", &tok_cntx) : NULL;
 
             if (expires) {
+                char *end;
+                apr_int64_t minutes;
+                apr_time_t delta;
+                apr_time_t expiry_time;
                 apr_time_exp_t tms;
-                apr_time_exp_gmt(&tms, r->request_time
-                                     + apr_time_from_sec((60 * atol(expires))));
+
+                minutes = apr_strtoi64(expires, &end, 10);
+                if (apr_isspace(*expires) || end == expires || *end != '\0'
+                    || minutes > (APR_INT64_MAX / APR_USEC_PER_SEC) / 60
+                    || minutes < -((APR_INT64_MAX / APR_USEC_PER_SEC) / 60)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "mod_rewrite: invalid cookie expiration interval");
+                    return;
+                }
+                delta = apr_time_from_sec(minutes * 60);
+                if ((delta > 0 && r->request_time > APR_INT64_MAX - delta)
+                    || (delta < 0 && r->request_time < (-APR_INT64_MAX - 1) - delta)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "mod_rewrite: cookie expiration time overflows");
+                    return;
+                }
+                expiry_time = r->request_time + delta;
+                if (apr_time_exp_gmt(&tms, expiry_time) != APR_SUCCESS) {
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "mod_rewrite: could not format cookie expiration time");
+                    return;
+                }
                 exp_time = apr_psprintf(r->pool, "%s, %.2d-%s-%.4d "
                                                  "%.2d:%.2d:%.2d GMT",
                                         apr_day_snames[tms.tm_wday],

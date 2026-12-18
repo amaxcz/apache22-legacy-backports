@@ -17,6 +17,9 @@
 #define CORE_PRIVATE
 
 #include "mod_cache.h"
+#include <errno.h>
+#include <float.h>
+#include <stdlib.h>
 
 module AP_MODULE_DECLARE_DATA cache_module;
 APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
@@ -849,10 +852,17 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
              * an expiration time of now. This causes some problems with
              * freshness calculations, so we choose the else path...
              */
-            apr_time_t x = (apr_time_t) ((date - lastmod) * conf->factor);
+            apr_time_t age = date - lastmod;
+            apr_time_t x;
 
-            if (x > conf->maxex) {
+            /* Clamp before converting the product to apr_time_t: a valid,
+             * finite configuration factor can still make the product exceed
+             * the integer range. */
+            if (conf->factor >= (double)conf->maxex / (double)age) {
                 x = conf->maxex;
+            }
+            else {
+                x = (apr_time_t)(age * conf->factor);
             }
             exp = date + x;
         }
@@ -1344,12 +1354,16 @@ static const char *set_cache_factor(cmd_parms *parms, void *dummy,
                                     const char *arg)
 {
     cache_server_conf *conf;
+    char *end;
     double val;
 
     conf =
         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
                                                   &cache_module);
-    if (sscanf(arg, "%lg", &val) != 1) {
+    errno = 0;
+    val = strtod(arg, &end);
+    if (end == arg || *end != '\0' || errno == ERANGE || val != val
+        || val > DBL_MAX || val < 0.0) {
         return "CacheLastModifiedFactor value must be a float";
     }
     conf->factor = val;
