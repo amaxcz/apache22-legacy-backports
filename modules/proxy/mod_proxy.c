@@ -1156,8 +1156,19 @@ static int proxy_handler(request_rec *r)
         /* Try again if the worker is unusable and the service is
          * unavailable.
          */
-    } while (!PROXY_WORKER_IS_USABLE(worker) &&
-             max_attempts > attempts++);
+        if (!PROXY_WORKER_IS_USABLE(worker) && max_attempts > attempts++) {
+            /* Release this attempt's balancer accounting before selecting
+             * another worker. The final cleanup below handles only the last
+             * worker, so skipping this hook would leave earlier workers busy.
+             */
+            if (balancer) {
+                proxy_run_post_request(worker, balancer, r, conf);
+            }
+            worker = NULL;
+            continue;
+        }
+        break;
+    } while (1);
 
     if (DECLINED == access_status) {
         ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,

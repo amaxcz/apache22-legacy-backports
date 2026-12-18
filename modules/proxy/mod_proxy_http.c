@@ -489,6 +489,7 @@ static int stream_reqbody_cl(apr_pool_t *p,
                          "proxy: failed to determine request body length");
             return HTTP_INTERNAL_SERVER_ERROR;
         }
+
         bytes_streamed += bytes;
 
         /* If this brigade contains EOS, either stop or remove it. */
@@ -616,7 +617,15 @@ static int spool_reqbody_cl(apr_pool_t *p,
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 
-        if (bytes_spooled + bytes > MAX_MEM_SPOOL) {
+        if (bytes < 0 || bytes_spooled < 0 ||
+            bytes > APR_INT64_MAX - bytes_spooled) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                         "proxy: request body length overflow");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+
+        if (bytes > MAX_MEM_SPOOL ||
+            bytes_spooled > MAX_MEM_SPOOL - bytes) {
             /* can't spool any more in memory; write latest brigade to disk */
             if (tmpfile == NULL) {
                 const char *temp_dir;
@@ -669,6 +678,12 @@ static int spool_reqbody_cl(apr_pool_t *p,
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
                 AP_DEBUG_ASSERT(bytes_read == bytes_written);
+                if ((apr_uint64_t)bytes_written >
+                    (apr_uint64_t)APR_INT64_MAX - (apr_uint64_t)fsize) {
+                    ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                                 "proxy: spooled request body length overflow");
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
                 fsize += bytes_written;
             }
             apr_brigade_cleanup(input_brigade);
@@ -1373,9 +1388,12 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
             ++value;            /* Skip to start of value   */
 
         /* should strip trailing whitespace as well */
-        for (end = &value[strlen(value)-1]; end > value && apr_isspace(*end); --
-end)
-            *end = '\0';
+        if (*value) {
+            for (end = value + strlen(value) - 1;
+                 end > value && apr_isspace(*end); --end) {
+                *end = '\0';
+            }
+        }
 
         /* make sure we add so as not to destroy duplicated headers
          * Modify headers requiring canonicalisation and/or affected

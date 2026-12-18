@@ -1176,6 +1176,40 @@ PROXY_DECLARE(const char *) ap_proxy_location_reverse_map(request_rec *r,
  * other matches we'll refrain and use apr_strmatch to find path=/domain=
  * and stick to plain strings for the config values.
  */
+static const char *proxy_cookie_attr_last(
+        const apr_strmatch_pattern *pattern, size_t marker_len,
+        const char *str, size_t len)
+{
+    const char *cursor = str;
+    const char *limit = str + len;
+    const char *last = NULL;
+    int first = 1;
+
+    while (cursor < limit) {
+        const char *semi = memchr(cursor, ';', limit - cursor);
+        const char *end = semi ? semi : limit;
+        const char *start = cursor;
+        const char *match;
+
+        while (start < end && (*start == ' ' || *start == '\t')) {
+            ++start;
+        }
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+            --end;
+        }
+        if (!first && start < end &&
+            (match = apr_strmatch(pattern, start, end - start)) == start) {
+            last = match + marker_len;
+        }
+        first = 0;
+        if (semi == NULL) {
+            break;
+        }
+        cursor = semi + 1;
+    }
+    return last;
+}
+
 PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
                               proxy_dir_conf *conf, const char *str)
 {
@@ -1206,8 +1240,8 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
     * Find the match and replacement, but save replacing until we've done
     * both path and domain so we know the new strlen
     */
-    if ((pathp = apr_strmatch(conf->cookie_path_str, str, len)) != NULL) {
-        pathp += 5;
+    pathp = proxy_cookie_attr_last(conf->cookie_path_str, 5, str, len);
+    if (pathp != NULL) {
         poffs = pathp - str;
         pathe = ap_strchr_c(pathp, ';');
         l1 = pathe ? (pathe - pathp) : strlen(pathp);
@@ -1234,8 +1268,8 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
         }
     }
 
-    if ((domainp = apr_strmatch(conf->cookie_domain_str, str, len)) != NULL) {
-        domainp += 7;
+    domainp = proxy_cookie_attr_last(conf->cookie_domain_str, 7, str, len);
+    if (domainp != NULL) {
         doffs = domainp - str;
         domaine = ap_strchr_c(domainp, ';');
         l1 = domaine ? (domaine - domainp) : strlen(domainp);
@@ -2250,23 +2284,21 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
                                     conn->port, 0,
                                     conn->pool);
     }
-    else if (!worker->cp->addr) {
+    else if (worker->is_address_reusable) {
         if ((err = PROXY_THREAD_LOCK(worker)) != APR_SUCCESS) {
             ap_log_error(APLOG_MARK, APLOG_ERR, err, r->server,
                          "proxy: lock");
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 
-        /*
-         * Worker can have the single constant backend adress.
-         * The single DNS lookup is used once per worker.
-         * If dynamic change is needed then set the addr to NULL
-         * inside dynamic config to force the lookup.
-         */
-        err = apr_sockaddr_info_get(&(worker->cp->addr),
-                                    conn->hostname, APR_UNSPEC,
-                                    conn->port, 0,
-                                    worker->cp->pool);
+        /* Worker can have one constant backend address. Resolve it once,
+         * with both the test and publication protected by the same lock. */
+        if (worker->cp->addr == NULL) {
+            err = apr_sockaddr_info_get(&(worker->cp->addr),
+                                        conn->hostname, APR_UNSPEC,
+                                        conn->port, 0,
+                                        worker->cp->pool);
+        }
         conn->addr = worker->cp->addr;
         if ((uerr = PROXY_THREAD_UNLOCK(worker)) != APR_SUCCESS) {
             ap_log_error(APLOG_MARK, APLOG_ERR, uerr, r->server,

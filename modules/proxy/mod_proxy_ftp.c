@@ -303,6 +303,7 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
 
 typedef struct {
     apr_bucket_brigade *in;
+    ap_regex_t *ls_regex;
     char buffer[MAX_STRING_LEN];
     enum {
         HEADER, BODY, FOOTER
@@ -335,6 +336,10 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
         ctx->in = apr_brigade_create(p, c->bucket_alloc);
         ctx->buffer[0] = 0;
         ctx->state = HEADER;
+        ctx->ls_regex = ap_pregcomp(p, LS_REG_PATTERN, AP_REG_EXTENDED);
+        if (ctx->ls_regex == NULL) {
+            return APR_ENOMEM;
+        }
     }
 
     /* combine the stored and the new */
@@ -467,12 +472,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
         int found = 0;
         int eos = 0;
 
-        ap_regex_t *re = NULL;
         ap_regmatch_t re_result[LS_REG_MATCH];
-
-        /* Compile the output format of "ls -s1" as a fallback for non-unix ftp listings */
-        re = ap_pregcomp(p, LS_REG_PATTERN, AP_REG_EXTENDED);
-        ap_assert(re != NULL);
 
         /* get a complete line */
         /* if the buffer overruns - throw data away */
@@ -596,7 +596,8 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
             }
         }
         /* Try a fallback for listings in the format of "ls -s1" */
-        else if (0 == ap_regexec(re, ctx->buffer, LS_REG_MATCH, re_result, 0)) {
+        else if (0 == ap_regexec(ctx->ls_regex, ctx->buffer, LS_REG_MATCH,
+                                 re_result, 0)) {
 
             filename = apr_pstrndup(p, &ctx->buffer[re_result[2].rm_so], re_result[2].rm_eo - re_result[2].rm_so);
 
@@ -988,32 +989,37 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
        "proxy: FTP: connecting %s to %s:%d", url, connectname, connectport);
 
     if (worker->is_address_reusable) {
-        if (!worker->cp->addr) {
-            if ((err = PROXY_THREAD_LOCK(worker)) != APR_SUCCESS) {
-                ap_log_error(APLOG_MARK, APLOG_ERR, err, r->server,
-                             "proxy: FTP: lock");
-                return HTTP_INTERNAL_SERVER_ERROR;
-            }
+        if ((err = PROXY_THREAD_LOCK(worker)) != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, err, r->server,
+                         "proxy: FTP: lock");
+            return HTTP_INTERNAL_SERVER_ERROR;
         }
         connect_addr = worker->cp->addr;
         address_pool = worker->cp->pool;
+        if (connect_addr == NULL) {
+            err = apr_sockaddr_info_get(&connect_addr, connectname,
+                                        APR_UNSPEC, connectport, 0,
+                                        address_pool);
+            if (err == APR_SUCCESS) {
+                worker->cp->addr = connect_addr;
+            }
+        }
+        if ((uerr = PROXY_THREAD_UNLOCK(worker)) != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, uerr, r->server,
+                         "proxy: FTP: unlock");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
     }
-    else
+    else {
         address_pool = r->pool;
+    }
 
     /* do a DNS lookup for the destination host */
-    if (!connect_addr)
+    if (!worker->is_address_reusable && !connect_addr)
         err = apr_sockaddr_info_get(&(connect_addr),
                                     connectname, APR_UNSPEC,
                                     connectport, 0,
                                     address_pool);
-    if (worker->is_address_reusable && !worker->cp->addr) {
-        worker->cp->addr = connect_addr;
-        if ((uerr = PROXY_THREAD_UNLOCK(worker)) != APR_SUCCESS) {
-            ap_log_error(APLOG_MARK, APLOG_ERR, uerr, r->server,
-                         "proxy: FTP: unlock");
-        }
-    }
     /*
      * get all the possible IP addresses for the destname and loop through
      * them until we get a successful connection
@@ -1218,7 +1224,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
 
         len = decodeenc(path); /* Note! This decodes a %2f -> "/" */
         if (!ftp_check_string(path))
-            return HTTP_BAD_REQUEST;
+            return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
+                                  "Invalid FTP path");
 
         if (strchr(path, '/')) { /* are there now any '/' characters? */
             return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
@@ -1560,7 +1567,8 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
     /* set request; "path" holds last path component */
     len = decodeenc(path);
     if (!ftp_check_string(path))
-        return HTTP_BAD_REQUEST;
+        return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
+                              "Invalid FTP path");
 
     if (strchr(path, '/')) { /* are there now any '/' characters? */
        return ftp_proxyerror(r, backend, HTTP_BAD_REQUEST,
