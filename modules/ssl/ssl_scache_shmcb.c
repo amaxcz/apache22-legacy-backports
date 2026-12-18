@@ -693,6 +693,20 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
             unsigned char tempasn[SSL_SESSION_MAX_DER];
             MODSSL_D2I_SSL_SESSION_CONST unsigned char *ptr = tempasn;
 
+            /* Shared memory may contain a damaged index. Validate both the
+             * destination bound and the cyclic data-store bound before copy. */
+            if (idx->data_used == 0
+                || idx->data_used > sizeof(tempasn)
+                || idx->data_used > header->subcache_data_size
+                || idx->data_pos >= header->subcache_data_size) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                             "shmcb_subcache_retrieve invalid session length");
+                idx->removed = 1;
+                loop++;
+                pos = SHMCB_CYCLIC_INCREMENT(pos, 1, header->index_num);
+                continue;
+            }
+
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                          "possible match at idx=%d, data=%d", pos, idx->data_pos);
             /* Copy the data */
@@ -766,6 +780,19 @@ static BOOL shmcb_subcache_remove(server_rec *s, SHMCBHeader *header,
             unsigned int s_idlen;
             unsigned char tempasn[SSL_SESSION_MAX_DER];
             MODSSL_D2I_SSL_SESSION_CONST unsigned char *ptr = tempasn;
+
+            /* Do not let a corrupt shared-memory index overrun tempasn. */
+            if (idx->data_used == 0
+                || idx->data_used > sizeof(tempasn)
+                || idx->data_used > header->subcache_data_size
+                || idx->data_pos >= header->subcache_data_size) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                             "shmcb_subcache_remove invalid session length");
+                idx->removed = 1;
+                loop++;
+                pos = SHMCB_CYCLIC_INCREMENT(pos, 1, header->index_num);
+                continue;
+            }
 
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                          "possible match at idx=%d, data=%d", pos, idx->data_pos);
