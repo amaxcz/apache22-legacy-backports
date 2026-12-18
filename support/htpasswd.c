@@ -234,8 +234,8 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
         }
         salt[8] = '\0';
 
-        if (!apr_md5_encode((const char *)pw, (const char *)salt,
-                            cpw, sizeof(cpw))) {
+        if (apr_md5_encode((const char *)pw, (const char *)salt,
+                           cpw, sizeof(cpw)) != APR_SUCCESS) {
             secure_zero(pw, strlen(pw));
             apr_cpystrn(record, "password encoding failed", (rlen - 1));
             return ERR_INVALID;
