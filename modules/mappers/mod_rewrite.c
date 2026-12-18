@@ -2204,11 +2204,11 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
  * Bracketed expression handling
  * s points after the opening bracket
  */
-static APR_INLINE char *find_closing_curly(char *s)
+static APR_INLINE char *find_closing_curly(char *s, const char *end)
 {
     unsigned depth;
 
-    for (depth = 1; *s; ++s) {
+    for (depth = 1; s < end && *s; ++s) {
         if (*s == RIGHT_CURLY && --depth == 0) {
             return s;
         }
@@ -2220,11 +2220,11 @@ static APR_INLINE char *find_closing_curly(char *s)
     return NULL;
 }
 
-static APR_INLINE char *find_char_in_curlies(char *s, int c)
+static APR_INLINE char *find_char_in_curlies(char *s, const char *end, int c)
 {
     unsigned depth;
 
-    for (depth = 1; *s; ++s) {
+    for (depth = 1; s < end && *s; ++s) {
         if (*s == c && depth == 1) {
             return s;
         }
@@ -2318,7 +2318,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
         else if (p[1] == '{') {
             char *endp;
 
-            endp = find_closing_curly(p+2);
+            endp = find_closing_curly(p+2, input + inputlen);
             if (!endp) {
                 current->len = 2;
                 current->string = p;
@@ -2355,7 +2355,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                  * driven by the syntax of the nested curly brackets.
                  */
 
-                key = find_char_in_curlies(p+2, ':');
+                key = find_char_in_curlies(p+2, endp, ':');
                 if (!key) {
                     current->len = 2;
                     current->string = p;
@@ -2368,7 +2368,7 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                     map = apr_pstrmemdup(pool, p+2, endp-p-2);
                     key = map + (key-p-2);
                     *key++ = '\0';
-                    dflt = find_char_in_curlies(key, '|');
+                    dflt = find_char_in_curlies(key, endp, '|');
                     if (dflt) {
                         *dflt++ = '\0';
                     }
