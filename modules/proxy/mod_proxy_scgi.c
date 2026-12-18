@@ -228,7 +228,7 @@ static int sendall(proxy_conn_rec *conn, const char *buf, apr_size_t length,
         }
 
         /* count for stats */
-        conn->worker->s->transferred += written;
+        PROXY_SHARED_ADD(conn->worker->s->transferred, written);
         buf += written;
         length -= written;
     }

@@ -275,7 +275,7 @@ static int pass_brigade(apr_bucket_alloc_t *bucket_alloc,
     }
     apr_brigade_length(bb, 0, &transferred);
     if (transferred != -1)
-        conn->worker->s->transferred += transferred;
+        PROXY_SHARED_ADD(conn->worker->s->transferred, transferred);
     status = ap_pass_brigade(origin->output_filters, bb);
     /* Cleanup the brigade now to avoid buckets lifetime
      * issues in case of error returned below. */
@@ -1514,7 +1514,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                                  "Error reading from remote server");
         }
         /* XXX: Is this a real headers length send from remote? */
-        backend->worker->s->read += len;
+        PROXY_SHARED_ADD(backend->worker->s->read, len);
 
         /* Is it an HTTP/1 response?
          * This is buggy if we ever see an HTTP/1.10
@@ -1854,7 +1854,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                     }
 
                     apr_brigade_length(bb, 0, &readbytes);
-                    backend->worker->s->read += readbytes;
+                    PROXY_SHARED_ADD(backend->worker->s->read, readbytes);
 #if DEBUGGING
                     {
                     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0,

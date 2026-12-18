@@ -598,7 +598,7 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
     if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
         return HTTP_SERVICE_UNAVAILABLE;
     }
-    (*worker)->s->busy++;
+    PROXY_SHARED_INC((*worker)->s->busy);
 
     /* Add balancer/worker info to env. */
     apr_table_setn(r->subprocess_env,
@@ -669,8 +669,8 @@ static int proxy_balancer_post_request(proxy_worker *worker,
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "proxy_balancer_post_request for (%s)", balancer->name);
 
-    if (worker && worker->s->busy)
-        worker->s->busy--;
+    if (worker && PROXY_SHARED_READ(worker->s->busy))
+        PROXY_SHARED_DEC(worker->s->busy);
 
     return OK;
 

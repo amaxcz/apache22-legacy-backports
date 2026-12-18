@@ -290,12 +290,16 @@ PROXY_WORKER_DISABLED | PROXY_WORKER_STOPPED | PROXY_WORKER_IN_ERROR )
 #define PROXY_SHARED_OR(x, v) ((void)__sync_fetch_and_or(&(x), (v)))
 #define PROXY_SHARED_AND(x, v) ((void)__sync_fetch_and_and(&(x), (v)))
 #define PROXY_SHARED_INC(x) ((void)__sync_fetch_and_add(&(x), 1))
+#define PROXY_SHARED_DEC(x) ((void)__sync_fetch_and_sub(&(x), 1))
+#define PROXY_SHARED_ADD(x, v) ((void)__sync_fetch_and_add(&(x), (v)))
 #else
 #define PROXY_SHARED_READ(x) (x)
 #define PROXY_SHARED_SET(x, v) ((void)((x) = (v)))
 #define PROXY_SHARED_OR(x, v) ((void)((x) |= (v)))
 #define PROXY_SHARED_AND(x, v) ((void)((x) &= (v)))
 #define PROXY_SHARED_INC(x) ((void)++(x))
+#define PROXY_SHARED_DEC(x) ((void)--(x))
+#define PROXY_SHARED_ADD(x, v) ((void)((x) += (v)))
 #endif
 
 /* NOTE: these check the shared status */
