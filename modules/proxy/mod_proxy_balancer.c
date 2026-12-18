@@ -359,7 +359,7 @@ static proxy_worker *find_worker_once(proxy_balancer *balancer,
     candidate = (*balancer->lbmethod->finder)(balancer, r);
 
     if (candidate)
-        candidate->s->elected++;
+        PROXY_SHARED_INC(candidate->s->elected);
 
     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
@@ -524,7 +524,7 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
             workers++;
         }
         runtime->s->lbstatus -= total_factor;
-        runtime->s->elected++;
+        PROXY_SHARED_INC(runtime->s->elected);
 
         *worker = runtime;
     }
@@ -989,10 +989,10 @@ static int balancer_handler(request_rec *r)
                 if (!PROXY_WORKER_IS_INITIALIZED(worker))
                     ap_rputs("-", r);
                 ap_rputs("</td>", r);
-                ap_rprintf(r, "<td>%" APR_SIZE_T_FMT "</td><td>", worker->s->elected);
-                ap_rputs(apr_strfsize(worker->s->transferred, fbuf), r);
+                ap_rprintf(r, "<td>%" APR_SIZE_T_FMT "</td><td>", PROXY_SHARED_READ(worker->s->elected));
+                ap_rputs(apr_strfsize(PROXY_SHARED_READ(worker->s->transferred), fbuf), r);
                 ap_rputs("</td><td>", r);
-                ap_rputs(apr_strfsize(worker->s->read, fbuf), r);
+                ap_rputs(apr_strfsize(PROXY_SHARED_READ(worker->s->read), fbuf), r);
                 ap_rputs("</td></tr>\n", r);
 
                 ++worker;
@@ -1189,7 +1189,7 @@ static proxy_worker *find_best_byrequests(proxy_balancer *balancer,
         mycandidate->s->lbstatus -= total_factor;
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                      "proxy: byrequests selected worker \"%s\" : busy %" APR_SIZE_T_FMT " : lbstatus %d",
-                     mycandidate->name, mycandidate->s->busy, mycandidate->s->lbstatus);
+                     mycandidate->name, PROXY_SHARED_READ(mycandidate->s->busy), mycandidate->s->lbstatus);
 
     }
 
@@ -1256,8 +1256,8 @@ static proxy_worker *find_best_bytraffic(proxy_balancer *balancer,
                  * not in error state or not disabled.
                  */
                 if (PROXY_WORKER_IS_USABLE(worker)) {
-                    mytraffic = (worker->s->transferred/worker->s->lbfactor) +
-                                (worker->s->read/worker->s->lbfactor);
+                    mytraffic = (PROXY_SHARED_READ(worker->s->transferred)/worker->s->lbfactor) +
+                                (PROXY_SHARED_READ(worker->s->read)/worker->s->lbfactor);
                     if (!mycandidate || mytraffic < curmin) {
                         mycandidate = worker;
                         curmin = mytraffic;
@@ -1272,7 +1272,7 @@ static proxy_worker *find_best_bytraffic(proxy_balancer *balancer,
     if (mycandidate) {
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                      "proxy: bytraffic selected worker \"%s\" : busy %" APR_SIZE_T_FMT,
-                     mycandidate->name, mycandidate->s->busy);
+                     mycandidate->name, PROXY_SHARED_READ(mycandidate->s->busy));
 
     }
 
@@ -1334,8 +1334,8 @@ static proxy_worker *find_best_bybusyness(proxy_balancer *balancer,
                     total_factor += worker->s->lbfactor;
                     
                     if (!mycandidate
-                        || worker->s->busy < mycandidate->s->busy
-                        || (worker->s->busy == mycandidate->s->busy && worker->s->lbstatus > mycandidate->s->lbstatus))
+                        || PROXY_SHARED_READ(worker->s->busy) < PROXY_SHARED_READ(mycandidate->s->busy)
+                        || (PROXY_SHARED_READ(worker->s->busy) == PROXY_SHARED_READ(mycandidate->s->busy) && worker->s->lbstatus > mycandidate->s->lbstatus))
                         mycandidate = worker;
 
                 }
@@ -1354,7 +1354,7 @@ static proxy_worker *find_best_bybusyness(proxy_balancer *balancer,
         mycandidate->s->lbstatus -= total_factor;
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                      "proxy: bybusyness selected worker \"%s\" : busy %" APR_SIZE_T_FMT " : lbstatus %d",
-                     mycandidate->name, mycandidate->s->busy, mycandidate->s->lbstatus);
+                     mycandidate->name, PROXY_SHARED_READ(mycandidate->s->busy), mycandidate->s->lbstatus);
 
     }
 
