@@ -24,6 +24,7 @@
 
 #include "apr_strings.h"
 #include "apr_lib.h"
+#include <errno.h>
 
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -196,8 +197,18 @@ static const char *add_redirect_internal(cmd_parms *cmd,
         status = HTTP_SEE_OTHER;
     else if (!strcasecmp(arg1, "gone"))
         status = HTTP_GONE;
-    else if (apr_isdigit(*arg1))
-        status = atoi(arg1);
+    else if (apr_isdigit((unsigned char)*arg1)) {
+        char *endp;
+        apr_int64_t parsed_status;
+
+        errno = 0;
+        parsed_status = apr_strtoi64(arg1, &endp, 10);
+        if (errno || endp == arg1 || *endp || parsed_status < 100
+            || parsed_status > 599) {
+            return "Redirect: status must be a complete HTTP status code";
+        }
+        status = (int)parsed_status;
+    }
     else
         grokarg1 = 0;
 

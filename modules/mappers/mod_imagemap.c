@@ -312,10 +312,15 @@ static void read_quoted(char **string, char **quoted_part)
             ++strp;             /* skip the quoted portion */
         }
 
-        *strp = '\0';           /* end the string with a NUL */
-
-        strp++;                 /* step over the last double quote */
-        *string = strp;
+        if (*strp == '"') {
+            *strp++ = '\0';   /* terminate and step over the closing quote */
+            *string = strp;
+        }
+        else {
+            /* An unterminated quoted field is not a valid quoted value. */
+            *quoted_part = NULL;
+            *string = strp;
+        }
     }
 }
 

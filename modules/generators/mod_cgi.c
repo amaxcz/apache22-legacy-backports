@@ -765,6 +765,7 @@ static int cgi_handler(request_rec *r)
     apr_pool_t *p;
     cgi_server_conf *conf;
     apr_status_t rv;
+    apr_status_t body_read_error = APR_SUCCESS;
     cgi_exec_info_t e_info;
     conn_rec *c = r->connection;
 
@@ -845,6 +846,7 @@ static int cgi_handler(request_rec *r)
     bb = apr_brigade_create(r->pool, c->bucket_alloc);
     seen_eos = 0;
     child_stopped_reading = 0;
+    body_read_error = APR_SUCCESS;
     if (conf->logname) {
         dbuf = apr_palloc(r->pool, conf->bufbytes + 1);
         dbpos = 0;
@@ -901,6 +903,7 @@ static int cgi_handler(request_rec *r)
             if (rv != APR_SUCCESS) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                               "Failed reading request body for CGI script");
+                body_read_error = rv;
                 child_stopped_reading = 1;
                 seen_eos = 1;
                 break;
@@ -932,6 +935,14 @@ static int cgi_handler(request_rec *r)
         apr_brigade_cleanup(bb);
     }
     while (!seen_eos);
+
+    if (body_read_error != APR_SUCCESS) {
+        if (script_out) apr_file_close(script_out);
+        if (script_in) apr_file_close(script_in);
+        if (script_err) apr_file_close(script_err);
+        apr_brigade_cleanup(bb);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 
     if (conf->logname) {
         dbuf[dbpos] = '\0';

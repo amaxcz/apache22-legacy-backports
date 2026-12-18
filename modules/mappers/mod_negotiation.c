@@ -328,7 +328,10 @@ static void set_vlist_validator(request_rec *r, request_rec *vlistr)
      * validator can be 'weak' in extreme case.
      */
     ap_update_mtime(vlistr, vlistr->finfo.mtime);
-    r->vlist_validator = ap_make_etag(vlistr, 0);
+    {
+        const char *etag = ap_make_etag(vlistr, 0);
+        r->vlist_validator = etag ? apr_pstrdup(r->pool, etag) : NULL;
+    }
 
     /* ap_set_etag will later take r->vlist_validator into account
      * when creating the etag header
@@ -1040,7 +1043,8 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
                      break;
                 }
                 mime_info.bytes = len;
-                mime_info.file_name = apr_filepath_name_get(rr->filename);
+                mime_info.file_name = apr_pstrdup(neg->pool,
+                                                  apr_filepath_name_get(rr->filename));
             }
         }
         else {

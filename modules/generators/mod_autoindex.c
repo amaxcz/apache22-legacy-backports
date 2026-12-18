@@ -483,8 +483,8 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
                 width = apr_strtoi64(&w[10], &endp, 10);
 
                 if (errno || !apr_isdigit((unsigned char)w[10]) || *endp
-                    || width < 5 || width > INT_MAX) {
-                    return "NameWidth value must be greater than 5";
+                    || width < 5 || width > MAX_STRING_LEN) {
+                    return "NameWidth value must be between 5 and MAX_STRING_LEN";
                 }
                 d_cfg->name_width = (int)width;
                 d_cfg->name_adjust = K_NOADJUST;
@@ -513,8 +513,8 @@ static const char *add_opts(cmd_parms *cmd, void *d, int argc, char *const argv[
                 width = apr_strtoi64(&w[17], &endp, 10);
 
                 if (errno || !apr_isdigit((unsigned char)w[17]) || *endp
-                    || width < 12 || width > INT_MAX) {
-                    return "DescriptionWidth value must be greater than 12";
+                    || width < 12 || width > MAX_STRING_LEN) {
+                    return "DescriptionWidth value must be between 12 and MAX_STRING_LEN";
                 }
                 d_cfg->desc_width = (int)width;
                 d_cfg->desc_adjust = K_NOADJUST;
@@ -1553,7 +1553,7 @@ static void output_directories(struct ent **ar, int n,
             for (x = 0; x < n; x++) {
                 int t = strlen(ar[x]->name);
                 if (t > name_width) {
-                    name_width = t;
+                    name_width = MIN(t, MAX_STRING_LEN);
                 }
             }
         }
@@ -1563,7 +1563,7 @@ static void output_directories(struct ent **ar, int n,
                 if (ar[x]->desc != NULL) {
                     int t = strlen(ar[x]->desc);
                     if (t > desc_width) {
-                        desc_width = t;
+                        desc_width = MIN(t, MAX_STRING_LEN);
                     }
                 }
             }
