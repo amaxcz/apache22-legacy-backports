@@ -41,6 +41,25 @@
 #error mod_ldap requires APR-util to have LDAP support built in
 #endif
 
+static int bind_password_equal(const char *a, const char *b)
+{
+    apr_size_t alen, blen, i, maxlen, diff;
+
+    if (!a || !b) {
+        return a == b;
+    }
+    alen = strlen(a);
+    blen = strlen(b);
+    maxlen = alen > blen ? alen : blen;
+    diff = alen ^ blen;
+    for (i = 0; i < maxlen; ++i) {
+        unsigned char ac = i < alen ? (unsigned char)a[i] : 0;
+        unsigned char bc = i < blen ? (unsigned char)b[i] : 0;
+        diff |= (apr_size_t)(ac ^ bc);
+    }
+    return diff == 0;
+}
+
 #ifdef AP_NEED_SET_MUTEX_PERMS
 #include "unixd.h"
 #endif
@@ -503,8 +522,7 @@ static util_ldap_connection_t *
         if (   (l->port == port) && (strcmp(l->host, host) == 0)
             && ((!l->binddn && !binddn) || (l->binddn && binddn
                                              && !strcmp(l->binddn, binddn)))
-            && ((!l->bindpw && !bindpw) || (l->bindpw && bindpw
-                                             && !strcmp(l->bindpw, bindpw)))
+            && bind_password_equal(l->bindpw, bindpw)
             && (l->deref == deref) && (l->secure == secureflag)
             && !compare_client_certs(st->client_certs, l->client_certs))
         {
@@ -977,9 +995,9 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
                 /* ...but entry is too old */
                 util_ald_cache_remove(curl->search_cache, search_nodep);
             }
-            else if (   (search_nodep->bindpw)
-                     && (search_nodep->bindpw[0] != '\0')
-                     && (strcmp(search_nodep->bindpw, bindpw) == 0))
+            else if (search_nodep->bindpw
+                     && search_nodep->bindpw[0] != '\0'
+                     && bind_password_equal(search_nodep->bindpw, bindpw))
             {
                 /* ...and entry is valid */
                 *binddn = apr_pstrdup(r->pool, search_nodep->dn);
@@ -1153,8 +1171,7 @@ start_over:
             /* Nothing in cache, insert new entry */
             util_ald_cache_insert(curl->search_cache, &the_search_node);
         }
-        else if ((!search_nodep->bindpw) ||
-            (strcmp(bindpw, search_nodep->bindpw) != 0)) {
+        else if (!bind_password_equal(bindpw, search_nodep->bindpw)) {
 
             /* Entry in cache is invalid, remove it and insert new one */
             util_ald_cache_remove(curl->search_cache, search_nodep);
