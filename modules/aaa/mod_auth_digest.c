@@ -74,12 +74,7 @@
 #include "ap_provider.h"
 
 #include "mod_auth.h"
-
-/* Disable shmem until pools/init gets sorted out
- * remove following two lines when fixed
- */
-#undef APR_HAS_SHARED_MEMORY
-#define APR_HAS_SHARED_MEMORY 0
+#include "unixd.h"
 
 /* struct to hold the configuration info */
 
@@ -192,8 +187,6 @@ static unsigned long  *opaque_cntr;
 static apr_time_t     *otn_counter;     /* one-time-nonce counter */
 static apr_global_mutex_t *client_lock = NULL;
 static apr_global_mutex_t *opaque_lock = NULL;
-static char           client_lock_name[L_tmpnam];
-static char           opaque_lock_name[L_tmpnam];
 
 #define DEF_SHMEM_SIZE  1000L           /* ~ 12 entries */
 #define DEF_NUM_BUCKETS 15L
@@ -215,10 +208,18 @@ static apr_status_t cleanup_tables(void *not_used)
                   "Digest: cleaning up shared memory");
     fflush(stderr);
 
+    if (client_rmm) {
+        apr_rmm_destroy(client_rmm);
+        client_rmm = NULL;
+    }
+
     if (client_shm) {
         apr_shm_destroy(client_shm);
         client_shm = NULL;
     }
+    client_list = NULL;
+    opaque_cntr = NULL;
+    otn_counter = NULL;
 
     if (client_lock) {
         apr_global_mutex_destroy(client_lock);
@@ -289,21 +290,30 @@ static void initialize_tables(server_rec *s, apr_pool_t *ctx)
 {
     unsigned long idx;
     apr_status_t   sts;
+    apr_rmm_off_t  off;
 
     /* set up client list */
 
-    sts = apr_shm_create(&client_shm, shmem_size, tmpnam(NULL), ctx);
+    sts = apr_shm_create(&client_shm, shmem_size, NULL, ctx);
     if (sts != APR_SUCCESS) {
         log_error_and_cleanup("failed to create shared memory segments", sts, s);
         return;
     }
 
-    client_list = apr_rmm_malloc(client_rmm, sizeof(*client_list) +
-                                            sizeof(client_entry*)*num_buckets);
-    if (!client_list) {
+    sts = apr_rmm_init(&client_rmm, NULL, apr_shm_baseaddr_get(client_shm),
+                       shmem_size, ctx);
+    if (sts != APR_SUCCESS) {
+        log_error_and_cleanup("failed to initialize rmm", sts, s);
+        return;
+    }
+
+    off = apr_rmm_malloc(client_rmm, sizeof(*client_list) +
+                                     sizeof(client_entry *) * num_buckets);
+    if (!off) {
         log_error_and_cleanup("failed to allocate shared memory", -1, s);
         return;
     }
+    client_list = apr_rmm_addr_get(client_rmm, off);
     client_list->table = (client_entry**) (client_list + 1);
     for (idx = 0; idx < num_buckets; idx++) {
         client_list->table[idx] = NULL;
@@ -311,44 +321,54 @@ static void initialize_tables(server_rec *s, apr_pool_t *ctx)
     client_list->tbl_len     = num_buckets;
     client_list->num_entries = 0;
 
-    tmpnam(client_lock_name);
-    /* FIXME: get the client_lock_name from a directive so we're portable
-     * to non-process-inheriting operating systems, like Win32. */
-    sts = apr_global_mutex_create(&client_lock, client_lock_name,
+    sts = apr_global_mutex_create(&client_lock, NULL,
                                   APR_LOCK_DEFAULT, ctx);
     if (sts != APR_SUCCESS) {
         log_error_and_cleanup("failed to create lock (client_lock)", sts, s);
         return;
     }
+#ifdef AP_NEED_SET_MUTEX_PERMS
+    sts = unixd_set_global_mutex_perms(client_lock);
+    if (sts != APR_SUCCESS) {
+        log_error_and_cleanup("failed to set permissions on lock (client_lock)", sts, s);
+        return;
+    }
+#endif
 
 
     /* setup opaque */
 
-    opaque_cntr = apr_rmm_malloc(client_rmm, sizeof(*opaque_cntr));
-    if (opaque_cntr == NULL) {
+    off = apr_rmm_malloc(client_rmm, sizeof(*opaque_cntr));
+    if (!off) {
         log_error_and_cleanup("failed to allocate shared memory", -1, s);
         return;
     }
+    opaque_cntr = (unsigned long *)apr_rmm_addr_get(client_rmm, off);
     *opaque_cntr = 1UL;
 
-    tmpnam(opaque_lock_name);
-    /* FIXME: get the opaque_lock_name from a directive so we're portable
-     * to non-process-inheriting operating systems, like Win32. */
-    sts = apr_global_mutex_create(&opaque_lock, opaque_lock_name,
+    sts = apr_global_mutex_create(&opaque_lock, NULL,
                                   APR_LOCK_DEFAULT, ctx);
     if (sts != APR_SUCCESS) {
         log_error_and_cleanup("failed to create lock (opaque_lock)", sts, s);
         return;
     }
+#ifdef AP_NEED_SET_MUTEX_PERMS
+    sts = unixd_set_global_mutex_perms(opaque_lock);
+    if (sts != APR_SUCCESS) {
+        log_error_and_cleanup("failed to set permissions on lock (opaque_lock)", sts, s);
+        return;
+    }
+#endif
 
 
     /* setup one-time-nonce counter */
 
-    otn_counter = apr_rmm_malloc(client_rmm, sizeof(*otn_counter));
-    if (otn_counter == NULL) {
+    off = apr_rmm_malloc(client_rmm, sizeof(*otn_counter));
+    if (!off) {
         log_error_and_cleanup("failed to allocate shared memory", -1, s);
         return;
     }
+    otn_counter = (apr_time_t *)apr_rmm_addr_get(client_rmm, off);
     *otn_counter = 0;
     /* no lock here */
 
@@ -408,16 +428,12 @@ static void initialize_child(apr_pool_t *p, server_rec *s)
         return;
     }
 
-    /* FIXME: get the client_lock_name from a directive so we're portable
-     * to non-process-inheriting operating systems, like Win32. */
-    sts = apr_global_mutex_child_init(&client_lock, client_lock_name, p);
+    sts = apr_global_mutex_child_init(&client_lock, NULL, p);
     if (sts != APR_SUCCESS) {
         log_error_and_cleanup("failed to create lock (client_lock)", sts, s);
         return;
     }
-    /* FIXME: get the opaque_lock_name from a directive so we're portable
-     * to non-process-inheriting operating systems, like Win32. */
-    sts = apr_global_mutex_child_init(&opaque_lock, opaque_lock_name, p);
+    sts = apr_global_mutex_child_init(&opaque_lock, NULL, p);
     if (sts != APR_SUCCESS) {
         log_error_and_cleanup("failed to create lock (opaque_lock)", sts, s);
         return;
@@ -894,7 +910,7 @@ static long gc(void)
             client_list->table[idx] = NULL;
         }
         if (entry) {                    /* remove entry */
-            apr_rmm_free(client_rmm, (apr_rmm_off_t)entry);
+            apr_rmm_free(client_rmm, apr_rmm_offset_get(client_rmm, entry));
             num_removed++;
         }
     }
@@ -917,6 +933,7 @@ static client_entry *add_client(unsigned long key, client_entry *info,
 {
     int bucket;
     client_entry *entry;
+    apr_rmm_off_t off;
 
 
     if (!key || !client_shm) {
@@ -929,8 +946,8 @@ static client_entry *add_client(unsigned long key, client_entry *info,
 
     /* try to allocate a new entry */
 
-    entry = (client_entry *)apr_rmm_malloc(client_rmm, sizeof(client_entry));
-    if (!entry) {
+    off = apr_rmm_malloc(client_rmm, sizeof(client_entry));
+    if (!off) {
         long num_removed = gc();
         ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
                      "Digest: gc'd %ld client entries. Total new clients: "
@@ -938,12 +955,13 @@ static client_entry *add_client(unsigned long key, client_entry *info,
                      "%ld", num_removed,
                      client_list->num_created - client_list->num_renewed,
                      client_list->num_removed, client_list->num_renewed);
-        entry = (client_entry *)apr_rmm_malloc(client_rmm, sizeof(client_entry));
-        if (!entry) {
+        off = apr_rmm_malloc(client_rmm, sizeof(client_entry));
+        if (!off) {
             apr_global_mutex_unlock(client_lock);
             return NULL;       /* give up */
         }
     }
+    entry = (client_entry *)apr_rmm_addr_get(client_rmm, off);
 
     /* now add the entry */
 
