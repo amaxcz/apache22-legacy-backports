@@ -846,7 +846,6 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
      */
 
     if (PROXYREQ_REVERSE == r->proxyreq) {
-        const char *buf;
 
         /* Add X-Forwarded-For: so that the upstream has a chance to
          * determine, where the original request came from.

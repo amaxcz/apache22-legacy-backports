@@ -588,6 +588,7 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
     /* Create the pollset */
     rv = apr_pollset_create(&data->pollset, 2, r->pool, 0);
     AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+    (void)rv;
 
     fd.desc_type = APR_POLL_FILE;
     fd.reqevents = APR_POLLIN;
