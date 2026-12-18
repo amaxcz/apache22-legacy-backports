@@ -659,6 +659,30 @@ static dav_error *dav_fs_deleteset(apr_pool_t *p, const dav_resource *resource)
 ** REPOSITORY HOOK FUNCTIONS
 */
 
+int dav_fs_is_state_path(const char *path)
+{
+    const char *p = path;
+
+    while (*p) {
+        const char *end = ap_strchr_c(p, '/');
+        apr_size_t length = end ? (apr_size_t)(end - p) : strlen(p);
+
+        if (length == sizeof(DAV_FS_STATE_DIR) - 1 &&
+#ifdef CASE_BLIND_FILESYSTEM
+            !strncasecmp(p, DAV_FS_STATE_DIR, length)) {
+#else
+            !strncmp(p, DAV_FS_STATE_DIR, length)) {
+#endif
+            return 1;
+        }
+        if (!end) {
+            break;
+        }
+        p = end + 1;
+    }
+    return 0;
+}
+
 static dav_error * dav_fs_get_resource(
     request_rec *r,
     const char *root_dir,
@@ -701,6 +725,10 @@ static dav_error * dav_fs_get_resource(
     len = strlen(s);
     if (len > 1 && s[len - 1] == '/') {
         s[len - 1] = '\0';
+    }
+    if (dav_fs_is_state_path(s)) {
+        return dav_new_error(r->pool, HTTP_FORBIDDEN, 0,
+                             "Access to the DAV state directory denied.");
     }
     ctx->pathname = s;
 

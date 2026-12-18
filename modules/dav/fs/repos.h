@@ -37,6 +37,8 @@ void dav_fs_ensure_state_dir(apr_pool_t *p, const char *dirname);
 /* return the storage pool associated with a resource */
 apr_pool_t *dav_fs_pool(const dav_resource *resource);
 
+int dav_fs_is_state_path(const char *path);
+
 /* return the full pathname for a resource */
 const char *dav_fs_pathname(const dav_resource *resource);
 
