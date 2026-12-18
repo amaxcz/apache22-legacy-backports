@@ -31,6 +31,9 @@
 #include "mod_ssl.h"
 
 #include "apr_time.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 
 /*  _________________________________________________________________
 **
@@ -458,8 +461,17 @@ static char *ssl_var_lookup_ssl_cert_dn(apr_pool_t *p, X509_NAME *xsname, char *
 
     /* if an _N suffix is used, find the Nth attribute of given name */
     ptr = strchr(var, '_');
-    if (ptr != NULL && strspn(ptr + 1, "0123456789") == strlen(ptr + 1)) {
-        idx = atoi(ptr + 1);
+    if (ptr != NULL && ptr[1] != '\0'
+        && strspn(ptr + 1, "0123456789") == strlen(ptr + 1)) {
+        char *end;
+        long parsed;
+        errno = 0;
+        parsed = strtol(ptr + 1, &end, 10);
+        if (errno == ERANGE || end == ptr + 1 || *end != '\0'
+            || parsed > INT_MAX) {
+            return NULL;
+        }
+        idx = (int)parsed;
         varlen = ptr - var;
     } else {
         varlen = strlen(var);

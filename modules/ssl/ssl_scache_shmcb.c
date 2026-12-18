@@ -659,6 +659,11 @@ static BOOL shmcb_subcache_store(server_rec *s, SHMCBHeader *header,
             /* Adjust the indexes by one */
             subcache->idx_pos = SHMCB_CYCLIC_INCREMENT(subcache->idx_pos, 1,
                                                        header->index_num);
+            if (subcache->idx_used == 0) {
+                /* Corrupt shared-memory counters must not wrap unsigned. */
+                subcache->data_used = 0;
+                break;
+            }
             subcache->idx_used--;
             if (!subcache->idx_used) {
                 /* There's nothing left */

@@ -139,6 +139,14 @@ static void pphrase_array_clear(apr_array_header_t *arr)
     arr->nelts = 0;
 }
 
+static void ssl_pphrase_die(apr_array_header_t *arr)
+{
+    if (arr != NULL) {
+        pphrase_array_clear(arr);
+    }
+    ssl_die();
+}
+
 void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 {
     SSLModConfigRec *mc = myModConfig(s);
@@ -197,7 +205,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                          "Server should be SSL-aware but has no certificate "
                          "configured [Hint: SSLCertificateFile] (%s:%d)",
                          pServ->defn_name, pServ->defn_line_number);
-            ssl_die();
+            ssl_pphrase_die(aPassPhrase);
         }
         algoCert = SSL_ALGO_UNKNOWN;
         algoKey  = SSL_ALGO_UNKNOWN;
@@ -208,13 +216,13 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                              "Init: Can't open server certificate file %s",
                              szPath);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
             if ((pX509Cert = SSL_read_X509(szPath, NULL, NULL)) == NULL) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                         "Init: Unable to read server certificate from file %s", szPath);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
 
             /*
@@ -228,7 +236,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                              "Init: Multiple %s server certificates not "
                              "allowed", an);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
             algoCert |= at;
 
@@ -249,7 +257,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                              "Init: unable to retain server certificate");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
 
             /*
@@ -311,7 +319,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                      ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                                   "Init: Can't open server private key file "
                                   "%s",szPath);
-                     ssl_die();
+                     ssl_pphrase_die(aPassPhrase);
                 }
 
                 /*
@@ -349,7 +357,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                                          "%s reusing existing "
                                          "%s private key on restart",
                                          cpVHostID, ssl_asn1_keystr(i));
-                            return;
+                            goto next_certificate;
                         }
                     }
                 }
@@ -413,7 +421,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                                  "Init: SSLPassPhraseDialog builtin is not "
                                  "supported on Win32 (key file "
                                  "%s)", szPath);
-                    ssl_die();
+                    ssl_pphrase_die(aPassPhrase);
                 }
 #endif /* WIN32 */
 
@@ -451,7 +459,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                         apr_file_printf(writetty, "**Stopped\n");
                     }
                 }
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
 
             if (pPrivateKey == NULL) {
@@ -460,7 +468,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                             "file %s [Hint: Perhaps it is in a separate file? "
                             "  See SSLCertificateKeyFile]", szPath);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
 
             /*
@@ -474,7 +482,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                              "Init: Multiple %s server private keys not "
                              "allowed", an);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
             algoKey |= at;
 
@@ -529,7 +537,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
                              "Init: unable to retain server private key");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, pServ);
-                ssl_die();
+                ssl_pphrase_die(aPassPhrase);
             }
             asn1->source_mtime = nPassPhraseDialogCur ? pkey_mtime : 0;
 
@@ -538,6 +546,8 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
              */
             EVP_PKEY_free(pPrivateKey);
         }
+next_certificate:
+        ;
     }
 
     /*

@@ -38,77 +38,15 @@
 */
 
 #define SSL_MOD_CONFIG_KEY "ssl_module"
-#define SSL_MOD_CONFIG_CLEANUP_KEY "ssl_module_asn1_cleanup"
-
-static char ssl_asn1_cleanup_registered;
-
-static apr_status_t ssl_asn1_tables_cleanup(void *data)
-{
-    SSLModConfigRec *mc = data;
-    apr_hash_index_t *hi;
-    void *value;
-
-    for (hi = apr_hash_first(NULL, mc->tPrivateKey); hi;
-         hi = apr_hash_next(hi)) {
-        apr_hash_this(hi, NULL, NULL, &value);
-        if (value) {
-            ssl_asn1_t *asn1 = value;
-            if (asn1->cpData) {
-                OPENSSL_cleanse(asn1->cpData, asn1->nData);
-                free(asn1->cpData);
-            }
-            free(asn1);
-        }
-    }
-    for (hi = apr_hash_first(NULL, mc->tPublicCert); hi;
-         hi = apr_hash_next(hi)) {
-        apr_hash_this(hi, NULL, NULL, &value);
-        if (value) {
-            ssl_asn1_t *asn1 = value;
-            if (asn1->cpData) {
-                OPENSSL_cleanse(asn1->cpData, asn1->nData);
-                free(asn1->cpData);
-            }
-            free(asn1);
-        }
-    }
-
-    /* The global config survives a restart, so leave its hash tables reusable. */
-    apr_hash_clear(mc->tPrivateKey);
-    apr_hash_clear(mc->tPublicCert);
-    return APR_SUCCESS;
-}
-
-static void ssl_register_asn1_cleanup(apr_pool_t *pconf,
-                                      SSLModConfigRec *mc)
-{
-    void *registered = NULL;
-
-    /* Keep this DSO callback on the config pool, which is cleared before the
-     * module is unloaded.  A process-pool cleanup would outlive mod_ssl.so.
-     */
-    apr_pool_userdata_get(&registered, SSL_MOD_CONFIG_CLEANUP_KEY, pconf);
-    if (registered) {
-        return;
-    }
-
-    apr_pool_cleanup_register(pconf, mc, ssl_asn1_tables_cleanup,
-                              apr_pool_cleanup_null);
-    apr_pool_userdata_setn(&ssl_asn1_cleanup_registered,
-                           SSL_MOD_CONFIG_CLEANUP_KEY,
-                           NULL, pconf);
-}
 
 SSLModConfigRec *ssl_config_global_create(server_rec *s)
 {
     apr_pool_t *pool = s->process->pool;
-    apr_pool_t *pconf = s->process->pconf;
     SSLModConfigRec *mc;
     void *vmc;
 
     apr_pool_userdata_get(&vmc, SSL_MOD_CONFIG_KEY, pool);
     if (vmc) {
-        ssl_register_asn1_cleanup(pconf, vmc);
         return vmc; /* reused for lifetime of the server */
     }
 
@@ -116,6 +54,11 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
      * allocate an own subpool which survives server restarts
      */
     mc = (SSLModConfigRec *)apr_palloc(pool, sizeof(*mc));
+    /* The ASN.1 key/certificate cache is process-lifetime state.  Do not
+     * attach its cleanup to pconf: that pool is cleared on graceful restart,
+     * which would discard encrypted-key reuse, and callbacks in this DSO may
+     * not outlive mod_ssl's unload.  The OS reclaims these blocks at exit.
+     */
     mc->pPool = pool;
     mc->bFixed = FALSE;
 
@@ -144,8 +87,6 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
     apr_pool_userdata_set(mc, SSL_MOD_CONFIG_KEY,
                           apr_pool_cleanup_null,
                           pool);
-    ssl_register_asn1_cleanup(pconf, mc);
-
     return mc;
 }
 

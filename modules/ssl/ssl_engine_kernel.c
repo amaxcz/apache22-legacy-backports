@@ -1639,13 +1639,25 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
 
             BIO_printf(bio, ", lastUpdate: ");
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-            ASN1_UTCTIME_print(bio, X509_CRL_get_lastUpdate(crl));
+            if (X509_CRL_get_lastUpdate(crl))
+                ASN1_UTCTIME_print(bio, X509_CRL_get_lastUpdate(crl));
+            else
+                BIO_printf(bio, "(absent)");
             BIO_printf(bio, ", nextUpdate: ");
-            ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
+            if (X509_CRL_get_nextUpdate(crl))
+                ASN1_UTCTIME_print(bio, X509_CRL_get_nextUpdate(crl));
+            else
+                BIO_printf(bio, "(absent)");
 #else
-            ASN1_UTCTIME_print(bio, X509_CRL_get0_lastUpdate(crl));
+            if (X509_CRL_get0_lastUpdate(crl))
+                ASN1_TIME_print(bio, X509_CRL_get0_lastUpdate(crl));
+            else
+                BIO_printf(bio, "(absent)");
             BIO_printf(bio, ", nextUpdate: ");
-            ASN1_UTCTIME_print(bio, X509_CRL_get0_nextUpdate(crl));
+            if (X509_CRL_get0_nextUpdate(crl))
+                ASN1_TIME_print(bio, X509_CRL_get0_nextUpdate(crl));
+            else
+                BIO_printf(bio, "(absent)");
 #endif
 
             n = BIO_read(bio, buff, sizeof(buff) - 1);
@@ -1955,24 +1967,8 @@ int ssl_callback_NewSessionCacheEntry(SSL *ssl, SSL_SESSION *session)
      * same expire time, so it expires automatically there, too.
      */
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
     id = SSL_SESSION_get_session_id(session);
     idlen = SSL_SESSION_get_session_id_length(session);
-#else
-    {
-        unsigned int tmp_idlen = 0;
-        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
-        idlen = (int)tmp_idlen;
-    }
-#endif
-#else
-    {
-        unsigned int tmp_idlen = 0;
-        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
-        idlen = (int)tmp_idlen;
-    }
-#endif
 #else
     {
         unsigned int tmp_idlen = 0;
