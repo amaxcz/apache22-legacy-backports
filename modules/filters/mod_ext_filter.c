@@ -465,26 +465,36 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
     ctx->proc = apr_pcalloc(ctx->p, sizeof(*ctx->proc));
 
     rc = apr_procattr_create(&ctx->procattr, ctx->p);
-    ap_assert(rc == APR_SUCCESS);
+    if (rc != APR_SUCCESS) {
+        return rc;
+    }
 
     rc = apr_procattr_io_set(ctx->procattr,
                             APR_CHILD_BLOCK,
                             APR_CHILD_BLOCK,
-                            APR_CHILD_BLOCK);
-    ap_assert(rc == APR_SUCCESS);
+                            dc->log_stderr > 0 ? APR_CHILD_BLOCK : APR_NO_PIPE);
+    if (rc != APR_SUCCESS) {
+        return rc;
+    }
 
     rc = set_resource_limits(f->r, ctx->procattr);
-    ap_assert(rc == APR_SUCCESS);
+    if (rc != APR_SUCCESS) {
+        return rc;
+    }
 
     if (dc->log_stderr > 0) {
         rc = apr_procattr_child_err_set(ctx->procattr,
                                       f->r->server->error_log, /* stderr in child */
                                       NULL);
-        ap_assert(rc == APR_SUCCESS);
+        if (rc != APR_SUCCESS) {
+            return rc;
+        }
     }
 
     rc = apr_procattr_child_errfn_set(ctx->procattr, child_errfn);
-    ap_assert(rc == APR_SUCCESS);
+    if (rc != APR_SUCCESS) {
+        return rc;
+    }
     apr_pool_userdata_set(f->r, ERRFN_USERDATA_KEY, apr_pool_cleanup_null, ctx->p);
 
     rc = apr_procattr_error_check_set(ctx->procattr, 1);
@@ -540,19 +550,25 @@ static apr_status_t init_ext_filter_process(ap_filter_t *f)
         apr_pollfd_t pfd = { 0 };
 
         rc = apr_pollset_create(&ctx->pollset, 2, ctx->p, 0);
-        ap_assert(rc == APR_SUCCESS);
+        if (rc != APR_SUCCESS) {
+            return rc;
+        }
 
         pfd.p         = ctx->p;
         pfd.desc_type = APR_POLL_FILE;
         pfd.reqevents = APR_POLLOUT;
         pfd.desc.f    = ctx->proc->in;
         rc = apr_pollset_add(ctx->pollset, &pfd);
-        ap_assert(rc == APR_SUCCESS);
+        if (rc != APR_SUCCESS) {
+            return rc;
+        }
 
         pfd.reqevents = APR_POLLIN;
         pfd.desc.f    = ctx->proc->out;
         rc = apr_pollset_add(ctx->pollset, &pfd);
-        ap_assert(rc == APR_SUCCESS);
+        if (rc != APR_SUCCESS) {
+            return rc;
+        }
     }
 #endif
 
