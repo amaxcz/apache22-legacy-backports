@@ -428,7 +428,8 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
     worker_score *ws;
     process_score *ps;
 
-    if (child_num < 0) {
+    if (!ap_scoreboard_image || child_num < 0 || child_num >= server_limit
+        || thread_num < 0 || thread_num >= thread_limit) {
         return -1;
     }
 
@@ -487,7 +488,9 @@ void ap_time_process_request(ap_sb_handle_t *sbh, int status)
     if (!sbh)
         return;
 
-    if (sbh->child_num < 0) {
+    if (!ap_scoreboard_image || sbh->child_num < 0
+        || sbh->child_num >= server_limit || sbh->thread_num < 0
+        || sbh->thread_num >= thread_limit) {
         return;
     }
 

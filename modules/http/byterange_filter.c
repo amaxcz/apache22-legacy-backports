@@ -238,7 +238,13 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
          (e != APR_BRIGADE_SENTINEL(bb) && !APR_BUCKET_IS_EOS(e)
           && e->length != (apr_size_t)-1);
          e = APR_BUCKET_NEXT(e)) {
-        clength += e->length;
+        if (e->length > (apr_size_t)(APR_INT64_MAX - clength)) {
+            ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, f->r,
+                          "byterange: response length overflows apr_off_t");
+            ap_remove_output_filter(f);
+            return ap_pass_brigade(f->next, bb);
+        }
+        clength += (apr_off_t)e->length;
     }
 
     /*
@@ -474,7 +480,9 @@ static int ap_set_byterange(request_rec *r, apr_off_t clength,
 
         if (dash == cur) {
             /* In the form "-5" */
-            if (apr_strtoff(&number, dash+1, &errp, 10) || *errp) {
+            if (!* (dash + 1) || strspn(dash + 1, "0123456789")
+                != strlen(dash + 1)
+                || apr_strtoff(&number, dash+1, &errp, 10) || *errp) {
                 return 0;
             }
             if (number < 1) {
@@ -485,12 +493,14 @@ static int ap_set_byterange(request_rec *r, apr_off_t clength,
         }
         else {
             *dash++ = '\0';
-            if (apr_strtoff(&number, cur, &errp, 10) || *errp) {
+            if (!*cur || strspn(cur, "0123456789") != strlen(cur)
+                || apr_strtoff(&number, cur, &errp, 10) || *errp) {
                 return 0;
             }
             start = number;
             if (*dash) {
-                if (apr_strtoff(&number, dash, &errp, 10) || *errp) {
+                if (!*dash || strspn(dash, "0123456789") != strlen(dash)
+                    || apr_strtoff(&number, dash, &errp, 10) || *errp) {
                     return 0;
                 }
                 end = number;
@@ -531,6 +541,11 @@ static int ap_set_byterange(request_rec *r, apr_off_t clength,
         idx = (indexes_t *)apr_array_push(*indexes);
         idx->start = start;
         idx->end = end;
+        if (end - start + 1 > clength - sum_lengths) {
+            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                          "Sum of ranges larger than file, ignoring.");
+            return 0;
+        }
         sum_lengths += end - start + 1;
         /* new set again */
         num_ranges++;

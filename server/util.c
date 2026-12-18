@@ -370,7 +370,7 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
     size_t no;
     apr_size_t len;
 
-    if (!source)
+    if (!input || !source)
         return NULL;
     if (!nmatch)
         return apr_pstrdup(p, src);
@@ -390,9 +390,15 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
         if (no > 9) {                /* Ordinary character. */
             if (c == '\\' && (*src == '$' || *src == '&'))
                 src++;
+            if (len == UTIL_SIZE_MAX) {
+                ap_log_error(APLOG_MARK, APLOG_WARNING, 0, NULL,
+                             "integer overflow or out of memory condition.");
+                return NULL;
+            }
             len++;
         }
-        else if (no < nmatch && pmatch[no].rm_so < pmatch[no].rm_eo) {
+        else if (no < nmatch && pmatch[no].rm_so >= 0
+                 && pmatch[no].rm_so < pmatch[no].rm_eo) {
             if (UTIL_SIZE_MAX - len <= pmatch[no].rm_eo - pmatch[no].rm_so) {
                 ap_log_error(APLOG_MARK, APLOG_WARNING, 0, NULL,
                              "integer overflow or out of memory condition." );
@@ -401,6 +407,12 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
             len += pmatch[no].rm_eo - pmatch[no].rm_so;
         }
 
+    }
+
+    if (len == UTIL_SIZE_MAX) {
+        ap_log_error(APLOG_MARK, APLOG_WARNING, 0, NULL,
+                     "integer overflow or out of memory condition.");
+        return NULL;
     }
 
     dest = dst = apr_pcalloc(p, len + 1);
@@ -422,7 +434,8 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
                 c = *src++;
             *dst++ = c;
         }
-        else if (no < nmatch && pmatch[no].rm_so < pmatch[no].rm_eo) {
+        else if (no < nmatch && pmatch[no].rm_so >= 0
+                 && pmatch[no].rm_so < pmatch[no].rm_eo) {
             len = pmatch[no].rm_eo - pmatch[no].rm_so;
             memcpy(dst, source + pmatch[no].rm_so, len);
             dst += len;
@@ -1514,16 +1527,16 @@ AP_DECLARE(int) ap_find_token(apr_pool_t *p, const char *line, const char *tok)
 AP_DECLARE(int) ap_find_last_token(apr_pool_t *p, const char *line,
                                    const char *tok)
 {
-    int llen, tlen, lidx;
+    apr_size_t llen, tlen, lidx;
 
-    if (!line)
+    if (!line || !tok)
         return 0;
 
     llen = strlen(line);
     tlen = strlen(tok);
     lidx = llen - tlen;
 
-    if (lidx < 0 ||
+    if (llen < tlen ||
         (lidx > 0 && !(apr_isspace(line[lidx - 1]) || line[lidx - 1] == ',')))
         return 0;
 

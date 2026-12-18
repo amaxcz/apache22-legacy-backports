@@ -244,7 +244,7 @@ static apr_status_t close_listeners_on_exec(void *v)
 static const char *alloc_listener(process_rec *process, char *addr,
                                   apr_port_t port, const char* proto)
 {
-    ap_listen_rec **walk, *last;
+    ap_listen_rec **walk, *last, *first_new = NULL;
     apr_status_t status;
     apr_sockaddr_t *sa;
     int found_listener = 0;
@@ -324,19 +324,48 @@ static const char *alloc_listener(process_rec *process, char *addr,
             ap_log_perror(APLOG_MARK, APLOG_CRIT, status, process->pool,
                           "alloc_listener: failed to get a socket for %s",
                           addr);
-            return "Listen setup failed";
+            goto failed;
         }
 
         /* We need to preserve the order returned by getaddrinfo() */
         if (last == NULL) {
-            ap_listeners = last = new;
+            ap_listeners = last = first_new = new;
         } else {
             last->next = new;
             last = new;
+            if (!first_new) {
+                first_new = new;
+            }
         }
     }
 
     return NULL;
+
+failed:
+    if (first_new) {
+        ap_listen_rec *cur = first_new;
+        if (first_new == ap_listeners) {
+            ap_listeners = NULL;
+        }
+        else {
+            ap_listen_rec *prev;
+            for (prev = ap_listeners; prev && prev->next != first_new;
+                 prev = prev->next) {
+            }
+            if (prev) {
+                prev->next = NULL;
+            }
+        }
+        while (cur) {
+            ap_listen_rec *next = cur->next;
+            if (cur->sd) {
+                apr_socket_close(cur->sd);
+                cur->sd = NULL;
+            }
+            cur = next;
+        }
+    }
+    return "Listen setup failed";
 }
 /* Evaluates to true if the (apr_sockaddr_t *) addr argument is the
  * IPv4 match-any-address, 0.0.0.0. */
