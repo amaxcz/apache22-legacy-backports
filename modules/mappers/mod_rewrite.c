@@ -48,6 +48,8 @@
 
 #include "apr.h"
 #include "apr_strings.h"
+
+#include <limits.h>
 #include "apr_hash.h"
 #include "apr_user.h"
 #include "apr_lib.h"
@@ -3139,9 +3141,14 @@ static const char *cmd_rewriteloglevel(cmd_parms *cmd, void *dconf,
                                        const char *a1)
 {
     rewrite_server_conf *sconf;
+    char *end;
+    apr_int64_t level = apr_strtoi64(a1, &end, 10);
+
+    if (!*a1 || *end || level < 0 || level > 9)
+        return "RewriteLogLevel must be an integer between 0 and 9";
 
     sconf = ap_get_module_config(cmd->server->module_config, &rewrite_module);
-    sconf->rewriteloglevel = atoi(a1);
+    sconf->rewriteloglevel = (int)level;
 
     return NULL;
 }
@@ -3690,7 +3697,12 @@ static const char *cmd_rewriterule_setflag(apr_pool_t *p, void *_cfg,
                     status = HTTP_SEE_OTHER;
                 }
                 else if (apr_isdigit(*val)) {
-                    status = atoi(val);
+                    char *end;
+                    apr_int64_t parsed = apr_strtoi64(val, &end, 10);
+                    if (end == val || *end || parsed < 100 || parsed > 599) {
+                        return apr_psprintf(p, "invalid HTTP response code '%s' for flag 'R'", val);
+                    }
+                    status = (int)parsed;
                     if (status != HTTP_INTERNAL_SERVER_ERROR) {
                         int idx =
                             ap_index_of_response(HTTP_INTERNAL_SERVER_ERROR);
@@ -3706,6 +3718,9 @@ static const char *cmd_rewriterule_setflag(apr_pool_t *p, void *_cfg,
                         cfg->flags |= (RULEFLAG_STATUS | RULEFLAG_NOSUB);
                     }
                 }
+                else {
+                    return apr_psprintf(p, "invalid redirect code '%s' for flag 'R'", val);
+                }
                 cfg->forced_responsecode = status;
             }
         }
@@ -3717,7 +3732,12 @@ static const char *cmd_rewriterule_setflag(apr_pool_t *p, void *_cfg,
     case 's':
     case 'S':
         if (!*key || !strcasecmp(key, "kip")) {            /* skip */
-            cfg->skip = atoi(val);
+            char *end;
+            apr_int64_t skip = apr_strtoi64(val, &end, 10);
+            if (!*val || end == val || *end || skip < 0 || skip > INT_MAX) {
+                return apr_psprintf(p, "invalid skip count '%s'", val);
+            }
+            cfg->skip = (int)skip;
         }
         else {
             ++error;

@@ -153,6 +153,8 @@
 
 #include "apr.h"
 #include "apr_strings.h"
+
+#include <limits.h>
 #include "apr_lib.h"
 
 #define APR_WANT_STRFUNC
@@ -222,6 +224,12 @@ static char *check_code(apr_pool_t *p, const char *code, char **real_code)
     /* 0.0.4 compatibility?
      */
     if ((code[0] == 'A') || (code[0] == 'M')) {
+        char *end;
+        apr_int64_t seconds = apr_strtoi64(code + 1, &end, 10);
+        if (!code[1] || end == code + 1 || *end || seconds < 0 ||
+            seconds > INT_MAX) {
+            return "bad expires code, expected a non-negative integer after A or M";
+        }
         *real_code = (char *)code;
         return NULL;
     }
@@ -257,7 +265,12 @@ static char *check_code(apr_pool_t *p, const char *code, char **real_code)
         /* <num>
          */
         if (apr_isdigit(word[0])) {
-            num = atoi(word);
+            char *end;
+            apr_int64_t parsed = apr_strtoi64(word, &end, 10);
+            if (end == word || *end || parsed < 0 || parsed > INT_MAX) {
+                return "bad expires code, invalid numeric value";
+            }
+            num = (int)parsed;
         }
         else {
             return apr_pstrcat(p, "bad expires code, numeric value expected <num> '",
@@ -301,6 +314,9 @@ static char *check_code(apr_pool_t *p, const char *code, char **real_code)
                            "'", word, "'", NULL);
         }
 
+        if (num > (INT_MAX - modifier) / factor) {
+            return "bad expires code, expiration interval is too large";
+        }
         modifier = modifier + factor * num;
 
         /* next <num>
