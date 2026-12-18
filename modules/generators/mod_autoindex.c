@@ -1553,7 +1553,7 @@ static void output_directories(struct ent **ar, int n,
             for (x = 0; x < n; x++) {
                 int t = strlen(ar[x]->name);
                 if (t > name_width) {
-                    name_width = MIN(t, MAX_STRING_LEN);
+                    name_width = t > MAX_STRING_LEN ? MAX_STRING_LEN : t;
                 }
             }
         }
@@ -1563,7 +1563,7 @@ static void output_directories(struct ent **ar, int n,
                 if (ar[x]->desc != NULL) {
                     int t = strlen(ar[x]->desc);
                     if (t > desc_width) {
-                        desc_width = MIN(t, MAX_STRING_LEN);
+                        desc_width = t > MAX_STRING_LEN ? MAX_STRING_LEN : t;
                     }
                 }
             }
