@@ -589,15 +589,30 @@ static int proxy_trans(request_rec *r)
             real = ent[i].real;
         }
         if (ent[i].regex) {
-            if (!ap_regexec(ent[i].regex, r->uri, AP_MAX_REG_MATCH, regm, 0)) {
+            int rc = ap_regexec(ent[i].regex, r->uri, AP_MAX_REG_MATCH,
+                                regm, 0);
+            if (rc != 0 && rc != AP_REG_NOMATCH) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Error evaluating ProxyPassMatch regular expression");
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
+            if (rc == 0) {
                 if ((real[0] == '!') && (real[1] == '\0')) {
                     return DECLINED;
                 }
                 /* test that we haven't reduced the URI */
-                if (nocanon && ap_regexec(ent[i].regex, r->unparsed_uri,
-                                          AP_MAX_REG_MATCH, reg1, 0)) {
-                    mismatch = 1;
-                    use_uri = r->uri;
+                if (nocanon) {
+                    rc = ap_regexec(ent[i].regex, r->unparsed_uri,
+                                    AP_MAX_REG_MATCH, reg1, 0);
+                    if (rc != 0 && rc != AP_REG_NOMATCH) {
+                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                      "Error evaluating ProxyPassMatch regular expression");
+                        return HTTP_INTERNAL_SERVER_ERROR;
+                    }
+                    if (rc != 0) {
+                        mismatch = 1;
+                        use_uri = r->uri;
+                    }
                 }
                 found = ap_pregsub(r->pool, real, use_uri, AP_MAX_REG_MATCH,
                                    (use_uri == r->uri) ? regm : reg1);
