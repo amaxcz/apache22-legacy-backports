@@ -23,6 +23,8 @@
 
 #include "apr.h"
 #include "apr_portable.h"
+#include <fcntl.h>
+#include <limits.h>
 #include "apr_strings.h"
 #include "apr_file_io.h"
 #include "apr_thread_proc.h"
@@ -53,6 +55,7 @@
 #define CORE_PRIVATE
 
 #include "ap_config.h"
+#include "apr_atomic.h"
 #include "httpd.h"
 #include "http_main.h"
 #include "http_log.h"
@@ -124,16 +127,16 @@ static int first_server_limit = 0;
 static int thread_limit = DEFAULT_THREAD_LIMIT;
 static int first_thread_limit = 0;
 static int changed_limit_at_restart;
-static int dying = 0;
-static int workers_may_exit = 0;
-static int start_thread_may_exit = 0;
-static int listener_may_exit = 0;
-static int requests_this_child;
+static apr_uint32_t dying = 0;
+static apr_uint32_t workers_may_exit = 0;
+static apr_uint32_t start_thread_may_exit = 0;
+static apr_uint32_t listener_may_exit = 0;
+static volatile apr_uint32_t requests_this_child;
 static int num_listensocks = 0;
-static int resource_shortage = 0;
+static volatile apr_uint32_t resource_shortage;
 static fd_queue_t *worker_queue;
 static fd_queue_info_t *worker_queue_info;
-static int mpm_state = AP_MPMQ_STARTING;
+static apr_uint32_t mpm_state = AP_MPMQ_STARTING;
 static int sick_child_detected;
 
 /* The structure used to pass unique initialization info to each thread */
@@ -195,6 +198,8 @@ static pid_t ap_my_pid; /* Linux getpid() doesn't work except in main
                            thread. Use this instead */
 static pid_t parent_pid;
 static apr_os_thread_t *listener_os_thread;
+static apr_thread_mutex_t *listener_lock;
+static volatile apr_uint32_t listener_exited;
 
 /* Locks for accept serialization */
 static apr_proc_mutex_t *accept_mutex;
@@ -226,30 +231,69 @@ static apr_proc_mutex_t *accept_mutex;
  */
 #define WORKER_SIGNAL       AP_SIG_GRACEFUL
 
-/* An array of socket descriptors in use by each thread used to
- * perform a non-graceful (forced) shutdown of the server. */
-static apr_socket_t **worker_sockets;
+/* Each worker publishes a duplicate descriptor, independent of the APR
+ * socket's lifetime. Only the thread that removes the slot closes it. */
+static apr_uint32_t *worker_sockets;
+
+static void release_worker_socket(int slot, int force)
+{
+    apr_uint32_t value = apr_atomic_xchg32(&worker_sockets[slot], 0);
+    if (value) {
+        int fd = (int)(value - 1);
+        if (force) {
+            shutdown(fd, SHUT_RDWR);
+        }
+        close(fd);
+    }
+}
+
+static void track_worker_socket(int slot, apr_socket_t *sock)
+{
+    apr_os_sock_t os_fd;
+    int fd;
+
+    if (apr_os_sock_get(&os_fd, sock) != APR_SUCCESS) {
+        return;
+    }
+#ifdef F_DUPFD_CLOEXEC
+    fd = fcntl(os_fd, F_DUPFD_CLOEXEC, 0);
+#else
+    fd = dup(os_fd);
+    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+        close(fd);
+        return;
+    }
+#endif
+    if (fd < 0) {
+        return;
+    }
+
+    apr_atomic_xchg32(&worker_sockets[slot], (apr_uint32_t)fd + 1);
+    /* An abort may have swept this slot before the worker published it. */
+    if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
+        release_worker_socket(slot, 1);
+    }
+}
 
 static void close_worker_sockets(void)
 {
     int i;
     for (i = 0; i < ap_threads_per_child; i++) {
-        if (worker_sockets[i]) {
-            apr_socket_close(worker_sockets[i]);
-            worker_sockets[i] = NULL;
-        }
+        release_worker_socket(i, 1);
     }
 }
 
 static void wakeup_listener(void)
 {
-    listener_may_exit = 1;
-    if (!listener_os_thread) {
-        /* XXX there is an obscure path that this doesn't handle perfectly:
-         *     right after listener thread is created but before
-         *     listener_os_thread is set, the first worker thread hits an
-         *     error and starts graceful termination
-         */
+    apr_os_thread_t *listener;
+
+    apr_atomic_xchg32(&listener_may_exit, 1);
+    if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+        return;
+    }
+    listener = listener_os_thread;
+    if (!listener || apr_atomic_cas32(&listener_exited, 0, 0)) {
+        apr_thread_mutex_unlock(listener_lock);
         return;
     }
     /*
@@ -258,25 +302,30 @@ static void wakeup_listener(void)
      * with SIGHUP unblocked, but that doesn't work on Linux
      */
 #ifdef HAVE_PTHREAD_KILL
-    pthread_kill(*listener_os_thread, LISTENER_SIGNAL);
+    pthread_kill(*listener, LISTENER_SIGNAL);
 #else
     kill(ap_my_pid, LISTENER_SIGNAL);
 #endif
+    apr_thread_mutex_unlock(listener_lock);
 }
 
 #define ST_INIT              0
 #define ST_GRACEFUL          1
 #define ST_UNGRACEFUL        2
 
-static int terminate_mode = ST_INIT;
+static apr_uint32_t terminate_mode = ST_INIT;
 
 static void signal_threads(int mode)
 {
-    if (terminate_mode == mode) {
-        return;
-    }
-    terminate_mode = mode;
-    mpm_state = AP_MPMQ_STOPPING;
+    apr_uint32_t prior;
+
+    do {
+        prior = apr_atomic_cas32(&terminate_mode, 0, 0);
+        if (prior >= (apr_uint32_t)mode) {
+            return;
+        }
+    } while (apr_atomic_cas32(&terminate_mode, mode, prior) != prior);
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
 
     /* in case we weren't called from the listener thread, wake up the
      * listener thread
@@ -288,7 +337,7 @@ static void signal_threads(int mode)
      * workers to exit once it has stopped accepting new connections
      */
     if (mode == ST_UNGRACEFUL) {
-        workers_may_exit = 1;
+        apr_atomic_xchg32(&workers_may_exit, 1);
         ap_queue_interrupt_all(worker_queue);
         ap_queue_info_term(worker_queue_info);
         close_worker_sockets(); /* forcefully kill all current connections */
@@ -335,7 +384,7 @@ AP_DECLARE(apr_status_t) ap_mpm_query(int query_code, int *result)
             *result = ap_daemons_limit;
             return APR_SUCCESS;
         case AP_MPMQ_MPM_STATE:
-            *result = mpm_state;
+            *result = apr_atomic_cas32(&mpm_state, 0, 0);
             return APR_SUCCESS;
     }
     return APR_ENOTIMPL;
@@ -345,7 +394,7 @@ AP_DECLARE(apr_status_t) ap_mpm_query(int query_code, int *result)
 static void clean_child_exit(int code) __attribute__ ((noreturn));
 static void clean_child_exit(int code)
 {
-    mpm_state = AP_MPMQ_STOPPING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
     if (pchild) {
         apr_pool_destroy(pchild);
     }
@@ -389,7 +438,7 @@ ap_generation_t volatile ap_my_generation;
 
 static void ap_start_shutdown(int graceful)
 {
-    mpm_state = AP_MPMQ_STOPPING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
     if (shutdown_pending == 1) {
         /* Um, is this _probably_ not an error, if the user has
          * tried to do a shutdown twice quickly, so we won't
@@ -404,7 +453,7 @@ static void ap_start_shutdown(int graceful)
 /* do a graceful restart if graceful == 1 */
 static void ap_start_restart(int graceful)
 {
-    mpm_state = AP_MPMQ_STOPPING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
     if (restart_pending == 1) {
         /* Probably not an error - don't bother reporting it */
         return;
@@ -520,7 +569,7 @@ int ap_graceful_stop_signalled(void)
     /* note: for a graceful termination, listener_may_exit will be set before
      *       workers_may_exit, so check listener_may_exit
      */
-    return listener_may_exit;
+    return (int)apr_atomic_cas32(&listener_may_exit, 0, 0);
 }
 
 /*****************************************************************
@@ -546,28 +595,21 @@ static void process_socket(apr_pool_t *p, apr_socket_t *sock, int my_child_num,
     }
 }
 
-/* requests_this_child has gone to zero or below.  See if the admin coded
-   "MaxRequestsPerChild 0", and keep going in that case.  Doing it this way
-   simplifies the hot path in worker_thread */
-static void check_infinite_requests(void)
+/* Keep zero as the terminal value until this child exits. */
+static void count_child_request(void)
 {
-    if (ap_max_requests_per_child) {
-        signal_threads(ST_GRACEFUL);
-    }
-    else {
-        /* wow! if you're executing this code, you may have set a record.
-         * either this child process has served over 2 billion requests, or
-         * you're running a threaded 2.0 on a 16 bit machine.
-         *
-         * I'll buy pizza and beers at Apachecon for the first person to do
-         * the former without cheating (dorking with INT_MAX, or running with
-         * uncommitted performance patches, for example).
-         *
-         * for the latter case, you probably deserve a beer too.   Greg Ames
-         */
+    apr_uint32_t remaining;
 
-        requests_this_child = INT_MAX;      /* keep going */
+    if (!ap_max_requests_per_child) {
+        return;
     }
+    do {
+        remaining = apr_atomic_cas32(&requests_this_child, 0, 0);
+        if (!remaining) {
+            return;
+        }
+    } while (apr_atomic_cas32(&requests_this_child, remaining - 1,
+                             remaining) != remaining);
 }
 
 static void unblock_signal(int sig)
@@ -605,8 +647,12 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
 
     free(ti);
 
-    /* ### check the status */
-    (void) apr_pollset_create(&pollset, num_listensocks, tpool, 0);
+    rv = apr_pollset_create(&pollset, num_listensocks, tpool, 0);
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                     "apr_pollset_create: unable to create listener pollset");
+        clean_child_exit(APEXIT_CHILDSICK);
+    }
 
     for (lr = ap_listeners; lr != NULL; lr = lr->next) {
         apr_pollfd_t pfd = { 0 };
@@ -616,8 +662,12 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
         pfd.reqevents = APR_POLLIN;
         pfd.client_data = lr;
 
-        /* ### check the status */
-        (void) apr_pollset_add(pollset, &pfd);
+        rv = apr_pollset_add(pollset, &pfd);
+        if (rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ALERT, rv, ap_server_conf,
+                         "apr_pollset_add: unable to add listener socket");
+            clean_child_exit(APEXIT_CHILDSICK);
+        }
     }
 
     /* Unblock the signal used to wake this thread up, and set a handler for
@@ -629,11 +679,11 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
     /* TODO: Switch to a system where threads reuse the results from earlier
        poll calls - manoj */
     while (1) {
-        /* TODO: requests_this_child should be synchronized - aaron */
-        if (requests_this_child <= 0) {
-            check_infinite_requests();
+        if (ap_max_requests_per_child &&
+            !apr_atomic_cas32(&requests_this_child, 0, 0)) {
+            signal_threads(ST_GRACEFUL);
         }
-        if (listener_may_exit) break;
+        if (apr_atomic_cas32(&listener_may_exit, 0, 0)) break;
 
         if (!have_idle_worker) {
             /* the following pops a recycled ptrans pool off a stack
@@ -661,7 +711,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
             != APR_SUCCESS) {
             int level = APLOG_EMERG;
 
-            if (listener_may_exit) {
+            if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
                 break;
             }
             if (ap_scoreboard_image->parent[process_slot].generation !=
@@ -680,7 +730,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
             lr = ap_listeners;
         }
         else {
-            while (!listener_may_exit) {
+            while (!apr_atomic_cas32(&listener_may_exit, 0, 0)) {
                 apr_int32_t numdesc;
                 const apr_pollfd_t *pdesc;
 
@@ -698,7 +748,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
                     signal_threads(ST_GRACEFUL);
                 }
 
-                if (listener_may_exit) break;
+                if (apr_atomic_cas32(&listener_may_exit, 0, 0)) break;
 
                 /* We can always use pdesc[0], but sockets at position N
                  * could end up completely starved of attention in a very
@@ -727,7 +777,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
 
         } /* if/else */
 
-        if (!listener_may_exit) {
+        if (!apr_atomic_cas32(&listener_may_exit, 0, 0)) {
             if (ptrans == NULL) {
                 /* we can't use a recycled transaction pool this time.
                  * create a new transaction pool */
@@ -739,20 +789,21 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
                 apr_allocator_owner_set(allocator, ptrans);
             }
             apr_pool_tag(ptrans, "transaction");
+            csd = NULL;
             rv = lr->accept_func(&csd, lr, ptrans);
             /* later we trash rv and rely on csd to indicate success/failure */
             AP_DEBUG_ASSERT(rv == APR_SUCCESS || !csd);
 
             if (rv == APR_EGENERAL) {
                 /* E[NM]FILE, ENOMEM, etc */
-                resource_shortage = 1;
+                apr_atomic_xchg32(&resource_shortage, 1);
                 signal_threads(ST_GRACEFUL);
             }
             if ((rv = SAFE_ACCEPT(apr_proc_mutex_unlock(accept_mutex)))
                 != APR_SUCCESS) {
                 int level = APLOG_EMERG;
 
-                if (listener_may_exit) {
+                if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
                     break;
                 }
                 if (ap_scoreboard_image->parent[process_slot].generation !=
@@ -771,12 +822,17 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
                      * socket to a worker
                      */
                     apr_socket_close(csd);
+                    apr_pool_clear(ptrans);
                     ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
                                  "ap_queue_push failed");
                 }
                 else {
+                    ptrans = NULL;
                     have_idle_worker = 0;
                 }
+            }
+            else {
+                apr_pool_clear(ptrans);
             }
         }
         else {
@@ -799,12 +855,13 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
 
     ap_close_listeners();
     ap_queue_term(worker_queue);
-    dying = 1;
+    apr_atomic_xchg32(&dying, 1);
     ap_scoreboard_image->parent[process_slot].quiescing = 1;
 
     /* wake up the main thread */
     kill(ap_my_pid, SIGTERM);
 
+    apr_atomic_xchg32(&listener_exited, 1);
     apr_thread_exit(thd, APR_SUCCESS);
     return NULL;
 }
@@ -839,7 +896,7 @@ static void * APR_THREAD_FUNC worker_thread(apr_thread_t *thd, void * dummy)
     apr_signal(WORKER_SIGNAL, dummy_signal_handler);
 #endif
 
-    while (!workers_may_exit) {
+    while (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
         if (!is_idle) {
             rv = ap_queue_info_set_idle(worker_queue_info, last_ptrans);
             last_ptrans = NULL;
@@ -855,7 +912,7 @@ static void * APR_THREAD_FUNC worker_thread(apr_thread_t *thd, void * dummy)
 
         ap_update_child_status_from_indexes(process_slot, thread_slot, SERVER_READY, NULL);
 worker_pop:
-        if (workers_may_exit) {
+        if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
             break;
         }
         rv = ap_queue_pop(worker_queue, &csd, &ptrans);
@@ -882,24 +939,24 @@ worker_pop:
                 goto worker_pop;
             }
             /* We got some other error. */
-            else if (!workers_may_exit) {
+            else if (!apr_atomic_cas32(&workers_may_exit, 0, 0)) {
                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
                              "ap_queue_pop failed");
             }
             continue;
         }
         is_idle = 0;
-        worker_sockets[thread_slot] = csd;
+        track_worker_socket(thread_slot, csd);
         bucket_alloc = apr_bucket_alloc_create(ptrans);
         process_socket(ptrans, csd, process_slot, thread_slot, bucket_alloc);
-        worker_sockets[thread_slot] = NULL;
-        requests_this_child--; /* FIXME: should be synchronized - aaron */
+        release_worker_socket(thread_slot, 0);
+        count_child_request();
         apr_pool_clear(ptrans);
         last_ptrans = ptrans;
     }
 
     ap_update_child_status_from_indexes(process_slot, thread_slot,
-        (dying) ? SERVER_DEAD : SERVER_GRACEFUL, (request_rec *) NULL);
+        (apr_atomic_cas32(&dying, 0, 0)) ? SERVER_DEAD : SERVER_GRACEFUL, (request_rec *) NULL);
 
     apr_thread_exit(thd, APR_SUCCESS);
     return NULL;
@@ -923,6 +980,11 @@ static void create_listener_thread(thread_starter *ts)
     apr_status_t rv;
 
     my_info = (proc_info *)malloc(sizeof(proc_info));
+    if (my_info == NULL) {
+        ap_log_error(APLOG_MARK, APLOG_ALERT, errno, ap_server_conf,
+                     "malloc: out of memory creating listener thread");
+        clean_child_exit(APEXIT_CHILDFATAL);
+    }
     my_info->pid = my_child_num;
     my_info->tid = -1; /* listener thread doesn't have a thread slot */
     my_info->sd = 0;
@@ -934,7 +996,19 @@ static void create_listener_thread(thread_starter *ts)
         /* let the parent decide how bad this really is */
         clean_child_exit(APEXIT_CHILDSICK);
     }
-    apr_os_thread_get(&listener_os_thread, ts->listener);
+    {
+        apr_os_thread_t *listener;
+        if (apr_os_thread_get(&listener, ts->listener) == APR_SUCCESS) {
+            if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+                clean_child_exit(APEXIT_CHILDSICK);
+            }
+            listener_os_thread = listener;
+            apr_thread_mutex_unlock(listener_lock);
+            if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+                wakeup_listener();
+            }
+        }
+    }
 }
 
 /* XXX under some circumstances not understood, children can get stuck
@@ -976,7 +1050,7 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
     }
 
     worker_sockets = apr_pcalloc(pchild, ap_threads_per_child
-                                        * sizeof(apr_socket_t *));
+                                        * sizeof(*worker_sockets));
 
     loops = prev_threads_created = 0;
     while (1) {
@@ -1019,7 +1093,7 @@ static void * APR_THREAD_FUNC start_threads(apr_thread_t *thd, void *dummy)
             create_listener_thread(ts);
             listener_started = 1;
         }
-        if (start_thread_may_exit || threads_created == ap_threads_per_child) {
+        if (apr_atomic_cas32(&start_thread_may_exit, 0, 0) || threads_created == ap_threads_per_child) {
             break;
         }
         /* wait for previous generation to clean up an entry */
@@ -1067,23 +1141,21 @@ static void join_workers(apr_thread_t *listener, apr_thread_t **threads)
          */
 
         iter = 0;
-        while (iter < 10 &&
-#ifdef HAVE_PTHREAD_KILL
-               pthread_kill(*listener_os_thread, 0)
-#else
-               kill(ap_my_pid, 0)
-#endif
-               == 0) {
-            /* listener not dead yet */
+        while (iter < 10 && !apr_atomic_cas32(&listener_exited, 0, 0)) {
             apr_sleep(apr_time_make(0, 500000));
             wakeup_listener();
             ++iter;
         }
-        if (iter >= 10) {
+        if (!apr_atomic_cas32(&listener_exited, 0, 0)) {
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
                          "the listener thread didn't exit");
         }
         else {
+            if (apr_thread_mutex_lock(listener_lock) != APR_SUCCESS) {
+                clean_child_exit(APEXIT_CHILDSICK);
+            }
+            listener_os_thread = NULL;
+            apr_thread_mutex_unlock(listener_lock);
             rv = apr_thread_join(&thread_rv, listener);
             if (rv != APR_SUCCESS) {
                 ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
@@ -1116,7 +1188,7 @@ static void join_start_thread(apr_thread_t *start_thread_id)
 {
     apr_status_t rv, thread_rv;
 
-    start_thread_may_exit = 1; /* tell it to give up in case it is still
+    apr_atomic_xchg32(&start_thread_may_exit, 1); /* tell it to give up in case it is still
                                 * trying to take over slots from a
                                 * previous generation
                                 */
@@ -1136,7 +1208,7 @@ static void child_main(int child_num_arg)
     apr_threadattr_t *thread_attr;
     apr_thread_t *start_thread_id;
 
-    mpm_state = AP_MPMQ_STARTING; /* for benefit of any hooks that run as this
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STARTING); /* for benefit of any hooks that run as this
                                    * child initializes
                                    */
     ap_my_pid = getpid();
@@ -1173,13 +1245,14 @@ static void child_main(int child_num_arg)
         clean_child_exit(APEXIT_CHILDFATAL);
     }
 
-    if (ap_max_requests_per_child) {
-        requests_this_child = ap_max_requests_per_child;
+    rv = apr_thread_mutex_create(&listener_lock, APR_THREAD_MUTEX_DEFAULT, pchild);
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, rv, ap_server_conf,
+                     "Unable to create the listener lifetime mutex");
+        clean_child_exit(APEXIT_CHILDFATAL);
     }
-    else {
-        /* coding a value of zero means infinity */
-        requests_this_child = INT_MAX;
-    }
+    apr_atomic_xchg32(&listener_exited, 0);
+    apr_atomic_xchg32(&requests_this_child, ap_max_requests_per_child);
 
     /* Setup worker threads */
 
@@ -1218,7 +1291,7 @@ static void child_main(int child_num_arg)
         clean_child_exit(APEXIT_CHILDSICK);
     }
 
-    mpm_state = AP_MPMQ_RUNNING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_RUNNING);
 
     /* If we are only running in one_process mode, we will want to
      * still handle signals. */
@@ -1258,7 +1331,7 @@ static void child_main(int child_num_arg)
             rv = ap_mpm_pod_check(pod);
             if (rv == AP_NORESTART) {
                 /* see if termination was triggered while we slept */
-                switch(terminate_mode) {
+                switch (apr_atomic_cas32(&terminate_mode, 0, 0)) {
                 case ST_GRACEFUL:
                     rv = AP_GRACEFUL;
                     break;
@@ -1289,7 +1362,8 @@ static void child_main(int child_num_arg)
 
     free(threads);
 
-    clean_child_exit(resource_shortage ? APEXIT_CHILDSICK : 0);
+    clean_child_exit(apr_atomic_cas32(&resource_shortage, 0, 0)
+                     ? APEXIT_CHILDSICK : 0);
 }
 
 static int make_child(server_rec *s, int slot)
@@ -1690,7 +1764,7 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
     if (rv != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_EMERG, rv, s,
                      "Couldn't create accept lock");
-        mpm_state = AP_MPMQ_STOPPING;
+        apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
         return 1;
     }
 
@@ -1705,14 +1779,14 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
             ap_log_error(APLOG_MARK, APLOG_EMERG, rv, s,
                          "Couldn't set permissions on cross-process lock; "
                          "check User and Group directives");
-            mpm_state = AP_MPMQ_STOPPING;
+            apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
             return 1;
         }
     }
 
     if (!is_graceful) {
         if (ap_run_pre_mpm(s->process->pool, SB_SHARED) != OK) {
-            mpm_state = AP_MPMQ_STOPPING;
+            apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
             return 1;
         }
         /* fix the generation number in the global score; we just got a new,
@@ -1760,10 +1834,10 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
                 apr_proc_mutex_defname());
 #endif
     restart_pending = shutdown_pending = 0;
-    mpm_state = AP_MPMQ_RUNNING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_RUNNING);
 
     server_main_loop(remaining_children_to_start);
-    mpm_state = AP_MPMQ_STOPPING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STOPPING);
 
     if (shutdown_pending && !is_graceful) {
         /* Time to shut down:
@@ -1926,7 +2000,7 @@ static int worker_pre_config(apr_pool_t *pconf, apr_pool_t *plog,
     ap_directive_t *max_clients = NULL;
     apr_status_t rv;
 
-    mpm_state = AP_MPMQ_STARTING;
+    apr_atomic_xchg32(&mpm_state, AP_MPMQ_STARTING);
 
     /* make sure that "ThreadsPerChild" gets set before "MaxClients" */
     for (pdir = ap_conftree; pdir != NULL; pdir = pdir->next) {
@@ -2028,6 +2102,20 @@ static void worker_hooks(apr_pool_t *p)
     ap_hook_pre_config(worker_pre_config, NULL, NULL, APR_HOOK_REALLY_FIRST);
 }
 
+static int mpm_parse_int(const char *arg, int *out)
+{
+    char *end;
+    apr_int64_t number;
+
+    errno = 0;
+    number = apr_strtoi64(arg, &end, 10);
+    if (errno || *arg < '0' || *arg > '9' || *end || number < 0 || number > INT_MAX) {
+        return 0;
+    }
+    *out = (int)number;
+    return 1;
+}
+
 static const char *set_daemons_to_start(cmd_parms *cmd, void *dummy,
                                         const char *arg)
 {
@@ -2036,7 +2124,9 @@ static const char *set_daemons_to_start(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    ap_daemons_to_start = atoi(arg);
+    if (!mpm_parse_int(arg, &ap_daemons_to_start)) {
+        return "Invalid integer argument";
+    }
     return NULL;
 }
 
@@ -2048,7 +2138,9 @@ static const char *set_min_spare_threads(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    min_spare_threads = atoi(arg);
+    if (!mpm_parse_int(arg, &min_spare_threads)) {
+        return "Invalid integer argument";
+    }
     if (min_spare_threads <= 0) {
        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
                     "WARNING: detected MinSpareThreads set to non-positive.");
@@ -2070,7 +2162,9 @@ static const char *set_max_spare_threads(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    max_spare_threads = atoi(arg);
+    if (!mpm_parse_int(arg, &max_spare_threads)) {
+        return "Invalid integer argument";
+    }
     return NULL;
 }
 
@@ -2085,7 +2179,9 @@ static const char *set_max_clients (cmd_parms *cmd, void *dummy,
 
     /* It is ok to use ap_threads_per_child here because we are
      * sure that it gets set before MaxClients in the pre_config stage. */
-    max_clients = atoi(arg);
+    if (!mpm_parse_int(arg, &max_clients)) {
+        return "Invalid integer argument";
+    }
     if (max_clients < ap_threads_per_child) {
        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
                     "WARNING: MaxClients (%d) must be at least as large",
@@ -2142,7 +2238,9 @@ static const char *set_threads_per_child (cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    ap_threads_per_child = atoi(arg);
+    if (!mpm_parse_int(arg, &ap_threads_per_child)) {
+        return "Invalid integer argument";
+    }
     if (ap_threads_per_child > thread_limit) {
         ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
                      "WARNING: ThreadsPerChild of %d exceeds ThreadLimit "
@@ -2172,7 +2270,9 @@ static const char *set_server_limit (cmd_parms *cmd, void *dummy, const char *ar
         return err;
     }
 
-    tmp_server_limit = atoi(arg);
+    if (!mpm_parse_int(arg, &tmp_server_limit)) {
+        return "Invalid integer argument";
+    }
     /* you cannot change ServerLimit across a restart; ignore
      * any such attempts
      */
@@ -2212,7 +2312,9 @@ static const char *set_thread_limit (cmd_parms *cmd, void *dummy, const char *ar
         return err;
     }
 
-    tmp_thread_limit = atoi(arg);
+    if (!mpm_parse_int(arg, &tmp_thread_limit)) {
+        return "Invalid integer argument";
+    }
     /* you cannot change ThreadLimit across a restart; ignore
      * any such attempts
      */

@@ -194,6 +194,9 @@ void ap_sock_disable_nagle(apr_socket_t *s);
 #define ap_sock_disable_nagle(s)        /* NOOP */
 #endif
 
+/* Parse an unsigned decimal identity before narrowing to UID or GID. */
+int ap_mpm_parse_id(const char *id, apr_int64_t *value);
+
 #ifdef HAVE_GETPWNAM
 /**
  * Convert a username to a numeric ID

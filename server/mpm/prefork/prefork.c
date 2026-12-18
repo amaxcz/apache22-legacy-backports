@@ -61,6 +61,7 @@
 
 #include <signal.h>
 #include <sys/times.h>
+#include <limits.h>
 
 /* Limit on the total --- clients will be locked out if more servers than
  * this are needed.  It is intended solely to keep the server from crashing
@@ -1366,6 +1367,20 @@ static void prefork_hooks(apr_pool_t *p)
     ap_hook_pre_config(prefork_pre_config, NULL, NULL, APR_HOOK_REALLY_FIRST);
 }
 
+static int prefork_parse_int(const char *arg, int min, int max, int *out)
+{
+    char *end;
+    apr_int64_t number;
+
+    errno = 0;
+    number = apr_strtoi64(arg, &end, 10);
+    if (errno || end == arg || *end || number < min || number > max) {
+        return 0;
+    }
+    *out = (int)number;
+    return 1;
+}
+
 static const char *set_daemons_to_start(cmd_parms *cmd, void *dummy, const char *arg)
 {
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
@@ -1373,7 +1388,9 @@ static const char *set_daemons_to_start(cmd_parms *cmd, void *dummy, const char 
         return err;
     }
 
-    ap_daemons_to_start = atoi(arg);
+    if (!prefork_parse_int(arg, 0, INT_MAX, &ap_daemons_to_start)) {
+        return "StartServers requires an integer in range";
+    }
     return NULL;
 }
 
@@ -1384,7 +1401,9 @@ static const char *set_min_free_servers(cmd_parms *cmd, void *dummy, const char 
         return err;
     }
 
-    ap_daemons_min_free = atoi(arg);
+    if (!prefork_parse_int(arg, INT_MIN, INT_MAX - 1, &ap_daemons_min_free)) {
+        return "MinSpareServers requires an integer in range";
+    }
     if (ap_daemons_min_free <= 0) {
        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
                     "WARNING: detected MinSpareServers set to non-positive.");
@@ -1405,7 +1424,9 @@ static const char *set_max_free_servers(cmd_parms *cmd, void *dummy, const char 
         return err;
     }
 
-    ap_daemons_max_free = atoi(arg);
+    if (!prefork_parse_int(arg, INT_MIN, INT_MAX, &ap_daemons_max_free)) {
+        return "MaxSpareServers requires an integer in range";
+    }
     return NULL;
 }
 
@@ -1416,7 +1437,9 @@ static const char *set_max_clients (cmd_parms *cmd, void *dummy, const char *arg
         return err;
     }
 
-    ap_daemons_limit = atoi(arg);
+    if (!prefork_parse_int(arg, INT_MIN, INT_MAX, &ap_daemons_limit)) {
+        return "MaxClients requires an integer in range";
+    }
     if (ap_daemons_limit > server_limit) {
        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
                     "WARNING: MaxClients of %d exceeds ServerLimit value "
@@ -1445,7 +1468,9 @@ static const char *set_server_limit (cmd_parms *cmd, void *dummy, const char *ar
         return err;
     }
 
-    tmp_server_limit = atoi(arg);
+    if (!prefork_parse_int(arg, INT_MIN, INT_MAX, &tmp_server_limit)) {
+        return "ServerLimit requires an integer in range";
+    }
     /* you cannot change ServerLimit across a restart; ignore
      * any such attempts
      */

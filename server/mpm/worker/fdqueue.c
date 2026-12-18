@@ -16,6 +16,7 @@
 
 #include "fdqueue.h"
 #include "apr_atomic.h"
+#include "http_log.h"
 
 typedef struct recycled_pool {
     apr_pool_t *pool;
@@ -98,7 +99,8 @@ apr_status_t ap_queue_info_set_idle(fd_queue_info_t *queue_info,
              * new_recycle->next can be changed after apr_atomic_casptr
              * function call. For gory details see PR 44402.
              */
-            struct recycled_pool *next = queue_info->recycled_pools;
+            struct recycled_pool *next = apr_atomic_casptr(
+                (volatile void **)&queue_info->recycled_pools, NULL, NULL);
             new_recycle->next = next;
             if (apr_atomic_casptr((volatile void**)&(queue_info->recycled_pools),
                                   new_recycle, next) == next) {
@@ -109,7 +111,7 @@ apr_status_t ap_queue_info_set_idle(fd_queue_info_t *queue_info,
 
     /* Atomically increment the count of idle workers */
     for (;;) {
-        prev_idlers = queue_info->idlers;
+        prev_idlers = apr_atomic_cas32(&queue_info->idlers, 0, 0);
         if (apr_atomic_cas32(&(queue_info->idlers), prev_idlers + 1,
                              prev_idlers) == prev_idlers) {
             break;
@@ -144,56 +146,28 @@ apr_status_t ap_queue_info_wait_for_idler(fd_queue_info_t *queue_info,
 
     *recycled_pool = NULL;
 
-    /* Block if the count of idle workers is zero */
-    if (queue_info->idlers == 0) {
-        rv = apr_thread_mutex_lock(queue_info->idlers_mutex);
-        if (rv != APR_SUCCESS) {
-            return rv;
-        }
-        /* Re-check the idle worker count to guard against a
-         * race condition.  Now that we're in the mutex-protected
-         * region, one of two things may have happened:
-         *   - If the idle worker count is still zero, the
-         *     workers are all still busy, so it's safe to
-         *     block on a condition variable, BUT
-         *     we need to check for idle worker count again
-         *     when we are signaled since it can happen that
-         *     we are signaled by a worker thread that went idle
-         *     but received a context switch before it could
-         *     tell us. If it does signal us later once it is on
-         *     CPU again there might be no idle worker left.
-         *     See
-         *     https://issues.apache.org/bugzilla/show_bug.cgi?id=45605#c4
-         *   - If the idle worker count is nonzero, then a
-         *     worker has become idle since the first check
-         *     of queue_info->idlers above.  It's possible
-         *     that the worker has also signaled the condition
-         *     variable--and if so, the listener missed it
-         *     because it wasn't yet blocked on the condition
-         *     variable.  But if the idle worker count is
-         *     now nonzero, it's safe for this function to
-         *     return immediately.
-         */
-        while (queue_info->idlers == 0) {
-            rv = apr_thread_cond_wait(queue_info->wait_for_idler,
+    rv = apr_thread_mutex_lock(queue_info->idlers_mutex);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    while (!queue_info->terminated &&
+           apr_atomic_cas32(&queue_info->idlers, 0, 0) == 0) {
+        rv = apr_thread_cond_wait(queue_info->wait_for_idler,
                                   queue_info->idlers_mutex);
-            if (rv != APR_SUCCESS) {
-                apr_status_t rv2;
-                rv2 = apr_thread_mutex_unlock(queue_info->idlers_mutex);
-                if (rv2 != APR_SUCCESS) {
-                    return rv2;
-                }
-                return rv;
-            }
-        }
-        rv = apr_thread_mutex_unlock(queue_info->idlers_mutex);
         if (rv != APR_SUCCESS) {
+            apr_thread_mutex_unlock(queue_info->idlers_mutex);
             return rv;
         }
     }
-
-    /* Atomically decrement the idle worker count */
-    apr_atomic_dec32(&(queue_info->idlers));
+    if (queue_info->terminated) {
+        apr_thread_mutex_unlock(queue_info->idlers_mutex);
+        return APR_EOF;
+    }
+    apr_atomic_dec32(&queue_info->idlers);
+    rv = apr_thread_mutex_unlock(queue_info->idlers_mutex);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
 
     /* Atomically pop a pool from the recycled list */
 
@@ -205,7 +179,8 @@ apr_status_t ap_queue_info_wait_for_idler(fd_queue_info_t *queue_info,
      */
 
     for (;;) {
-        struct recycled_pool *first_pool = queue_info->recycled_pools;
+        struct recycled_pool *first_pool = apr_atomic_casptr(
+                (volatile void **)&queue_info->recycled_pools, NULL, NULL);
         if (first_pool == NULL) {
             break;
         }
@@ -216,12 +191,7 @@ apr_status_t ap_queue_info_wait_for_idler(fd_queue_info_t *queue_info,
         }
     }
 
-    if (queue_info->terminated) {
-        return APR_EOF;
-    }
-    else {
-        return APR_SUCCESS;
-    }
+    return APR_SUCCESS;
 }
 
 apr_status_t ap_queue_info_term(fd_queue_info_t *queue_info)
@@ -309,18 +279,28 @@ apr_status_t ap_queue_push(fd_queue_t *queue, apr_socket_t *sd, apr_pool_t *p)
         return rv;
     }
 
-    AP_DEBUG_ASSERT(!queue->terminated);
-    AP_DEBUG_ASSERT(!ap_queue_full(queue));
+    if (queue->terminated || ap_queue_full(queue)) {
+        rv = queue->terminated ? APR_EOF : APR_EAGAIN;
+        apr_thread_mutex_unlock(queue->one_big_mutex);
+        return rv;
+    }
+
+    rv = apr_thread_cond_signal(queue->not_empty);
+    if (rv != APR_SUCCESS) {
+        apr_thread_mutex_unlock(queue->one_big_mutex);
+        return rv;
+    }
 
     elem = &queue->data[queue->nelts];
     elem->sd = sd;
     elem->p = p;
     queue->nelts++;
 
-    apr_thread_cond_signal(queue->not_empty);
-
-    if ((rv = apr_thread_mutex_unlock(queue->one_big_mutex)) != APR_SUCCESS) {
-        return rv;
+    /* Ownership has transferred even if unlocking fails. */
+    rv = apr_thread_mutex_unlock(queue->one_big_mutex);
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, NULL,
+                     "Unable to unlock the connection queue after insertion");
     }
 
     return APR_SUCCESS;
@@ -348,11 +328,12 @@ apr_status_t ap_queue_pop(fd_queue_t *queue, apr_socket_t **sd, apr_pool_t **p)
         }
         /* If we wake up and it's still empty, then we were interrupted */
         if (ap_queue_empty(queue)) {
+            int terminated = queue->terminated;
             rv = apr_thread_mutex_unlock(queue->one_big_mutex);
             if (rv != APR_SUCCESS) {
                 return rv;
             }
-            if (queue->terminated) {
+            if (terminated) {
                 return APR_EOF; /* no more elements ever again */
             }
             else {

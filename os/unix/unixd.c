@@ -69,7 +69,13 @@ static int set_group_privs(void)
 
         if (unixd_config.user_name[0] == '#') {
             struct passwd *ent;
-            uid_t uid = atoi(&unixd_config.user_name[1]);
+            uid_t uid = unixd_config.user_id;
+
+            if (uid == (uid_t)-1) {
+                ap_log_error(APLOG_MARK, APLOG_ALERT, 0, NULL,
+                             "Invalid numeric User id: %s", unixd_config.user_name);
+                return -1;
+            }
 
             if ((ent = getpwuid(uid)) == NULL) {
                 ap_log_error(APLOG_MARK, APLOG_ALERT, errno, NULL,
@@ -187,14 +193,25 @@ AP_DECLARE(const char *) unixd_set_user(cmd_parms *cmd, void *dummy,
                                         const char *arg)
 {
     const char *err = ap_check_cmd_context(cmd, GLOBAL_ONLY);
+    uid_t uid;
+
     if (err != NULL) {
         return err;
     }
 
-    unixd_config.user_name = arg;
-    unixd_config.user_id = ap_uname2id(arg);
+    if (*arg == '#') {
+        apr_int64_t id;
+        if (!ap_mpm_parse_id(arg + 1, &id) ||
+            (apr_uint64_t)(uid_t)id != (apr_uint64_t)id || (uid_t)id == (uid_t)-1) {
+            return "Invalid numeric User id";
+        }
+        uid = (uid_t)id;
+    }
+    else {
+        uid = ap_uname2id(arg);
+    }
 #if !defined (BIG_SECURITY_HOLE) && !defined (OS2)
-    if (unixd_config.user_id == 0) {
+    if (uid == 0) {
         return "Error:\tApache has not been designed to serve pages while\n"
                 "\trunning as root.  There are known race conditions that\n"
                 "\twill allow any local user to read any file on the system.\n"
@@ -207,6 +224,8 @@ AP_DECLARE(const char *) unixd_set_user(cmd_parms *cmd, void *dummy,
     }
 #endif
 
+    unixd_config.user_name = arg;
+    unixd_config.user_id = uid;
     return NULL;
 }
 
@@ -218,7 +237,17 @@ AP_DECLARE(const char *) unixd_set_group(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    unixd_config.group_id = ap_gname2id(arg);
+    if (*arg == '#') {
+        apr_int64_t id;
+        if (!ap_mpm_parse_id(arg + 1, &id) ||
+            (apr_uint64_t)(gid_t)id != (apr_uint64_t)id || (gid_t)id == (gid_t)-1) {
+            return "Invalid numeric Group id";
+        }
+        unixd_config.group_id = (gid_t)id;
+    }
+    else {
+        unixd_config.group_id = ap_gname2id(arg);
+    }
 
     return NULL;
 }
@@ -259,8 +288,12 @@ AP_DECLARE(void) unixd_pre_config(apr_pool_t *ptemp)
     apr_finfo_t wrapper;
 
     unixd_config.user_name = DEFAULT_USER;
-    unixd_config.user_id = ap_uname2id(DEFAULT_USER);
-    unixd_config.group_id = ap_gname2id(DEFAULT_GROUP);
+    /* The compiled-in defaults may be the unset sentinel. Explicit
+     * identity directives still require a usable UID or GID. */
+    unixd_config.user_id = strcmp(DEFAULT_USER, "#-1") == 0
+        ? (uid_t)-1 : ap_uname2id(DEFAULT_USER);
+    unixd_config.group_id = strcmp(DEFAULT_GROUP, "#-1") == 0
+        ? (gid_t)-1 : ap_gname2id(DEFAULT_GROUP);
     
     unixd_config.chroot_dir = NULL; /* none */
 

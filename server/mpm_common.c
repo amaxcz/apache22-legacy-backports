@@ -494,13 +494,35 @@ void ap_sock_disable_nagle(apr_socket_t *s)
 }
 #endif
 
+/* Validate the full decimal form before either privilege ID is narrowed. */
+int ap_mpm_parse_id(const char *id, apr_int64_t *value)
+{
+    char *end;
+
+    if (*id < '0' || *id > '9') {
+        return 0;
+    }
+    errno = 0;
+    *value = apr_strtoi64(id, &end, 10);
+    return errno == 0 && *end == '\0' && *value >= 0;
+}
+
 #ifdef HAVE_GETPWNAM
 AP_DECLARE(uid_t) ap_uname2id(const char *name)
 {
     struct passwd *ent;
 
-    if (name[0] == '#')
-        return (atoi(&name[1]));
+    if (name[0] == '#') {
+        apr_int64_t id;
+        if (ap_mpm_parse_id(name + 1, &id) &&
+            (apr_uint64_t)(uid_t)id == (apr_uint64_t)id &&
+            (uid_t)id != (uid_t)-1) {
+            return (uid_t)id;
+        }
+        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
+                     "%s: invalid numeric user ID %s", ap_server_argv0, name);
+        exit(1);
+    }
 
     if (!(ent = getpwnam(name))) {
         ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
@@ -517,8 +539,17 @@ AP_DECLARE(gid_t) ap_gname2id(const char *name)
 {
     struct group *ent;
 
-    if (name[0] == '#')
-        return (atoi(&name[1]));
+    if (name[0] == '#') {
+        apr_int64_t id;
+        if (ap_mpm_parse_id(name + 1, &id) &&
+            (apr_uint64_t)(gid_t)id == (apr_uint64_t)id &&
+            (gid_t)id != (gid_t)-1) {
+            return (gid_t)id;
+        }
+        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
+                     "%s: invalid numeric group ID %s", ap_server_argv0, name);
+        exit(1);
+    }
 
     if (!(ent = getgrnam(name))) {
         ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
