@@ -180,12 +180,7 @@ static const char* authn_ldap_xlate_password(request_rec *r,
 
 
 /*
- * Build the search filter, or at least as much of the search filter that
- * will fit in the buffer. We don't worry about the buffer not being able
- * to hold the entire filter. If the buffer wasn't big enough to hold the
- * filter, ldap_search_s will complain, but the only situation where this
- * is likely to happen is if the client sent a really, really long
- * username, most likely as part of an attack.
+ * Build a complete filter or reject a value that does not fit.
  *
  * The search filter consists of the filter provided with the URL,
  * combined with a filter made up of the attribute provided with the URL,
@@ -198,106 +193,71 @@ static const char* authn_ldap_xlate_password(request_rec *r,
  * search filter will be (&(posixid=*)(uid=userj)).
  */
 #define FILTER_LENGTH MAX_STRING_LEN
-static void authn_ldap_build_filter(char *filtbuf,
-                             request_rec *r,
-                             const char* sent_user,
-                             const char* sent_filter,
-                             authn_ldap_config_t *sec)
+static apr_status_t authn_ldap_build_filter(char *filtbuf, request_rec *r,
+                                           const char *user,
+                                           const char *sent_filter,
+                                           authn_ldap_config_t *sec)
 {
-    char *p, *q, *filtbuf_end;
-    char *user, *filter;
-    apr_xlate_t *convset = NULL;
-    apr_size_t inbytes;
-    apr_size_t outbytes;
-    char *outbuf;
+    static const char hex[] = "0123456789abcdef";
+    const char *filter = sent_filter ? sent_filter : sec->filter;
+    const unsigned char *p;
+    apr_size_t filter_len, attr_len, remaining;
+    char *q;
 
-    if (sent_user != NULL) {
-        user = apr_pstrdup (r->pool, sent_user);
+    filtbuf[0] = '\0';
+    if (!user || !filter || !sec->attribute) {
+        return APR_EINVAL;
     }
-    else
-        return;
 
-    if (sent_filter != NULL) {
-        filter = apr_pstrdup (r->pool, sent_filter);
+    remaining = strlen(user);
+    if (remaining > FILTER_LENGTH - 9) {
+        return APR_ENOSPC;
     }
-    else
-        filter = sec->filter;
-
     if (charset_conversions) {
-        convset = get_conv_set(r);
-    }
-
-    if (convset) {
-        inbytes = strlen(user);
-        outbytes = (inbytes+1)*3;
-        outbuf = apr_pcalloc(r->pool, outbytes);
-
-        /* Convert the user name to UTF-8.  This is only valid for LDAP v3 */
-        if (apr_xlate_conv_buffer(convset, user, &inbytes, outbuf, &outbytes) == APR_SUCCESS) {
-            user = apr_pstrdup(r->pool, outbuf);
-        }
-    }
-
-    /*
-     * Create the first part of the filter, which consists of the
-     * config-supplied portions.
-     */
-    apr_snprintf(filtbuf, FILTER_LENGTH, "(&(%s)(%s=", filter, sec->attribute);
-
-    /*
-     * Now add the client-supplied username to the filter, ensuring that any
-     * LDAP filter metachars are escaped.
-     */
-    filtbuf_end = filtbuf + FILTER_LENGTH - 1;
-#if APR_HAS_MICROSOFT_LDAPSDK
-    for (p = user, q=filtbuf + strlen(filtbuf);
-         *p && q < filtbuf_end; ) {
-        if (strchr("*()\\", *p) != NULL) {
-            if ( q + 3 >= filtbuf_end)
-              break;  /* Don't write part of escape sequence if we can't write all of it */
-            *q++ = '\\';
-            switch ( *p++ )
-            {
-              case '*':
-                *q++ = '2';
-                *q++ = 'a';
-                break;
-              case '(':
-                *q++ = '2';
-                *q++ = '8';
-                break;
-              case ')':
-                *q++ = '2';
-                *q++ = '9';
-                break;
-              case '\\':
-                *q++ = '5';
-                *q++ = 'c';
-                break;
-                        }
-        }
-        else
-            *q++ = *p++;
-    }
-#else
-    for (p = user, q=filtbuf + strlen(filtbuf);
-         *p && q < filtbuf_end; *q++ = *p++) {
-        if (strchr("*()\\", *p) != NULL) {
-            *q++ = '\\';
-            if (q >= filtbuf_end) {
-              break;
+        apr_xlate_t *convset = get_conv_set(r);
+        if (convset) {
+            apr_size_t inbytes = remaining;
+            apr_size_t outbytes = (remaining + 1) * 3;
+            char *outbuf = apr_pcalloc(r->pool, outbytes + 1);
+            if (apr_xlate_conv_buffer(convset, user, &inbytes,
+                                      outbuf, &outbytes) == APR_SUCCESS &&
+                inbytes == 0) {
+                user = outbuf;
             }
         }
     }
-#endif
-    *q = '\0';
 
-    /*
-     * Append the closing parens of the filter, unless doing so would
-     * overrun the buffer.
-     */
-    if (q + 2 <= filtbuf_end)
-        strcat(filtbuf, "))");
+    filter_len = strlen(filter);
+    attr_len = strlen(sec->attribute);
+    if (filter_len > FILTER_LENGTH - 9 ||
+        attr_len > FILTER_LENGTH - 9 - filter_len) {
+        return APR_ENOSPC;
+    }
+
+    apr_snprintf(filtbuf, FILTER_LENGTH, "(&(%s)(%s=", filter, sec->attribute);
+    q = filtbuf + filter_len + attr_len + 6;
+    remaining = FILTER_LENGTH - 9 - filter_len - attr_len;
+    for (p = (const unsigned char *)user; *p; ++p) {
+        /* Escaping high octets also covers input outside valid UTF-8. */
+        const int escape = *p >= 0x80 || strchr("*()\\", *p) != NULL;
+        const apr_size_t width = escape ? 3 : 1;
+        if (remaining < width) {
+            filtbuf[0] = '\0';
+            return APR_ENOSPC;
+        }
+        remaining -= width;
+        if (escape) {
+            *q++ = '\\';
+            *q++ = hex[*p >> 4];
+            *q++ = hex[*p & 15];
+        }
+        else {
+            *q++ = *p;
+        }
+    }
+
+    memcpy(q, "))", 3);
+    return APR_SUCCESS;
 }
 
 static void *create_authnz_ldap_dir_config(apr_pool_t *p, char *d)
@@ -306,9 +266,6 @@ static void *create_authnz_ldap_dir_config(apr_pool_t *p, char *d)
         (authn_ldap_config_t *)apr_pcalloc(p, sizeof(authn_ldap_config_t));
 
     sec->pool = p;
-#if APR_HAS_THREADS
-    apr_thread_mutex_create(&sec->lock, APR_THREAD_MUTEX_DEFAULT, p);
-#endif
 /*
     sec->authz_enabled = 1;
 */
@@ -402,6 +359,10 @@ start_over:
         return AUTH_GENERAL_ERROR;
     }
 
+    if (!ldc) {
+        return AUTH_GENERAL_ERROR;
+    }
+
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                   "[%" APR_PID_T_FMT "] auth_ldap authenticate: using URL %s", getpid(), sec->url);
 
@@ -420,8 +381,12 @@ start_over:
         return AUTH_GENERAL_ERROR;
     }
 
-    /* build the username filter */
-    authn_ldap_build_filter(filtbuf, r, user, NULL, sec);
+    if (authn_ldap_build_filter(filtbuf, r, user, NULL, sec) != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "auth_ldap: could not build complete user filter");
+        util_ldap_connection_close(ldc);
+        return AUTH_GENERAL_ERROR;
+    }
 
     /* convert password to utf-8 */
     utfpassword = authn_ldap_xlate_password(r, password);
@@ -554,6 +519,10 @@ static int authz_ldap_check_user_access(request_rec *r)
     require_line *reqs = reqs_arr ? (require_line *)reqs_arr->elts : NULL;
 
     register int x;
+
+    if (!reqs_arr || reqs_arr->nelts == 0) {
+        return DECLINED;
+    }
     const char *t;
     char *w, *value;
     int method_restricted = 0;
@@ -600,6 +569,9 @@ static int authz_ldap_check_user_access(request_rec *r)
         ldc = util_ldap_connection_find(r, sec->host, sec->port,
                                        sec->binddn, sec->bindpw, sec->deref,
                                        sec->secure);
+        if (!ldc) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         apr_pool_cleanup_register(r->pool, ldc,
                                   authnz_ldap_cleanup_connection_close,
                                   apr_pool_cleanup_null);
@@ -608,24 +580,6 @@ static int authz_ldap_check_user_access(request_rec *r)
         ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
                       "[%" APR_PID_T_FMT "] auth_ldap authorise: no sec->host - weird...?", getpid());
         return sec->auth_authoritative? HTTP_UNAUTHORIZED : DECLINED;
-    }
-
-    /*
-     * If there are no elements in the group attribute array, the default should be
-     * member and uniquemember; populate the array now.
-     */
-    if (sec->groupattr->nelts == 0) {
-        struct mod_auth_ldap_groupattr_entry_t *grp;
-#if APR_HAS_THREADS
-        apr_thread_mutex_lock(sec->lock);
-#endif
-        grp = apr_array_push(sec->groupattr);
-        grp->name = "member";
-        grp = apr_array_push(sec->groupattr);
-        grp->name = "uniquemember";
-#if APR_HAS_THREADS
-        apr_thread_mutex_unlock(sec->lock);
-#endif
     }
 
     /*
@@ -638,7 +592,8 @@ static int authz_ldap_check_user_access(request_rec *r)
     if ((!r->user) || (strlen(r->user) == 0)) {
         ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
             "ldap authorize: Userid is blank, AuthType=%s",
-            r->ap_auth_type);
+            r->ap_auth_type ? r->ap_auth_type : "(none)");
+        return sec->auth_authoritative ? HTTP_UNAUTHORIZED : DECLINED;
     }
 
     if(!req) {
@@ -646,7 +601,11 @@ static int authz_ldap_check_user_access(request_rec *r)
             "ldap authorize: Creating LDAP req structure");
 
         /* Build the username filter */
-        authn_ldap_build_filter(filtbuf, r, r->user, NULL, sec);
+        if (authn_ldap_build_filter(filtbuf, r, r->user, NULL, sec) != APR_SUCCESS) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "auth_ldap: could not build complete user filter");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         /* Search for the user DN */
         result = util_ldap_cache_getuserdn(r, ldc, sec->url, sec->basedn,
@@ -752,7 +711,12 @@ static int authz_ldap_check_user_access(request_rec *r)
             }
         }
         else if (strcmp(w, "ldap-group") == 0) {
-            struct mod_auth_ldap_groupattr_entry_t *ent = (struct mod_auth_ldap_groupattr_entry_t *) sec->groupattr->elts;
+            static const struct mod_auth_ldap_groupattr_entry_t defaults[] = {
+                {"member"}, {"uniquemember"}
+            };
+            const struct mod_auth_ldap_groupattr_entry_t *ent = defaults;
+            int attr_count = sizeof(defaults) / sizeof(defaults[0]);
+
             int i;
 
             if (sec->group_attrib_is_dn) {
@@ -777,7 +741,12 @@ static int authz_ldap_check_user_access(request_rec *r)
                           "testing for group membership in \"%s\"",
                           getpid(), t);
 
-            for (i = 0; i < sec->groupattr->nelts; i++) {
+            if (sec->groupattr->nelts) {
+                ent = (const struct mod_auth_ldap_groupattr_entry_t *)
+                    sec->groupattr->elts;
+                attr_count = sec->groupattr->nelts;
+            }
+            for (i = 0; i < attr_count; i++) {
                 ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                               "[%" APR_PID_T_FMT "] auth_ldap authorise: require group: "
                               "testing for %s: %s (%s)", getpid(),
@@ -851,7 +820,11 @@ static int authz_ldap_check_user_access(request_rec *r)
                               getpid(), t);
 
                 /* Build the username filter */
-                authn_ldap_build_filter(filtbuf, r, req->user, t, sec);
+                if (authn_ldap_build_filter(filtbuf, r, req->user, t, sec) != APR_SUCCESS) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "auth_ldap: could not build complete user filter");
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
 
                 /* Search for the user DN */
                 result = util_ldap_cache_getuserdn(r, ldc, sec->url, sec->basedn,
@@ -974,8 +947,11 @@ static const char *mod_auth_ldap_parse_url(cmd_parms *cmd,
              * Get rid of the surrounding parens; later on when generating the
              * filter, they'll be put back.
              */
-            sec->filter = apr_pstrdup(cmd->pool, urld->lud_filter+1);
-            sec->filter[strlen(sec->filter)-1] = '\0';
+            apr_size_t len = strlen(urld->lud_filter);
+            if (len < 3 || urld->lud_filter[len - 1] != ')') {
+                return "Invalid parenthesized filter in AuthLDAPURL";
+            }
+            sec->filter = apr_pstrmemdup(cmd->pool, urld->lud_filter + 1, len - 2);
         }
         else {
             sec->filter = apr_pstrdup(cmd->pool, urld->lud_filter);

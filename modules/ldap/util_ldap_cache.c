@@ -211,7 +211,13 @@ void util_ldap_search_node_free(util_ald_cache_t *cache, void *n)
     }
     util_ald_free(cache, node->username);
     util_ald_free(cache, node->dn);
-    util_ald_free(cache, node->bindpw);
+    if (node->bindpw) {
+        volatile unsigned char *password = (volatile unsigned char *)node->bindpw;
+        while (*password) {
+            *password++ = 0;
+        }
+        util_ald_free(cache, node->bindpw);
+    }
     util_ald_free(cache, node);
 }
 

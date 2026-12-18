@@ -73,16 +73,36 @@ module AP_MODULE_DECLARE_DATA ldap_module;
         apr_global_mutex_unlock(st->util_ldap_cache_lock);      \
 } while (0)
 
-static void util_ldap_strdup (char **str, const char *newstr)
+static void util_ldap_free_password(const char *password)
 {
-    if (*str) {
-        free(*str);
-        *str = NULL;
+    volatile unsigned char *p = (volatile unsigned char *)password;
+
+    if (p) {
+        while (*p) {
+            *p++ = 0;
+        }
+        free((void *)password);
+    }
+}
+
+static int util_ldap_set_credentials(util_ldap_connection_t *connection,
+                                     const char *dn, const char *password)
+{
+    char *new_dn = dn ? strdup(dn) : NULL;
+    char *new_password = password ? strdup(password) : NULL;
+
+    if ((dn && !new_dn) || (password && !new_password)) {
+        free(new_dn);
+        util_ldap_free_password(new_password);
+        return 0;
     }
 
-    if (newstr) {
-        *str = strdup(newstr);
-    }
+    free((void *)connection->binddn);
+    util_ldap_free_password(connection->bindpw);
+    connection->binddn = new_dn;
+    connection->bindpw = new_password;
+    connection->bound = 0;
+    return 1;
 }
 
 /*
@@ -190,13 +210,8 @@ static apr_status_t uldap_connection_cleanup(void *param)
         /* unbind and disconnect from the LDAP server */
         uldap_connection_unbind(ldc);
 
-        /* free the username and password */
-        if (ldc->bindpw) {
-            free((void*)ldc->bindpw);
-        }
-        if (ldc->binddn) {
-            free((void*)ldc->binddn);
-        }
+        free((void *)ldc->binddn);
+        util_ldap_free_password(ldc->bindpw);
 
         /* unlock this entry */
         uldap_connection_close(ldc);
@@ -518,10 +533,13 @@ static util_ldap_connection_t *
                 (l->deref == deref) && (l->secure == secureflag) &&
                 !compare_client_certs(st->client_certs, l->client_certs))
             {
-                /* the bind credentials have changed */
-                l->bound = 0;
-                util_ldap_strdup((char**)&(l->binddn), binddn);
-                util_ldap_strdup((char**)&(l->bindpw), bindpw);
+                if (!util_ldap_set_credentials(l, binddn, bindpw)) {
+#if APR_HAS_THREADS
+                    apr_thread_mutex_unlock(l->lock);
+                    apr_thread_mutex_unlock(st->mutex);
+#endif
+                    return NULL;
+                }
                 break;
             }
 #if APR_HAS_THREADS
@@ -560,15 +578,24 @@ static util_ldap_connection_t *
     
         }
 #if APR_HAS_THREADS
-        apr_thread_mutex_create(&l->lock, APR_THREAD_MUTEX_DEFAULT, st->pool);
-        apr_thread_mutex_lock(l->lock);
+        if (apr_thread_mutex_create(&l->lock, APR_THREAD_MUTEX_DEFAULT, l->pool)
+                != APR_SUCCESS || apr_thread_mutex_lock(l->lock) != APR_SUCCESS) {
+            apr_pool_destroy(l->pool);
+            apr_thread_mutex_unlock(st->mutex);
+            return NULL;
+        }
 #endif
-        l->bound = 0;
-        l->host = apr_pstrdup(st->pool, host);
+        if (!util_ldap_set_credentials(l, binddn, bindpw)) {
+#if APR_HAS_THREADS
+            apr_thread_mutex_unlock(l->lock);
+            apr_thread_mutex_unlock(st->mutex);
+#endif
+            apr_pool_destroy(l->pool);
+            return NULL;
+        }
+        l->host = apr_pstrdup(l->pool, host);
         l->port = port;
         l->deref = deref;
-        util_ldap_strdup((char**)&(l->binddn), binddn);
-        util_ldap_strdup((char**)&(l->bindpw), bindpw);
 
         /* The security mode after parsing the URL will always be either
          * APR_LDAP_NONE (ldap://) or APR_LDAP_SSL (ldaps://).
@@ -684,26 +711,39 @@ start_over:
     }
 
     /* search for reqdn */
+    res = NULL;
     result = ldap_search_ext_s(ldc->ldap, (char *)reqdn, LDAP_SCOPE_BASE,
                                "(objectclass=*)", NULL, 1,
                                NULL, NULL, NULL, APR_LDAP_SIZELIMIT, &res);
     if (AP_LDAP_IS_SERVER_DOWN(result))
     {
+        if (res) {
+            ldap_msgfree(res);
+        }
         ldc->reason = "DN Comparison ldap_search_ext_s() "
                       "failed with server down";
         uldap_connection_unbind(ldc);
         goto start_over;
     }
     if (result != LDAP_SUCCESS) {
+        if (res) {
+            ldap_msgfree(res);
+        }
         /* search for reqdn failed - no match */
         ldc->reason = "DN Comparison ldap_search_ext_s() failed";
         return result;
     }
 
-    entry = ldap_first_entry(ldc->ldap, res);
-    searchdn = ldap_get_dn(ldc->ldap, entry);
+    entry = res ? ldap_first_entry(ldc->ldap, res) : NULL;
+    searchdn = entry ? ldap_get_dn(ldc->ldap, entry) : NULL;
 
-    ldap_msgfree(res);
+    if (res) {
+        ldap_msgfree(res);
+    }
+    if (!searchdn) {
+        ldc->reason = "DN comparison search did not return a DN";
+        return LDAP_NO_SUCH_OBJECT;
+    }
     if (strcmp(dn, searchdn) != 0) {
         /* compare unsuccessful */
         ldc->reason = "DN Comparison FALSE (checked on server)";
@@ -780,6 +820,8 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
                                              &the_compare_node);
 
         if (compare_nodep != NULL) {
+            int cached_result;
+
             /* found it... */
             if (curtime - compare_nodep->lastcompare > st->compare_cache_ttl) {
                 /* ...but it is too old */
@@ -787,23 +829,24 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
             }
             else {
                 /* ...and it is good */
+                cached_result = compare_nodep->result;
                 /* unlock this read lock */
                 LDAP_CACHE_UNLOCK();
-                if (LDAP_COMPARE_TRUE == compare_nodep->result) {
+                if (LDAP_COMPARE_TRUE == cached_result) {
                     ldc->reason = "Comparison true (cached)";
-                    return compare_nodep->result;
+                    return cached_result;
                 }
-                else if (LDAP_COMPARE_FALSE == compare_nodep->result) {
+                else if (LDAP_COMPARE_FALSE == cached_result) {
                     ldc->reason = "Comparison false (cached)";
-                    return compare_nodep->result;
+                    return cached_result;
                 }
-                else if (LDAP_NO_SUCH_ATTRIBUTE == compare_nodep->result) {
+                else if (LDAP_NO_SUCH_ATTRIBUTE == cached_result) {
                     ldc->reason = "Comparison no such attribute (cached)";
-                    return compare_nodep->result;
+                    return cached_result;
                 }
                 else {
                     ldc->reason = "Comparison undefined (cached)";
-                    return compare_nodep->result;
+                    return cached_result;
                 }
             }
         }
@@ -899,6 +942,11 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
         (util_ldap_state_t *)ap_get_module_config(r->server->module_config,
         &ldap_module);
 
+    if (!bindpw || !*bindpw) {
+        ldc->reason = "Empty password not allowed";
+        return LDAP_INVALID_CREDENTIALS;
+    }
+
     /* Get the cache node for this url */
     LDAP_CACHE_LOCK();
     curnode.url = url;
@@ -967,12 +1015,16 @@ start_over:
     }
 
     /* try do the search */
+    res = NULL;
     result = ldap_search_ext_s(ldc->ldap,
                                (char *)basedn, scope,
                                (char *)filter, attrs, 0,
                                NULL, NULL, NULL, APR_LDAP_SIZELIMIT, &res);
     if (AP_LDAP_IS_SERVER_DOWN(result))
     {
+        if (res) {
+            ldap_msgfree(res);
+        }
         ldc->reason = "ldap_search_ext_s() for user failed with server down";
         uldap_connection_unbind(ldc);
         goto start_over;
@@ -980,6 +1032,9 @@ start_over:
 
     /* if there is an error (including LDAP_NO_SUCH_OBJECT) return now */
     if (result != LDAP_SUCCESS) {
+        if (res) {
+            ldap_msgfree(res);
+        }
         ldc->reason = "ldap_search_ext_s() for user failed";
         return result;
     }
@@ -988,7 +1043,7 @@ start_over:
      * We should have found exactly one entry; to find a different
      * number is an error.
      */
-    count = ldap_count_entries(ldc->ldap, res);
+    count = res ? ldap_count_entries(ldc->ldap, res) : 0;
     if (count != 1)
     {
         if (count == 0 )
@@ -996,29 +1051,23 @@ start_over:
         else
             ldc->reason = "User is not unique (search found two "
                           "or more matches)";
-        ldap_msgfree(res);
+        if (res) {
+            ldap_msgfree(res);
+        }
         return LDAP_NO_SUCH_OBJECT;
     }
 
     entry = ldap_first_entry(ldc->ldap, res);
 
     /* Grab the dn, copy it into the pool, and free it again */
-    dn = ldap_get_dn(ldc->ldap, entry);
+    dn = entry ? ldap_get_dn(ldc->ldap, entry) : NULL;
+    if (!dn) {
+        ldap_msgfree(res);
+        ldc->reason = "LDAP user search did not return a DN";
+        return LDAP_NO_SUCH_OBJECT;
+    }
     *binddn = apr_pstrdup(r->pool, dn);
     ldap_memfree(dn);
-
-    /*
-     * A bind to the server with an empty password always succeeds, so
-     * we check to ensure that the password is not empty. This implies
-     * that users who actually do have empty passwords will never be
-     * able to authenticate with this module. I don't see this as a big
-     * problem.
-     */
-    if (!bindpw || strlen(bindpw) <= 0) {
-        ldap_msgfree(res);
-        ldc->reason = "Empty password not allowed";
-        return LDAP_INVALID_CREDENTIALS;
-    }
 
     /*
      * Attempt to bind with the retrieved dn and the password. If the bind
@@ -1214,12 +1263,16 @@ start_over:
     }
 
     /* try do the search */
+    res = NULL;
     result = ldap_search_ext_s(ldc->ldap,
                                (char *)basedn, scope,
                                (char *)filter, attrs, 0,
                                NULL, NULL, NULL, APR_LDAP_SIZELIMIT, &res);
     if (AP_LDAP_IS_SERVER_DOWN(result))
     {
+        if (res) {
+            ldap_msgfree(res);
+        }
         ldc->reason = "ldap_search_ext_s() for user failed with server down";
         uldap_connection_unbind(ldc);
         goto start_over;
@@ -1227,6 +1280,9 @@ start_over:
 
     /* if there is an error (including LDAP_NO_SUCH_OBJECT) return now */
     if (result != LDAP_SUCCESS) {
+        if (res) {
+            ldap_msgfree(res);
+        }
         ldc->reason = "ldap_search_ext_s() for user failed";
         return result;
     }
@@ -1235,7 +1291,7 @@ start_over:
      * We should have found exactly one entry; to find a different
      * number is an error.
      */
-    count = ldap_count_entries(ldc->ldap, res);
+    count = res ? ldap_count_entries(ldc->ldap, res) : 0;
     if (count != 1)
     {
         if (count == 0 )
@@ -1243,14 +1299,21 @@ start_over:
         else
             ldc->reason = "User is not unique (search found two "
                           "or more matches)";
-        ldap_msgfree(res);
+        if (res) {
+            ldap_msgfree(res);
+        }
         return LDAP_NO_SUCH_OBJECT;
     }
 
     entry = ldap_first_entry(ldc->ldap, res);
 
     /* Grab the dn, copy it into the pool, and free it again */
-    dn = ldap_get_dn(ldc->ldap, entry);
+    dn = entry ? ldap_get_dn(ldc->ldap, entry) : NULL;
+    if (!dn) {
+        ldap_msgfree(res);
+        ldc->reason = "LDAP user search did not return a DN";
+        return LDAP_NO_SUCH_OBJECT;
+    }
     *binddn = apr_pstrdup(r->pool, dn);
     ldap_memfree(dn);
 

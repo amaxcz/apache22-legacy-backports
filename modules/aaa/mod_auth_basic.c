@@ -126,6 +126,14 @@ static void note_basic_auth_failure(request_rec *r)
                                "\"", NULL));
 }
 
+static void auth_basic_secure_bzero(void *p, apr_size_t len)
+{
+    volatile unsigned char *vp = (volatile unsigned char *)p;
+    while (len--) {
+        *vp++ = 0;
+    }
+}
+
 static int get_basic_auth(request_rec *r, const char **user,
                           const char **pw)
 {
@@ -243,6 +251,10 @@ static int authenticate_basic_user(request_rec *r)
 
         current_provider = current_provider->next;
     } while (current_provider);
+
+    if (sent_pw) {
+        auth_basic_secure_bzero((void *)sent_pw, strlen(sent_pw));
+    }
 
     if (auth_result != AUTH_GRANTED) {
         int return_code;

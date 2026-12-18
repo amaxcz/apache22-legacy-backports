@@ -101,12 +101,25 @@ static authn_status check_password(request_rec *r, const char *user,
         }
     }
     ap_cfg_closefile(f);
+    {
+        volatile unsigned char *vp = (volatile unsigned char *)l;
+        apr_size_t n = sizeof(l);
+        while (n--) {
+            *vp++ = 0;
+        }
+    }
 
     if (!file_password) {
         return AUTH_USER_NOT_FOUND;
     }
 
     status = apr_password_validate(password, file_password);
+    {
+        volatile char *secret = file_password;
+        while (*secret) {
+            *secret++ = '\0';
+        }
+    }
     if (status != APR_SUCCESS) {
         return AUTH_DENIED;
     }

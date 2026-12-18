@@ -115,7 +115,6 @@ static int digest_consttime_equals(const char *a, const char *b, apr_size_t len)
 }
 
 #define SECRET_LEN          20
-#define POOL_USERDATA_ID    "mod_auth_digest"
 
 
 /* client list definitions */
@@ -124,6 +123,7 @@ typedef struct hash_entry {
     unsigned long      key;                     /* the key for this entry    */
     struct hash_entry *next;                    /* next entry in the bucket  */
     unsigned long      nonce_count;             /* for nonce-count checking  */
+    apr_time_t         replay_lifetime;        /* positive if expirable      */
     apr_time_t         last_nonce_time;         /* for one-time / nc check   */
 } client_entry;
 
@@ -133,13 +133,14 @@ static struct hash_table {
     unsigned long   num_entries;
     unsigned long   num_created;
     unsigned long   num_removed;
-    unsigned long   num_renewed;
+    unsigned long   retired_opaque;
 } *client_list;
 
 enum nonce_state {
     NONCE_ACCEPTED,
     NONCE_STALE,
-    NONCE_BAD_COUNT
+    NONCE_BAD_COUNT,
+    NONCE_UNAVAILABLE
 };
 
 /* struct to hold a parsed Authorization header */
@@ -188,7 +189,7 @@ static apr_time_t     *otn_counter;     /* one-time-nonce counter */
 static apr_global_mutex_t *client_lock = NULL;
 static apr_global_mutex_t *opaque_lock = NULL;
 
-#define DEF_SHMEM_SIZE  1000L           /* ~ 12 entries */
+#define DEF_SHMEM_SIZE  65536L           /* ~ 12 entries */
 #define DEF_NUM_BUCKETS 15L
 #define HASH_DEPTH      5
 
@@ -201,6 +202,16 @@ module AP_MODULE_DECLARE_DATA auth_digest_module;
 /*
  * initialization code
  */
+
+static apr_status_t clear_ha1(void *data)
+{
+    volatile char *secret = data;
+
+    while (*secret) {
+        *secret++ = '\0';
+    }
+    return APR_SUCCESS;
+}
 
 static apr_status_t cleanup_tables(void *not_used)
 {
@@ -238,16 +249,22 @@ static apr_status_t cleanup_tables(void *not_used)
  * @param pool pool for userdata
  * @param s server rec for logging, may be NULL
  */
+static apr_status_t cleanup_secret(void *data)
+{
+    volatile unsigned char *p = (volatile unsigned char *)data;
+    apr_size_t n = SECRET_LEN;
+    if (p) {
+        while (n--) {
+            *p++ = 0;
+        }
+    }
+    secret = NULL;
+    return APR_SUCCESS;
+}
+
 static apr_status_t initialize_secret(apr_pool_t *pool, server_rec *s)
 {
     apr_status_t status;
-    void *userdata;
-
-    apr_pool_userdata_get(&userdata, POOL_USERDATA_ID, pool);
-    if (userdata != NULL) {
-        secret = userdata;
-        return APR_SUCCESS;
-    }
 
     ap_log_error(APLOG_MARK, APLOG_NOTICE, 0, s,
                  "Digest: generating secret for digest authentication");
@@ -265,12 +282,12 @@ static apr_status_t initialize_secret(apr_pool_t *pool, server_rec *s)
         ap_log_error(APLOG_MARK, APLOG_CRIT, status, s,
                      "Digest: error generating secret: %s",
                      apr_strerror(status, buf, sizeof(buf)));
-        secret = NULL;
+        cleanup_secret(secret);
         return status;
     }
 
-    apr_pool_userdata_set(secret, POOL_USERDATA_ID, apr_pool_cleanup_null,
-                          pool);
+    /* Keep the secret and its replay state within a configuration generation. */
+    apr_pool_pre_cleanup_register(pool, secret, cleanup_secret);
 
     return status;
 }
@@ -307,7 +324,7 @@ static void initialize_tables(server_rec *s, apr_pool_t *ctx)
         return;
     }
 
-    off = apr_rmm_malloc(client_rmm, sizeof(*client_list) +
+    off = apr_rmm_calloc(client_rmm, sizeof(*client_list) +
                                      sizeof(client_entry *) * num_buckets);
     if (!off) {
         log_error_and_cleanup("failed to allocate shared memory", -1, s);
@@ -400,7 +417,7 @@ static int initialize_module(apr_pool_t *p, apr_pool_t *plog,
      * the module is used in .htaccess.
      */
     if (secret == NULL
-        && initialize_secret(s->process->pool, s) != APR_SUCCESS)
+        && initialize_secret(p, s) != APR_SUCCESS)
         return !OK;
 
 #if APR_HAS_SHARED_MEMORY
@@ -429,14 +446,15 @@ static void initialize_child(apr_pool_t *p, server_rec *s)
     }
 
     sts = apr_global_mutex_child_init(&client_lock, NULL, p);
-    if (sts != APR_SUCCESS) {
-        log_error_and_cleanup("failed to create lock (client_lock)", sts, s);
-        return;
+    if (sts == APR_SUCCESS) {
+        sts = apr_global_mutex_child_init(&opaque_lock, NULL, p);
     }
-    sts = apr_global_mutex_child_init(&opaque_lock, NULL, p);
     if (sts != APR_SUCCESS) {
-        log_error_and_cleanup("failed to create lock (opaque_lock)", sts, s);
-        return;
+        ap_log_error(APLOG_MARK, APLOG_ERR, sts, s,
+                     "Digest: cannot initialize replay locks in child");
+        /* Shared state is owned by the parent and remains live in siblings. */
+        client_lock = NULL;
+        opaque_lock = NULL;
     }
 }
 
@@ -470,16 +488,20 @@ static const char *set_realm(cmd_parms *cmd, void *config, const char *realm)
 
     /* pass NULL because cmd->server may not have a valid log config yet */
     if (secret == NULL
-        && initialize_secret(cmd->server->process->pool, NULL) != APR_SUCCESS)
+        && initialize_secret(cmd->server->process->pconf, NULL) != APR_SUCCESS)
         return "Could not get random numbers for secret";
 
 #ifdef AP_DEBUG
     /* check that we got random numbers */
-    for (i = 0; i < SECRET_LEN; i++) {
-        if (secret[i] != 0)
-            break;
+    {
+        int i;
+
+        for (i = 0; i < SECRET_LEN; i++) {
+            if (secret[i] != 0)
+                break;
+        }
+        ap_assert(i < SECRET_LEN);
     }
-    ap_assert(i < SECRET_LEN);
 #endif
 
     /* The core already handles the realm, but it's just too convenient to
@@ -585,10 +607,13 @@ static const char *set_nonce_lifetime(cmd_parms *cmd, void *config,
                                       const char *t)
 {
     char *endptr;
-    long  lifetime;
+    apr_int64_t lifetime;
 
-    lifetime = strtol(t, &endptr, 10);
-    if (endptr < (t+strlen(t)) && !apr_isspace(*endptr)) {
+    errno = 0;
+    lifetime = apr_strtoi64(t, &endptr, 10);
+    if (errno || endptr == t || *endptr ||
+        lifetime > APR_INT64_MAX / APR_USEC_PER_SEC ||
+        lifetime < (-APR_INT64_MAX - 1) / APR_USEC_PER_SEC) {
         return apr_pstrcat(cmd->pool,
                            "Invalid time in AuthDigestNonceLifetime: ",
                            t, NULL);
@@ -724,49 +749,11 @@ static const command_rec digest_cmds[] =
  * off it. The client's number modulo the size of the array gives the
  * bucket number.
  *
- * The clients are garbage collected whenever a new client is allocated
- * but there is not enough space left in the shared memory segment. A
- * simple semi-LRU is used for this: whenever a client entry is accessed
- * it is moved to the beginning of the linked list in its bucket (this
- * also makes for faster lookups for current clients). The garbage
- * collecter then just removes the oldest entry (i.e. the one at the
- * end of the list) in each bucket.
- *
- * The main advantages of the above scheme are that it's easy to implement
- * and it keeps the hash table evenly balanced (i.e. same number of entries
- * in each bucket). The major disadvantage is that you may be throwing
- * entries out which are in active use. This is not tragic, as these
- * clients will just be sent a new client id (opaque field) and nonce
- * with a stale=true (i.e. it will just look like the nonce expired,
- * thereby forcing an extra round trip). If the shared memory segment
- * has enough headroom over the current client set size then this should
- * not occur too often.
- *
- * To help tune the size of the shared memory segment (and see if the
- * above algorithm is really sufficient) a set of counters is kept
- * indicating the number of clients held, the number of garbage collected
- * clients, and the number of erroneously purged clients. These are printed
- * out at each garbage collection run. Note that access to the counters is
- * not synchronized because they are just indicaters, and whether they are
- * off by a few doesn't matter; and for the same reason no attempt is made
- * to guarantee the num_renewed is correct in the face of clients spoofing
- * the opaque field.
+ * Only authenticated requests add records. Under pressure, expired records
+ * can be reclaimed without forgetting still-valid nonces.
  */
 
-/*
- * Get the client given its client number (the key). Returns the entry,
- * or NULL if it's not found.
- *
- * Access to the list itself is synchronized via locks. However, access
- * to the entry returned by get_client() is NOT synchronized. This means
- * that there are potentially problems if a client uses multiple,
- * simultaneous connections to access url's within the same protection
- * space. However, these problems are not new: when using multiple
- * connections you have no guarantee of the order the requests are
- * processed anyway, so you have problems with the nonce-count and
- * one-time nonces anyway.
- */
-/* Must be called with client_lock held; returned pointer must not escape. */
+/* The caller holds client_lock while looking up an entry. */
 static client_entry *find_client(unsigned long key)
 {
     int bucket;
@@ -793,35 +780,70 @@ static client_entry *find_client(unsigned long key)
     return entry;
 }
 
-static int client_exists(unsigned long key, const request_rec *r)
+/* A replay record can be reclaimed only after its nonce has expired. */
+static void expire_clients(apr_time_t now)
 {
-    int found;
+    unsigned long i;
 
-    if (!key || !client_shm) {
-        return 0;
+    for (i = 0; i < client_list->tbl_len; ++i) {
+        client_entry **slot = &client_list->table[i];
+
+        while (*slot) {
+            client_entry *entry = *slot;
+
+            if (entry->replay_lifetime > 0 && now > entry->last_nonce_time &&
+                now - entry->last_nonce_time > entry->replay_lifetime) {
+                *slot = entry->next;
+                apr_rmm_free(client_rmm, apr_rmm_offset_get(client_rmm, entry));
+                --client_list->num_entries;
+                ++client_list->num_removed;
+            }
+            else {
+                slot = &entry->next;
+            }
+        }
     }
-
-    apr_global_mutex_lock(client_lock);
-    found = find_client(key) != NULL;
-    apr_global_mutex_unlock(client_lock);
-
-    if (found) {
-        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                      "client %lu found", key);
-    }
-    else {
-        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                      "client %lu not found", key);
-    }
-
-    return found;
 }
 
-static void client_note_renewed(void)
+/* Called with client_lock held after normal expiry failed to free space.
+ * Opaque values increase monotonically and are authenticated by the nonce.
+ * Retiring a value also invalidates every earlier outstanding challenge.
+ */
+static apr_status_t retire_oldest_client(unsigned long key)
 {
-    apr_global_mutex_lock(client_lock);
-    client_list->num_renewed++;
-    apr_global_mutex_unlock(client_lock);
+    client_entry **oldest = NULL;
+    unsigned long i;
+
+    for (i = 0; i < client_list->tbl_len; ++i) {
+        client_entry **slot;
+        for (slot = &client_list->table[i]; *slot; slot = &(*slot)->next) {
+            if (!oldest || (*slot)->key < (*oldest)->key) {
+                oldest = slot;
+            }
+        }
+    }
+    if (!oldest) {
+        return APR_ENOSPC;
+    }
+    if (key <= (*oldest)->key) {
+        return APR_EAGAIN;
+    }
+
+    {
+        client_entry *entry = *oldest;
+        client_entry *next = entry->next;
+        unsigned long retired = entry->key;
+        apr_status_t rv = apr_rmm_free(client_rmm,
+                                       apr_rmm_offset_get(client_rmm, entry));
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+        *oldest = next;
+        client_list->retired_opaque = retired;
+        --client_list->num_entries;
+        ++client_list->num_removed;
+    }
+    return APR_SUCCESS;
 }
 
 static enum nonce_state client_update_nonce(const request_rec *r,
@@ -835,12 +857,59 @@ static enum nonce_state client_update_nonce(const request_rec *r,
     unsigned long tracked = 0;
     enum nonce_state state;
     int known;
+    apr_time_t now;
 
-    apr_global_mutex_lock(client_lock);
+    if (!key) {
+        return NONCE_STALE;
+    }
+    if (!client_lock || apr_global_mutex_lock(client_lock) != APR_SUCCESS) {
+        return NONCE_UNAVAILABLE;
+    }
+    now = apr_time_now();
+    if (key <= client_list->retired_opaque ||
+        (conf->nonce_lifetime > 0 &&
+         (nonce_time < 0 || nonce_time > now ||
+          now - nonce_time > conf->nonce_lifetime))) {
+        return apr_global_mutex_unlock(client_lock) == APR_SUCCESS
+            ? NONCE_STALE : NONCE_UNAVAILABLE;
+    }
     client = find_client(key);
     known = (client != NULL);
     if (!known) {
-        state = NONCE_STALE;
+        apr_rmm_off_t off;
+        unsigned long bucket;
+
+        off = apr_rmm_calloc(client_rmm, sizeof(*client));
+        if (!off) {
+            expire_clients(now);
+            off = apr_rmm_calloc(client_rmm, sizeof(*client));
+        }
+        if (!off) {
+            apr_status_t rv = retire_oldest_client(key);
+            if (rv == APR_EAGAIN) {
+                return apr_global_mutex_unlock(client_lock) == APR_SUCCESS
+                    ? NONCE_STALE : NONCE_UNAVAILABLE;
+            }
+            if (rv == APR_SUCCESS) {
+                off = apr_rmm_calloc(client_rmm, sizeof(*client));
+            }
+        }
+        if (off) {
+            client = apr_rmm_addr_get(client_rmm, off);
+            client->key = key;
+            bucket = key % client_list->tbl_len;
+            client->next = client_list->table[bucket];
+            client_list->table[bucket] = client;
+            ++client_list->num_entries;
+            ++client_list->num_created;
+        }
+    }
+
+    if (!client) {
+        state = NONCE_UNAVAILABLE;
+    }
+    else if (!known) {
+        state = NONCE_ACCEPTED;
     }
     else {
         tracked = client->nonce_count;
@@ -856,17 +925,20 @@ static enum nonce_state client_update_nonce(const request_rec *r,
             state = NONCE_BAD_COUNT;
         }
 
-        if (state == NONCE_ACCEPTED) {
-            client->last_nonce_time = nonce_time;
-            client->nonce_count     = nc;
-        }
     }
-    apr_global_mutex_unlock(client_lock);
+    if (state == NONCE_ACCEPTED) {
+        client->last_nonce_time = nonce_time;
+        client->nonce_count = nc;
+        /* Authentication also binds the configured lifetime to the nonce. */
+        client->replay_lifetime = conf->nonce_lifetime;
+    }
+    if (apr_global_mutex_unlock(client_lock) != APR_SUCCESS) {
+        return NONCE_UNAVAILABLE;
+    }
 
-    if (!known) {
-        ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
-                      "Digest: client %lu is no longer known - sending new nonce",
-                      key);
+    if (state == NONCE_UNAVAILABLE) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "Digest: replay table full");
     }
     else if (state == NONCE_STALE) {
         ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
@@ -881,102 +953,6 @@ static enum nonce_state client_update_nonce(const request_rec *r,
     }
 
     return state;
-}
-
-
-/* A simple garbage-collecter to remove unused clients. It removes the
- * last entry in each bucket and updates the counters. Returns the
- * number of removed entries.
- */
-static long gc(void)
-{
-    client_entry *entry, *prev;
-    unsigned long num_removed = 0, idx;
-
-    /* garbage collect all last entries */
-
-    for (idx = 0; idx < client_list->tbl_len; idx++) {
-        entry = client_list->table[idx];
-        prev  = NULL;
-        while (entry && entry->next) {   /* find last entry */
-            prev  = entry;
-            entry = entry->next;
-        }
-        if (prev) {
-            prev->next = NULL;   /* cut list */
-        }
-        else {
-            client_list->table[idx] = NULL;
-        }
-        if (entry) {                    /* remove entry */
-            apr_rmm_free(client_rmm, apr_rmm_offset_get(client_rmm, entry));
-            num_removed++;
-        }
-    }
-
-    /* update counters and log */
-
-    client_list->num_entries -= num_removed;
-    client_list->num_removed += num_removed;
-
-    return num_removed;
-}
-
-
-/*
- * Add a new client to the list. Returns the entry if successful, NULL
- * otherwise. This triggers the garbage collection if memory is low.
- */
-static client_entry *add_client(unsigned long key, client_entry *info,
-                                server_rec *s)
-{
-    int bucket;
-    client_entry *entry;
-    apr_rmm_off_t off;
-
-
-    if (!key || !client_shm) {
-        return NULL;
-    }
-
-    bucket = key % client_list->tbl_len;
-
-    apr_global_mutex_lock(client_lock);
-
-    /* try to allocate a new entry */
-
-    off = apr_rmm_malloc(client_rmm, sizeof(client_entry));
-    if (!off) {
-        long num_removed = gc();
-        ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
-                     "Digest: gc'd %ld client entries. Total new clients: "
-                     "%ld; Total removed clients: %ld; Total renewed clients: "
-                     "%ld", num_removed,
-                     client_list->num_created - client_list->num_renewed,
-                     client_list->num_removed, client_list->num_renewed);
-        off = apr_rmm_malloc(client_rmm, sizeof(client_entry));
-        if (!off) {
-            apr_global_mutex_unlock(client_lock);
-            return NULL;       /* give up */
-        }
-    }
-    entry = (client_entry *)apr_rmm_addr_get(client_rmm, off);
-
-    /* now add the entry */
-
-    memcpy(entry, info, sizeof(client_entry));
-    entry->key  = key;
-    entry->next = client_list->table[bucket];
-    client_list->table[bucket] = entry;
-    client_list->num_created++;
-    client_list->num_entries++;
-
-    apr_global_mutex_unlock(client_lock);
-
-    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
-                 "allocated new client %lu", key);
-
-    return entry;
 }
 
 
@@ -1154,12 +1130,10 @@ static void gen_nonce_hash(char *hash, const char *timestr, const char *opaque,
     int idx;
 
     memcpy(&ctx, &conf->nonce_ctx, sizeof(ctx));
-    /*
-    apr_sha1_update_binary(&ctx, (const unsigned char *) server->server_hostname,
-                         strlen(server->server_hostname));
-    apr_sha1_update_binary(&ctx, (const unsigned char *) &server->port,
-                         sizeof(server->port));
-     */
+    apr_sha1_update_binary(&ctx, (const unsigned char *)&conf->nonce_lifetime,
+                           sizeof(conf->nonce_lifetime));
+    apr_sha1_update_binary(&ctx, (const unsigned char *)&conf->check_nc,
+                           sizeof(conf->check_nc));
     apr_sha1_update_binary(&ctx, (const unsigned char *) timestr, strlen(timestr));
     if (opaque) {
         apr_sha1_update_binary(&ctx, (const unsigned char *) opaque,
@@ -1172,7 +1146,14 @@ static void gen_nonce_hash(char *hash, const char *timestr, const char *opaque,
         *hash++ = hex[sha1[idx] & 0xF];
     }
 
-    *hash++ = '\0';
+    *hash = '\0';
+    {
+        volatile unsigned char *p = sha1;
+        size_t left = sizeof(sha1);
+        while (left--) {
+            *p++ = 0;
+        }
+    }
 }
 
 
@@ -1188,15 +1169,15 @@ static const char *gen_nonce(apr_pool_t *p, apr_time_t now, const char *opaque,
     if (conf->nonce_lifetime != 0) {
         t.time = now;
     }
-    else if (otn_counter) {
-        /* this counter is not synch'd, because it doesn't really matter
-         * if it counts exactly.
-         */
-        t.time = ++(*otn_counter);
-    }
     else {
-        /* XXX: WHAT IS THIS CONSTANT? */
-        t.time = 42;
+        if (!otn_counter || !opaque_lock ||
+            apr_global_mutex_lock(opaque_lock) != APR_SUCCESS) {
+            return NULL;
+        }
+        t.time = ++(*otn_counter);
+        if (apr_global_mutex_unlock(opaque_lock) != APR_SUCCESS) {
+            return NULL;
+        }
     }
     apr_base64_encode_binary(nonce, t.arr, sizeof(t.arr));
     gen_nonce_hash(nonce+NONCE_TIME_LEN, nonce, opaque, server, conf);
@@ -1209,36 +1190,24 @@ static const char *gen_nonce(apr_pool_t *p, apr_time_t now, const char *opaque,
  * Opaque and hash-table management
  */
 
-/*
- * Generate a new client entry, add it to the list, and return the
- * entry. Returns NULL if failed.
- */
-static unsigned long gen_client(const request_rec *r)
+/* The nonce authenticates the opaque value. Issuing it needs no SHM entry. */
+static unsigned long gen_opaque(void)
 {
     unsigned long op;
-    client_entry new_entry = { 0, NULL, 0, 0 };
 
-    if (!opaque_cntr) {
+    if (!opaque_cntr || !opaque_lock ||
+        apr_global_mutex_lock(opaque_lock) != APR_SUCCESS) {
         return 0;
     }
-
-    apr_global_mutex_lock(opaque_lock);
-    op = (*opaque_cntr)++;
-    if (op == 0) {
-        op = (*opaque_cntr)++;
+    op = *opaque_cntr;
+    if (op) {
+        ++(*opaque_cntr);
     }
-    apr_global_mutex_unlock(opaque_lock);
-
-    if (!add_client(op, &new_entry, r->server)) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "Digest: failed to allocate client entry - ignoring "
-                      "client");
+    if (apr_global_mutex_unlock(opaque_lock) != APR_SUCCESS) {
         return 0;
     }
-
     return op;
 }
-
 
 /*
  * Authorization challenge generation code (for WWW-Authenticate)
@@ -1255,8 +1224,7 @@ static const char *ltox(apr_pool_t *p, unsigned long num)
 }
 
 static int note_digest_auth_failure(request_rec *r,
-                                    const digest_config_rec *conf,
-                                    digest_header_rec *resp, int stale)
+                                    const digest_config_rec *conf, int stale)
 {
     const char   *qop, *opaque, *opaque_param, *domain, *nonce;
     int           cnt;
@@ -1279,31 +1247,14 @@ static int note_digest_auth_failure(request_rec *r,
 
     /* Setup opaque */
 
-    if (resp->opaque == NULL) {
-        /* new client */
-        if (conf->check_nc || conf->nonce_lifetime == 0) {
-            unsigned long op = gen_client(r);
-            if (op == 0) {
-                return HTTP_SERVICE_UNAVAILABLE;
-            }
-            opaque = ltox(r->pool, op);
-        }
-        else {
-            opaque = "";                /* opaque not needed */
-        }
-    }
-    else if (!client_exists(resp->opaque_num, r)) {
-        /* client info was gc'd */
-        unsigned long op = gen_client(r);
-        if (op == 0) {
+    opaque = "";
+    if (conf->check_nc || conf->nonce_lifetime == 0) {
+        unsigned long op;
+
+        if (!client_shm || !client_lock || (op = gen_opaque()) == 0) {
             return HTTP_SERVICE_UNAVAILABLE;
         }
         opaque = ltox(r->pool, op);
-        stale = 1;
-        client_note_renewed();
-    }
-    else {
-        opaque = resp->opaque;
     }
 
     if (opaque[0]) {
@@ -1316,6 +1267,9 @@ static int note_digest_auth_failure(request_rec *r,
     /* Setup nonce */
 
     nonce = gen_nonce(r->pool, r->request_time, opaque, r->server, conf);
+    if (!nonce) {
+        return HTTP_SERVICE_UNAVAILABLE;
+    }
 
     /* setup domain attribute. We want to send this attribute wherever
      * possible so that the client won't send the Authorization header
@@ -1415,30 +1369,25 @@ static int check_and_record_nonce(request_rec *r, digest_header_rec *resp,
 {
     unsigned long nc = 0;
     const char *snc = resp->nonce_count;
-    char *endptr;
-
-    if ((conf->check_nc || conf->nonce_lifetime == 0) && !client_shm) {
-        ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
-                      "Digest: cannot check nonce count without shared memory");
-        return OK;
-    }
 
     if (!conf->check_nc && conf->nonce_lifetime != 0) {
         return OK;
     }
+    if (!client_shm || !client_lock) {
+        return HTTP_SERVICE_UNAVAILABLE;
+    }
 
-    if (snc != NULL) {
-        nc = strtol(snc, &endptr, 16);
-        if (!*snc || (endptr < (snc + strlen(snc)) && !apr_isspace(*endptr))) {
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                          "Digest: invalid nc %s received - not a number", snc);
-            return note_digest_auth_failure(r, conf, resp, 0);
+    if (snc != NULL && resp->message_qop != NULL) {
+        if (strlen(snc) != 8 || strspn(snc, "0123456789abcdefABCDEF") != 8) {
+            return note_digest_auth_failure(r, conf, 0);
+        }
+        nc = (unsigned long)apr_strtoi64(snc, NULL, 16);
+        if (nc == 0) {
+            return note_digest_auth_failure(r, conf, 0);
         }
     }
-    else if (conf->check_nc) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "Digest: missing nc in authorization header");
-        return note_digest_auth_failure(r, conf, resp, 0);
+    else if (conf->check_nc && conf->nonce_lifetime != 0) {
+        return note_digest_auth_failure(r, conf, 0);
     }
 
     switch (client_update_nonce(r, resp->opaque_num, conf, resp->nonce_time,
@@ -1446,11 +1395,14 @@ static int check_and_record_nonce(request_rec *r, digest_header_rec *resp,
     case NONCE_ACCEPTED:
         return OK;
 
+    case NONCE_UNAVAILABLE:
+        return HTTP_SERVICE_UNAVAILABLE;
+
     case NONCE_STALE:
-        return note_digest_auth_failure(r, conf, resp, 1);
+        return note_digest_auth_failure(r, conf, 1);
 
     default:
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
 }
 
@@ -1470,40 +1422,45 @@ static int check_nonce(request_rec *r, digest_header_rec *resp,
                       "Digest: invalid nonce '%s' received - length is not %d "
                       "or time encoding is incorrect",
                       resp->nonce, NONCE_LEN);
-        return note_digest_auth_failure(r, conf, resp, 1);
+        return note_digest_auth_failure(r, conf, 1);
+    }
+
+    memset(&nonce_time, 0, sizeof(nonce_time));
+    tmp = resp->nonce[NONCE_TIME_LEN];
+    resp->nonce[NONCE_TIME_LEN] = '\0';
+    gen_nonce_hash(hash, resp->nonce, resp->opaque, r->server, conf);
+    resp->nonce[NONCE_TIME_LEN] = tmp;
+
+    if (!digest_consttime_equals(hash, resp->nonce+NONCE_TIME_LEN, NONCE_HASH_LEN)) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "Digest: invalid nonce %s received - hash mismatch",
+                      resp->nonce);
+        return note_digest_auth_failure(r, conf, 1);
     }
 
     tmp = resp->nonce[NONCE_TIME_LEN];
     resp->nonce[NONCE_TIME_LEN] = '\0';
-    len = apr_base64_decode_binary(nonce_time.arr, resp->nonce);
-    gen_nonce_hash(hash, resp->nonce, resp->opaque, r->server, conf);
+    apr_base64_decode_binary(nonce_time.arr, resp->nonce);
     resp->nonce[NONCE_TIME_LEN] = tmp;
     resp->nonce_time = nonce_time.time;
 
-    if (!digest_consttime_equals(hash, resp->nonce+NONCE_TIME_LEN, NONCE_HASH_LEN)) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "Digest: invalid nonce %s received - hash is not %s",
-                      resp->nonce, hash);
-        return note_digest_auth_failure(r, conf, resp, 1);
-    }
-
-    dt = r->request_time - nonce_time.time;
-    if (conf->nonce_lifetime > 0 && dt < 0) {
+    if (conf->nonce_lifetime > 0 &&
+        (nonce_time.time < 0 || nonce_time.time > r->request_time)) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Digest: invalid nonce %s received - user attempted "
                       "time travel", resp->nonce);
-        return note_digest_auth_failure(r, conf, resp, 1);
+        return note_digest_auth_failure(r, conf, 1);
     }
 
     if (conf->nonce_lifetime > 0) {
+        dt = r->request_time - nonce_time.time;
         if (dt > conf->nonce_lifetime) {
             ap_log_rerror(APLOG_MARK, APLOG_INFO, 0,r,
                           "Digest: user %s: nonce expired (%.2f seconds old "
                           "- max lifetime %.2f) - sending new nonce",
                           r->user, (double)apr_time_sec(dt),
                           (double)apr_time_sec(conf->nonce_lifetime));
-            note_digest_auth_failure(r, conf, resp, 1);
-            return HTTP_UNAUTHORIZED;
+            return note_digest_auth_failure(r, conf, 1);
         }
     }
     /* one-time-nonce check is performed in check_and_record_nonce() */
@@ -1660,7 +1617,7 @@ static int authenticate_digest_user(request_rec *r)
                           r->uri);
         }
         /* else (resp->auth_hdr_sts == NO_HEADER) */
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
 
     r->user         = (char *) resp->username;
@@ -1760,14 +1717,14 @@ static int authenticate_digest_user(request_rec *r)
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Digest: received invalid opaque - got `%s'",
                       resp->opaque);
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
 
     if (strcmp(resp->realm, conf->realm)) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Digest: realm mismatch - got `%s' but expected `%s'",
                       resp->realm, conf->realm);
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
 
     if (resp->algorithm != NULL
@@ -1775,7 +1732,7 @@ static int authenticate_digest_user(request_rec *r)
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Digest: unknown algorithm `%s' received: %s",
                       resp->algorithm, r->uri);
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
 
     return_code = get_hash(r, r->user, conf, &resp->ha1);
@@ -1784,17 +1741,19 @@ static int authenticate_digest_user(request_rec *r)
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Digest: user `%s' in realm `%s' not found: %s",
                       r->user, conf->realm, r->uri);
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
     else if (return_code == AUTH_USER_FOUND) {
-        /* we have a password, so continue */
+        resp->ha1 = apr_pstrdup(r->pool, resp->ha1);
+        apr_pool_cleanup_register(r->pool, resp->ha1, clear_ha1,
+                                  apr_pool_cleanup_null);
     }
     else if (return_code == AUTH_DENIED) {
         /* authentication denied in the provider before attempting a match */
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Digest: user `%s' in realm `%s' denied by provider: %s",
                       r->user, conf->realm, r->uri);
-        return note_digest_auth_failure(r, conf, resp, 0);
+        return note_digest_auth_failure(r, conf, 0);
     }
     else {
         /* AUTH_GENERAL_ERROR (or worse)
@@ -1810,7 +1769,7 @@ static int authenticate_digest_user(request_rec *r)
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "Digest: user %s: password mismatch: %s", r->user,
                           r->uri);
-            return note_digest_auth_failure(r, conf, resp, 0);
+            return note_digest_auth_failure(r, conf, 0);
         }
     }
     else {
@@ -1829,7 +1788,7 @@ static int authenticate_digest_user(request_rec *r)
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "Digest: invalid qop `%s' received: %s",
                           resp->message_qop, r->uri);
-            return note_digest_auth_failure(r, conf, resp, 0);
+            return note_digest_auth_failure(r, conf, 0);
         }
 
         exp_digest = new_digest(r, resp);
@@ -1841,7 +1800,7 @@ static int authenticate_digest_user(request_rec *r)
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "Digest: user %s: password mismatch: %s", r->user,
                           r->uri);
-            return note_digest_auth_failure(r, conf, resp, 0);
+            return note_digest_auth_failure(r, conf, 0);
         }
     }
 
@@ -1948,7 +1907,9 @@ static int add_auth_info(request_rec *r)
     else if (conf->nonce_lifetime == 0 && resp->opaque_num) {
         const char *nonce = gen_nonce(r->pool, 0, resp->opaque, r->server,
                                       conf);
-        nextnonce = apr_pstrcat(r->pool, ", nextnonce=\"", nonce, "\"", NULL);
+        if (nonce) {
+            nextnonce = apr_pstrcat(r->pool, ", nextnonce=\"", nonce, "\"", NULL);
+        }
     }
     /* else nonce never expires, hence no nextnonce */
 
