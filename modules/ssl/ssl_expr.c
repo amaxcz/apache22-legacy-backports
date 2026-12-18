@@ -80,3 +80,47 @@ int ssl_expr_exec(request_rec *r, ssl_expr *expr)
     else
         return (rc ? 1 : 0);
 }
+
+int ssl_expr_has_file_func(ssl_expr *node)
+{
+    if (!node) {
+        return 0;
+    }
+    switch (node->node_op) {
+        case op_Not:
+        case op_Comp:
+            return ssl_expr_has_file_func((ssl_expr *)node->node_arg1);
+        case op_Or:
+        case op_And:
+        case op_EQ:
+        case op_NE:
+        case op_LT:
+        case op_LE:
+        case op_GT:
+        case op_GE:
+            return ssl_expr_has_file_func((ssl_expr *)node->node_arg1)
+                || ssl_expr_has_file_func((ssl_expr *)node->node_arg2);
+        case op_IN: {
+            ssl_expr *e2 = (ssl_expr *)node->node_arg2;
+            if (ssl_expr_has_file_func((ssl_expr *)node->node_arg1)) {
+                return 1;
+            }
+            while (e2 != NULL) {
+                if (ssl_expr_has_file_func((ssl_expr *)e2->node_arg1)) {
+                    return 1;
+                }
+                e2 = (ssl_expr *)e2->node_arg2;
+            }
+            return 0;
+        }
+        case op_REG:
+        case op_NRE:
+            return ssl_expr_has_file_func((ssl_expr *)node->node_arg1);
+        case op_Func: {
+            char *name = (char *)node->node_arg1;
+            return (name != NULL && strEQ(name, "file"));
+        }
+        default:
+            return 0;
+    }
+}

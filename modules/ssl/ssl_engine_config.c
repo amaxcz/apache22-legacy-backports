@@ -1257,6 +1257,10 @@ const char *ssl_cmd_SSLRequire(cmd_parms *cmd,
                            ssl_expr_get_error(), NULL);
     }
 
+    if (cmd->pool == cmd->temp_pool && ssl_expr_has_file_func(expr)) {
+        return "SSLRequire: file() function is not allowed in .htaccess context";
+    }
+
     require = apr_array_push(dc->aRequirement);
     require->cpExpr = apr_pstrdup(cmd->pool, arg);
     require->mpExpr = expr;
