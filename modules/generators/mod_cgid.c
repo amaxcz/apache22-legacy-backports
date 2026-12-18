@@ -301,9 +301,10 @@ static void cgid_maint(int reason, void *data, apr_wait_t status)
             /* we get here when pcgi is cleaned up; pcgi gets cleaned
              * up when pconf gets cleaned up
              */
+            /* Keep proc->pid intact: apr_pool_note_subprocess() retains this
+             * apr_proc_t and APR uses its pid while cleaning the pool. */
             if (proc->pid > 0) {
                 kill(proc->pid, SIGHUP); /* ask the current daemon to exit */
-                proc->pid = -1;
             }
 
             /* Remove the cgi socket, we must do it here in order to try and
@@ -926,8 +927,6 @@ static int cgid_start(apr_pool_t *p, server_rec *main_server,
 {
 
     daemon_should_exit = 0; /* clear setting from previous generation */
-    /* A failed fork must not leave the previous generation's pid here. */
-    procnew->pid = -1;
     if ((daemon_pid = fork()) < 0) {
         ap_log_error(APLOG_MARK, APLOG_ERR, errno, main_server,
                      "mod_cgid: Couldn't spawn cgid daemon process");
