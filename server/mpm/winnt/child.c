@@ -944,7 +944,7 @@ void child_main(apr_pool_t *pconf)
     while (1) {
         for (i = 0; i < ap_threads_per_child; i++) {
             int *score_idx;
-            int status = ap_scoreboard_image->servers[0][i].status;
+            int status = AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][i]);
             if (status != SERVER_GRACEFUL && status != SERVER_DEAD) {
                 continue;
             }

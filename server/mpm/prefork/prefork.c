@@ -307,7 +307,7 @@ int reap_children(int *exitcode, apr_exit_why_e *status)
     int n, pid;
 
     for (n = 0; n < ap_max_daemons_limit; ++n) {
-        if (ap_scoreboard_image->servers[n][0].status != SERVER_DEAD &&
+        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[n][0]) != SERVER_DEAD &&
                 kill((pid = ap_scoreboard_image->parent[n].pid), 0) == -1) {
             ap_update_child_status_from_indexes(n, 0, SERVER_DEAD, NULL);
             /* just mark it as having a successful exit status */
@@ -799,7 +799,7 @@ static void startup_children(int number_to_start)
     int i;
 
     for (i = 0; number_to_start && i < ap_daemons_limit; ++i) {
-        if (ap_scoreboard_image->servers[i][0].status != SERVER_DEAD) {
+        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[i][0]) != SERVER_DEAD) {
             continue;
         }
         if (make_child(ap_server_conf, i) < 0) {
@@ -845,7 +845,7 @@ static void perform_idle_server_maintenance(apr_pool_t *p)
         if (i >= ap_max_daemons_limit && free_length == idle_spawn_rate)
             break;
         ws = &ap_scoreboard_image->servers[i][0];
-        status = ws->status;
+        status = AP_SCOREBOARD_STATUS_READ(ws);
         if (status == SERVER_DEAD) {
             /* try to keep children numbers as low as possible */
             if (free_length < idle_spawn_rate) {
@@ -1173,7 +1173,7 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
         /* Send SIGUSR1 to the active children */
         active_children = 0;
         for (index = 0; index < ap_daemons_limit; ++index) {
-            if (ap_scoreboard_image->servers[index][0].status != SERVER_DEAD) {
+            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[index][0]) != SERVER_DEAD) {
                 /* Ask each child to close its listeners. */
                 ap_mpm_safe_kill(MPM_CHILD_PID(index), AP_SIG_GRACEFUL);
                 active_children++;
@@ -1259,8 +1259,8 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
          * file-based (no shared memory)
          */
         for (index = 0; index < ap_daemons_limit; ++index) {
-            if (ap_scoreboard_image->servers[index][0].status != SERVER_DEAD) {
-                ap_scoreboard_image->servers[index][0].status = SERVER_GRACEFUL;
+            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[index][0]) != SERVER_DEAD) {
+                AP_SCOREBOARD_STATUS_WRITE(&ap_scoreboard_image->servers[index][0], SERVER_GRACEFUL);
                 /* Ask each child to close its listeners.
                  *
                  * NOTE: we use the scoreboard, because if we send SIGUSR1

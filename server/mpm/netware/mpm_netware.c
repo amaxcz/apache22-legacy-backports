@@ -386,7 +386,7 @@ void worker_main(void *arg)
         */
 
         for (;;) {
-            if (shutdown_pending || restart_pending || (ap_scoreboard_image->servers[0][my_worker_num].status == WORKER_IDLE_KILL)) {
+            if (shutdown_pending || restart_pending || (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][my_worker_num]) == WORKER_IDLE_KILL)) {
                 DBPRINT1 ("\nThread slot %d is shutting down\n", my_worker_num);
                 clean_child_exit(0, my_worker_num, ptrans, bucket_alloc);
             }
@@ -579,7 +579,7 @@ static void startup_workers(int number_to_start)
     int i;
 
     for (i = 0; number_to_start && i < ap_threads_limit; ++i) {
-        if (ap_scoreboard_image->servers[0][i].status != WORKER_DEAD) {
+        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][i]) != WORKER_DEAD) {
             continue;
         }
         if (make_child(ap_server_conf, i) < 0) {
@@ -627,7 +627,7 @@ static void perform_idle_server_maintenance(apr_pool_t *p)
         if (i >= ap_max_workers_limit && free_length == idle_spawn_rate)
             break;
         ws = &ap_scoreboard_image->servers[0][i];
-        status = ws->status;
+        status = AP_SCOREBOARD_STATUS_READ(ws);
         if (status == WORKER_DEAD) {
             /* try to keep children numbers as low as possible */
             if (free_length < idle_spawn_rate) {
@@ -738,7 +738,7 @@ static void display_settings ()
     }
 
     for (i = 0; i < ap_threads_limit; ++i) {
-        status = (ap_scoreboard_image->servers[0][i]).status;
+        status = AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[0][i]);
         status_array[status]++;
     }
 

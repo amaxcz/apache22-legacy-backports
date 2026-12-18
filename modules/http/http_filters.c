@@ -793,9 +793,10 @@ typedef struct header_struct {
  * is used in calls to apr_table_do(), so don't change its interface.
  * It returns true unless there was a write error of some kind.
  */
-static int form_header_field(header_struct *h,
+static int form_header_field(void *baton,
                              const char *fieldname, const char *fieldval)
 {
+    header_struct *h = (header_struct *)baton;
 #if APR_CHARSET_EBCDIC
     char *headfield;
     apr_size_t len;
@@ -1245,8 +1246,7 @@ AP_DECLARE_NONSTD(int) ap_send_http_trace(request_rec *r)
 #endif
     h.pool = r->pool;
     h.bb = bb;
-    apr_table_do((int (*) (void *, const char *, const char *))
-                 form_header_field, (void *) &h, r->headers_in, NULL);
+    apr_table_do(form_header_field, (void *) &h, r->headers_in, NULL);
     apr_brigade_puts(bb, NULL, NULL, CRLF_ASCII);
 
     /* If configured to accept a body, echo the body */
@@ -1486,8 +1486,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
     h.bb = b2;
 
     if (r->status == HTTP_NOT_MODIFIED) {
-        apr_table_do((int (*)(void *, const char *, const char *)) form_header_field,
-                     (void *) &h, r->headers_out,
+        apr_table_do(form_header_field, (void *) &h, r->headers_out,
                      "Connection",
                      "Keep-Alive",
                      "ETag",

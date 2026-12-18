@@ -16,6 +16,7 @@
 
 #include "apr.h"
 #include <limits.h>
+#include <stddef.h>
 #include "apr_strings.h"
 #include "apr_portable.h"
 #include "apr_lib.h"
@@ -467,8 +468,8 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
     }
 
     ws = &ap_scoreboard_image->servers[child_num][thread_num];
-    old_status = ws->status;
-    ws->status = status;
+    old_status = AP_SCOREBOARD_STATUS_READ(ws);
+    AP_SCOREBOARD_STATUS_WRITE(ws, status);
 
     ps = &ap_scoreboard_image->parent[child_num];
 
@@ -567,7 +568,15 @@ AP_DECLARE(void) ap_copy_scoreboard_worker(worker_score *dest,
     if (dest == NULL || ws == NULL) {
         return;
     }
-    memcpy(dest, ws, sizeof *ws);
+    /* Copy the changing status byte separately so the atomic accessor is
+     * used for both reads and writes to it.
+     */
+    memcpy(dest, ws, offsetof(worker_score, status));
+    dest->status = AP_SCOREBOARD_STATUS_READ(ws);
+    memcpy((char *)dest + offsetof(worker_score, status) + sizeof(ws->status),
+           (const char *)ws + offsetof(worker_score, status)
+               + sizeof(ws->status),
+           sizeof(*ws) - offsetof(worker_score, status) - sizeof(ws->status));
 
     /* For extra safety, NUL-terminate the strings returned, though it
      * should be true those last bytes are always zero anyway. */

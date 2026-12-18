@@ -345,7 +345,7 @@ static int status_handler(request_rec *r)
                 continue;
             }
             ap_copy_scoreboard_worker(ws_record, i, j);
-            res = ws_record->status;
+            res = AP_SCOREBOARD_STATUS_READ(ws_record);
             if (res < 0 || res >= (int)sizeof(status_flags)) {
                 stat_buffer[indx] = '?';
                 continue;
@@ -596,8 +596,8 @@ static int status_handler(request_rec *r)
                 }
 
                 if (ws_record->access_count == 0 &&
-                    (ws_record->status == SERVER_READY ||
-                     ws_record->status == SERVER_DEAD)) {
+                    (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_READY ||
+                     AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_DEAD)) {
                     continue;
                 }
 
@@ -628,7 +628,7 @@ static int status_handler(request_rec *r)
                 }
 
                 if (no_table_report) {
-                    if (ws_record->status == SERVER_DEAD)
+                    if (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_DEAD)
                         ap_rprintf(r,
                                    "<b>Server %d-%d</b> (-): %d|%lu|%lu [",
                                    i, (int)worker_generation,
@@ -641,7 +641,7 @@ static int status_handler(request_rec *r)
                                    worker_pid,
                                    (int)conn_lres, my_lres, lres);
 
-                    switch (ws_record->status) {
+                    switch (AP_SCOREBOARD_STATUS_READ(ws_record)) {
                     case SERVER_READY:
                         ap_rputs("Ready", r);
                         break;
@@ -712,7 +712,7 @@ static int status_handler(request_rec *r)
                                               ws_record->vhost));
                 }
                 else { /* !no_table_report */
-                    if (ws_record->status == SERVER_DEAD)
+                    if (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_DEAD)
                         ap_rprintf(r,
                                    "<tr><td><b>%d-%d</b></td><td>-</td><td>%d/%lu/%lu",
                                    i, (int)worker_generation,
@@ -727,7 +727,7 @@ static int status_handler(request_rec *r)
                                    (int)conn_lres,
                                    my_lres, lres);
 
-                    switch (ws_record->status) {
+                    switch (AP_SCOREBOARD_STATUS_READ(ws_record)) {
                     case SERVER_READY:
                         ap_rputs("</td><td>_", r);
                         break;
@@ -786,7 +786,7 @@ static int status_handler(request_rec *r)
                                (float)conn_bytes / KBYTE, (float) my_bytes / MBYTE,
                                (float)bytes / MBYTE);
 
-                    if (ws_record->status == SERVER_BUSY_READ)
+                    if (AP_SCOREBOARD_STATUS_READ(ws_record) == SERVER_BUSY_READ)
                         ap_rprintf(r,
                                    "</td><td>?</td><td nowrap>?</td><td nowrap>..reading.. </td></tr>\n\n");
                     else

@@ -587,7 +587,7 @@ typedef struct {
 
 #define TIME_CACHE_SIZE 4
 #define TIME_CACHE_MASK 3
-static cached_request_time request_time_cache[TIME_CACHE_SIZE];
+static __thread cached_request_time request_time_cache[TIME_CACHE_SIZE];
 
 static const char *log_request_time(request_rec *r, char *a)
 {
@@ -618,9 +618,8 @@ static const char *log_request_time(request_rec *r, char *a)
         return log_request_time_custom(r, a, &xt);
     }
     else {                      /* CLF format */
-        /* This code uses the same technique as ap_explode_recent_localtime():
-         * optimistic caching with logic to detect and correct race conditions.
-         * See the comments in server/util_time.c for more information.
+        /* Keep the cache per-thread: requests on different worker threads
+         * must not race while reading and replacing the same cache entry.
          */
         cached_request_time* cached_time = apr_palloc(r->pool,
                                                       sizeof(*cached_time));
@@ -636,7 +635,7 @@ static const char *log_request_time(request_rec *r, char *a)
             (t_seconds != cached_time->t_validate)) {
 
             /* Invalid or old snapshot, so compute the proper time string
-             * and store it in the cache
+             * and store it in this thread's cache.
              */
             char sign;
             int timz;

@@ -129,6 +129,20 @@ struct worker_score {
     char vhost[32];	        /* What virtual host is being accessed? */
 };
 
+/* The status byte is updated by request threads while other threads read it
+ * for worker management and server-status reporting.  Use atomic byte access
+ * without changing the shared scoreboard layout.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define AP_SCOREBOARD_STATUS_READ(ws) \
+    __sync_val_compare_and_swap(&(ws)->status, 0, 0)
+#define AP_SCOREBOARD_STATUS_WRITE(ws, value) \
+    ((void)__sync_lock_test_and_set(&(ws)->status, (unsigned char)(value)))
+#else
+#define AP_SCOREBOARD_STATUS_READ(ws) ((ws)->status)
+#define AP_SCOREBOARD_STATUS_WRITE(ws, value) ((ws)->status = (value))
+#endif
+
 typedef struct {
     int             server_limit;
     int             thread_limit;

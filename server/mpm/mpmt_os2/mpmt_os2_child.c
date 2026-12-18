@@ -260,7 +260,7 @@ void ap_mpm_child_main(apr_pool_t *pconf)
 
         /* tell our worker threads to exit */
         for (c=0; c<HARD_THREAD_LIMIT; c++) {
-            if (ap_scoreboard_image->servers[child_slot][c].status != SERVER_DEAD) {
+            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][c]) != SERVER_DEAD) {
                 DosWriteQueue(workq, WORKTYPE_EXIT, 0, NULL, 0);
             }
         }
@@ -269,7 +269,7 @@ void ap_mpm_child_main(apr_pool_t *pconf)
             someleft = 0;
 
             for (c=0; c<HARD_THREAD_LIMIT; c++) {
-                if (ap_scoreboard_image->servers[child_slot][c].status != SERVER_DEAD) {
+                if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][c]) != SERVER_DEAD) {
                     someleft = 1;
                     DosSleep(1000);
                     break;
@@ -280,7 +280,7 @@ void ap_mpm_child_main(apr_pool_t *pconf)
         DosPurgeQueue(workq);
 
         for (c=0; c<HARD_THREAD_LIMIT; c++) {
-            if (ap_scoreboard_image->servers[child_slot][c].status != SERVER_DEAD) {
+            if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][c]) != SERVER_DEAD) {
                 DosKillThread(ap_scoreboard_image->servers[child_slot][c].tid);
             }
         }
@@ -297,8 +297,8 @@ void add_worker()
 
     /* Find a free thread slot */
     for (thread_slot=0; thread_slot < HARD_THREAD_LIMIT; thread_slot++) {
-        if (ap_scoreboard_image->servers[child_slot][thread_slot].status == SERVER_DEAD) {
-            ap_scoreboard_image->servers[child_slot][thread_slot].status = SERVER_STARTING;
+        if (AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][thread_slot]) == SERVER_DEAD) {
+            AP_SCOREBOARD_STATUS_WRITE(&ap_scoreboard_image->servers[child_slot][thread_slot], SERVER_STARTING);
             ap_scoreboard_image->servers[child_slot][thread_slot].tid =
                 _beginthread(worker_main, NULL, 128*1024, (void *)thread_slot);
             break;
@@ -325,7 +325,7 @@ ULONG APIENTRY thread_exception_handler(EXCEPTIONREPORTRECORD *pReportRec,
                      "caught exception in worker thread, initiating child shutdown pid=%d", getpid());
         for (c=0; c<HARD_THREAD_LIMIT; c++) {
             if (ap_scoreboard_image->servers[child_slot][c].tid == _gettid()) {
-                ap_scoreboard_image->servers[child_slot][c].status = SERVER_DEAD;
+                AP_SCOREBOARD_STATUS_WRITE(&ap_scoreboard_image->servers[child_slot][c], SERVER_DEAD);
                 break;
             }
         }
@@ -427,7 +427,7 @@ static void server_maintenance(void *vpArg)
 
     do {
         for (num_idle=0, threadnum=0; threadnum < HARD_THREAD_LIMIT; threadnum++) {
-            num_idle += ap_scoreboard_image->servers[child_slot][threadnum].status == SERVER_READY;
+            num_idle += AP_SCOREBOARD_STATUS_READ(&ap_scoreboard_image->servers[child_slot][threadnum]) == SERVER_READY;
         }
 
         DosQueryQueue(workq, &num_pending);
