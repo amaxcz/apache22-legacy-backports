@@ -154,6 +154,7 @@
 #include "apr.h"
 #include "apr_strings.h"
 
+#include <errno.h>
 #include <limits.h>
 #include "apr_lib.h"
 
@@ -413,6 +414,8 @@ static int set_expiration_fields(request_rec *r, const char *code,
     apr_time_t base;
     apr_time_t additional;
     apr_time_t expires;
+    apr_int64_t parsed_sec;
+    char *endptr;
     int additional_sec;
     char *timestr;
 
@@ -425,7 +428,13 @@ static int set_expiration_fields(request_rec *r, const char *code,
             return DECLINED;
         }
         base = r->finfo.mtime;
-        additional_sec = atoi(&code[1]);
+        errno = 0;
+        parsed_sec = apr_strtoi64(&code[1], &endptr, 10);
+        if (errno || endptr == &code[1] || *endptr != '\0' ||
+            parsed_sec < INT_MIN || parsed_sec > INT_MAX) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        additional_sec = (int)parsed_sec;
         additional = apr_time_from_sec(additional_sec);
         break;
     case 'A':
@@ -433,7 +442,13 @@ static int set_expiration_fields(request_rec *r, const char *code,
          * 'access time' will be stored in request structure
          */
         base = r->request_time;
-        additional_sec = atoi(&code[1]);
+        errno = 0;
+        parsed_sec = apr_strtoi64(&code[1], &endptr, 10);
+        if (errno || endptr == &code[1] || *endptr != '\0' ||
+            parsed_sec < INT_MIN || parsed_sec > INT_MAX) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        additional_sec = (int)parsed_sec;
         additional = apr_time_from_sec(additional_sec);
         break;
     default:

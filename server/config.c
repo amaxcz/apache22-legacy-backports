@@ -36,6 +36,9 @@
 #include "apr_fnmatch.h"
 #include "apr_lib.h"
 
+#include <errno.h>
+#include <limits.h>
+
 #define APR_WANT_STDIO
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -1282,14 +1285,20 @@ AP_DECLARE_NONSTD(const char *) ap_set_int_slot(cmd_parms *cmd,
 {
     char *endptr;
     char *error_str = NULL;
+    long value;
     int offset = (int)(long)cmd->info;
 
-    *(int *)((char*)struct_ptr + offset) = strtol(arg, &endptr, 10);
+    errno = 0;
+    value = strtol(arg, &endptr, 10);
 
-    if ((*arg == '\0') || (*endptr != '\0')) {
+    if ((*arg == '\0') || (*endptr != '\0') || errno == ERANGE ||
+        value < INT_MIN || value > INT_MAX) {
         error_str = apr_psprintf(cmd->pool,
                      "Invalid value for directive %s, expected integer",
                      cmd->directive->directive);
+    }
+    else {
+        *(int *)((char*)struct_ptr + offset) = (int)value;
     }
 
     return error_str;

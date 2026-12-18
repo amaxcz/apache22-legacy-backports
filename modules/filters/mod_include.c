@@ -702,7 +702,7 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
 {
     request_rec *r = ctx->intern->r;
     result_item_t *result = NULL, *current = NULL;
-    apr_size_t outlen = 0, inlen, span;
+    apr_size_t outlen = 0, inlen, span, copylen;
     char *ret = NULL, *eout = NULL;
     const char *p;
 
@@ -735,8 +735,11 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
 
     if (out) {
         if (span) {
-            memcpy(out, in, (out+span <= eout) ? span : (eout-out));
-            out += span;
+            copylen = span;
+            if (copylen > (apr_size_t)(eout - out))
+                copylen = eout - out;
+            memcpy(out, in, copylen);
+            out += copylen;
         }
     }
     else {
@@ -835,8 +838,11 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
 
                 if (val && len) {
                     if (out) {
-                        memcpy(out, val, (out+len <= eout) ? len : (eout-out));
-                        out += len;
+                        copylen = len;
+                        if (copylen > (apr_size_t)(eout - out))
+                            copylen = eout - out;
+                        memcpy(out, val, copylen);
+                        out += copylen;
                     }
                     else {
                         current->len = len;
@@ -862,8 +868,11 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
             }
 
             if (out) {
-                memcpy(out, p, (out+span <= eout) ? span : (eout-out));
-                out += span;
+                copylen = span;
+                if (copylen > (apr_size_t)(eout - out))
+                    copylen = eout - out;
+                memcpy(out, p, copylen);
+                out += copylen;
             }
             else {
                 current->len = span;
@@ -896,9 +905,11 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
 
         do {
             if (result->len) {
-                memcpy(out, result->string, (out+result->len <= ep)
-                                            ? result->len : (ep-out));
-                out += result->len;
+                copylen = result->len;
+                if (copylen > (apr_size_t)(ep - out))
+                    copylen = ep - out;
+                memcpy(out, result->string, copylen);
+                out += copylen;
             }
             result = result->next;
         } while (result && out < ep);

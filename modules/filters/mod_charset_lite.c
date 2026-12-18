@@ -524,7 +524,7 @@ static void log_xlate_error(ap_filter_t *f, apr_status_t rv)
         cur = 0;
         while ((apr_size_t)cur < ctx->saved) {
             apr_snprintf(msgbuf + strlen(msgbuf), sizeof(msgbuf) - strlen(msgbuf),
-                         "%02X", (unsigned)ctx->buf[cur]);
+                         "%02X", (unsigned char)ctx->buf[cur]);
             ++cur;
         }
         msg = msgbuf;

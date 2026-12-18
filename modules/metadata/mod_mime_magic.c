@@ -639,10 +639,10 @@ static char *rsl_strdup(request_rec *r, int start_frag, int start_pos, int len)
              frag->str[cur_pos];
              cur_pos++) {
             if (cur_frag >= start_frag
-                && cur_pos >= start_pos
-                && res_pos <= len) {
+                && (cur_frag > start_frag || cur_pos >= start_pos)
+                && res_pos < len) {
                 result[res_pos++] = frag->str[cur_pos];
-                if (res_pos > len) {
+                if (res_pos >= len) {
                     break;
                 }
             }
@@ -858,10 +858,12 @@ static int magic_process(request_rec *r)
      */
     nbytes = sizeof(buf) - 1;
     if ((result = apr_file_read(fd, (char *) buf, &nbytes)) != APR_SUCCESS) {
+        (void) apr_file_close(fd);
         ap_log_rerror(APLOG_MARK, APLOG_ERR, result, r,
                     MODNAME ": read failed: %s", r->filename);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
+    (void) apr_file_close(fd);
 
     if (nbytes == 0) {
         return DECLINED;
@@ -874,7 +876,6 @@ static int magic_process(request_rec *r)
         }
     }
 
-    (void) apr_file_close(fd);
     (void) magic_rsl_putchar(r, '\n');
 
     return OK;
@@ -1116,6 +1117,11 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
          * read [.lbs][+-]nnnnn)
          */
         if (*l == '.') {
+            if (l[1] == '\0') {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
+                            MODNAME ": missing indirect offset type");
+                return -1;
+            }
             switch (*++l) {
             case 'l':
                 m->in.type = LONG;
@@ -1143,11 +1149,12 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
         }
         else
             t = l;
-        if (*t++ != ')') {
+        if (*t != ')') {
             ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
                         MODNAME ": missing ')' in indirect offset");
+            return -1;
         }
-        l = t;
+        l = t + 1;
     }
 
 
@@ -1849,7 +1856,7 @@ static int mcheck(request_rec *r, union VALUETYPE *p, struct magic *m)
     register unsigned long v;
     int matched;
 
-    if ((m->value.s[0] == 'x') && (m->value.s[1] == '\0')) {
+    if (m->reln == 'x') {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                     MODNAME ": BOINK");
         return 1;

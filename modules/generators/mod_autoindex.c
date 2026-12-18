@@ -1466,8 +1466,7 @@ static char *terminate_description(autoindex_config_rec *d, char *desc,
         if (desc[x] == '<') {
             while (desc[x] != '>') {
                 if (!desc[x]) {
-                    maxsize = 0;
-                    break;
+                    return desc;
                 }
                 ++x;
             }
@@ -1477,8 +1476,7 @@ static char *terminate_description(autoindex_config_rec *d, char *desc,
             --maxsize;
             for ( ; desc[x] != ';'; ++x) {
                 if (desc[x] == '\0') {
-                     maxsize = 0;
-                     break;
+                     return desc;
                 }
             }
         }

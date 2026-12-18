@@ -374,8 +374,8 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
 
             e = APR_BRIGADE_FIRST(bb);
 
-            /* If we see an EOS, don't bother doing anything more. */
-            if (APR_BUCKET_IS_EOS(e)) {
+            /* Metadata buckets and empty buckets have no input character. */
+            if (APR_BUCKET_IS_METADATA(e)) {
                 break;
             }
 
@@ -383,6 +383,9 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
             if (rv != APR_SUCCESS) {
                 apr_brigade_cleanup(bb);
                 goto cleanup;
+            }
+            if (len == 0) {
+                break;
             }
 
             /* Found one, so call ourselves again to get the next line.
