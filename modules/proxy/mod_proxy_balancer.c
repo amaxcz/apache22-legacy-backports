@@ -24,10 +24,29 @@
 #include "apr_version.h"
 #include "apr_hooks.h"
 #include "apr_uuid.h"
+#include "apr_global_mutex.h"
+#ifdef AP_NEED_SET_MUTEX_PERMS
+#include "unixd.h"
+#endif
 
 module AP_MODULE_DECLARE_DATA proxy_balancer_module;
 
 static char balancer_nonce[APR_UUID_FORMATTED_LENGTH + 1];
+static apr_global_mutex_t *manager_mutex;
+
+static int balancer_consttime_equals(const char *a, const char *b)
+{
+    apr_size_t alen = strlen(a);
+    apr_size_t blen = strlen(b);
+    volatile unsigned char diff = (alen != blen);
+    apr_size_t i;
+    apr_size_t len = (alen < blen) ? alen : blen;
+
+    for (i = 0; i < len; i++) {
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
 
 static int proxy_balancer_canon(request_rec *r, char *url)
 {
@@ -173,10 +192,10 @@ static char *get_cookie_param(request_rec *r, const char *name)
             if (start_cookie == cookies ||
                 start_cookie[-1] == ';' ||
                 start_cookie[-1] == ',' ||
-                isspace(start_cookie[-1])) {
+                apr_isspace(start_cookie[-1])) {
 
                 start_cookie += strlen(name);
-                while(*start_cookie && isspace(*start_cookie))
+                while(*start_cookie && apr_isspace(*start_cookie))
                     ++start_cookie;
                 if (*start_cookie == '=' && start_cookie[1]) {
                     /*
@@ -200,7 +219,8 @@ static char *get_cookie_param(request_rec *r, const char *name)
 /* Find the worker that has the 'route' defined
  */
 static proxy_worker *find_route_worker(proxy_balancer *balancer,
-                                       const char *route, request_rec *r)
+                                       const char *route, request_rec *r,
+                                       int hops)
 {
     int i;
     int checking_standby;
@@ -208,6 +228,9 @@ static proxy_worker *find_route_worker(proxy_balancer *balancer,
     
     proxy_worker *worker;
 
+    if (!hops) {
+        return NULL;
+    }
     checking_standby = checked_standby = 0;
     while (!checked_standby) {
         worker = (proxy_worker *)balancer->workers->elts;
@@ -239,7 +262,8 @@ static proxy_worker *find_route_worker(proxy_balancer *balancer,
                          */
                         if (*worker->s->redirect) {
                             proxy_worker *rworker = NULL;
-                            rworker = find_route_worker(balancer, worker->s->redirect, r);
+                            rworker = find_route_worker(balancer, worker->s->redirect, r,
+                                                        hops - 1);
                             /* Check if the redirect worker is usable */
                             if (rworker && !PROXY_WORKER_IS_USABLE(rworker)) {
                                 /*
@@ -302,7 +326,8 @@ static proxy_worker *find_session_route(proxy_balancer *balancer,
         /* We have a route in path or in cookie
          * Find the worker that has this route defined.
          */
-        worker = find_route_worker(balancer, *route, r);
+        worker = find_route_worker(balancer, *route, r,
+                                   balancer->workers->nelts);
         if (worker && strcmp(*route, worker->s->route)) {
             /*
              * Notice that the route of the worker chosen is different from
@@ -319,10 +344,10 @@ static proxy_worker *find_session_route(proxy_balancer *balancer,
         return NULL;
 }
 
-static proxy_worker *find_best_worker(proxy_balancer *balancer,
+static proxy_worker *find_worker_once(proxy_balancer *balancer,
                                       request_rec *r)
 {
-    proxy_worker *candidate = NULL;
+    proxy_worker *candidate;
     apr_status_t rv;
 
     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
@@ -336,53 +361,38 @@ static proxy_worker *find_best_worker(proxy_balancer *balancer,
     if (candidate)
         candidate->s->elected++;
 
-/*
-        PROXY_THREAD_UNLOCK(balancer);
-        return NULL;
-*/
-
     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
         "proxy: BALANCER: (%s). Unlock failed for find_best_worker()", balancer->name);
     }
 
-    if (candidate == NULL) {
-        /* All the workers are in error state or disabled.
-         * If the balancer has a timeout sleep for a while
-         * and try again to find the worker. The chances are
-         * that some other thread will release a connection.
-         * By default the timeout is not set, and the server
-         * returns SERVER_BUSY.
-         */
+    return candidate;
+}
+
+static proxy_worker *find_best_worker(proxy_balancer *balancer,
+                                       request_rec *r)
+{
+    proxy_worker *candidate = find_worker_once(balancer, r);
+
 #if APR_HAS_THREADS
-        if (balancer->timeout) {
-            /* XXX: This can perhaps be build using some
-             * smarter mechanism, like tread_cond.
-             * But since the statuses can came from
-             * different childs, use the provided algo.
-             */
-            apr_interval_time_t timeout = balancer->timeout;
-            apr_interval_time_t step, tval = 0;
-            /* Set the timeout to 0 so that we don't
-             * end in infinite loop
-             */
-            balancer->timeout = 0;
-            step = timeout / 100;
-            while (tval < timeout) {
-                apr_sleep(step);
-                /* Try again */
-                if ((candidate = find_best_worker(balancer, r)))
-                    break;
-                tval += step;
-            }
-            /* restore the timeout */
-            balancer->timeout = timeout;
+    if (!candidate && balancer->timeout > 0) {
+        const apr_interval_time_t timeout = balancer->timeout;
+        apr_interval_time_t step = timeout / 100;
+        apr_interval_time_t remaining = timeout;
+
+        if (step < 1) {
+            step = 1;
         }
-#endif
+        while (!candidate && remaining > 0) {
+            apr_interval_time_t delay = step < remaining ? step : remaining;
+            apr_sleep(delay);
+            remaining -= delay;
+            candidate = find_worker_once(balancer, r);
+        }
     }
+#endif
 
     return candidate;
-
 }
 
 static int rewrite_url(request_rec *r, proxy_worker *worker,
@@ -414,14 +424,14 @@ static void force_recovery(proxy_balancer *balancer, server_rec *s)
 
     worker = (proxy_worker *)balancer->workers->elts;
     for (i = 0; i < balancer->workers->nelts; i++, worker++) {
-        if (!(worker->s->status & PROXY_WORKER_IN_ERROR)) {
+        if (!(PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR)) {
             ok = 1;
             break;
         }
         else {
             /* Try if we can recover */
             ap_proxy_retry_worker("BALANCER", worker, s);
-            if (!(worker->s->status & PROXY_WORKER_IN_ERROR)) {
+            if (!(PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR)) {
                 ok = 1;
                 break;
             }
@@ -432,8 +442,8 @@ static void force_recovery(proxy_balancer *balancer, server_rec *s)
          */
         worker = (proxy_worker *)balancer->workers->elts;
         for (i = 0; i < balancer->workers->nelts; i++, worker++) {
-            ++worker->s->retries;
-            worker->s->status &= ~PROXY_WORKER_IN_ERROR;
+            PROXY_SHARED_INC(worker->s->retries);
+            PROXY_SHARED_AND(worker->s->status, ~PROXY_WORKER_IN_ERROR);
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                          "proxy: BALANCER: (%s). Forcing recovery for worker (%s)",
                          balancer->name, worker->hostname);
@@ -450,6 +460,8 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
     proxy_worker *runtime;
     char *route = NULL;
     char *sticky = NULL;
+    const char *worker_route;
+    int manager_locked = 0;
     apr_status_t rv;
 
     *worker = NULL;
@@ -462,6 +474,15 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         !(*balancer = ap_proxy_get_balancer(r->pool, conf, *url)))
         return DECLINED;
 
+    /* The manager writes routes under the process mutex. Take it before
+     * the per-balancer thread lock, in the same order as the manager. */
+    if ((*balancer)->sticky) {
+        if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+            return HTTP_SERVICE_UNAVAILABLE;
+        }
+        manager_locked = 1;
+    }
+
     /* Step 2: Lock the LoadBalancer
      * XXX: perhaps we need the process lock here
      */
@@ -469,6 +490,9 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
                      "proxy: BALANCER: (%s). Lock failed for pre_request",
                      (*balancer)->name);
+        if (manager_locked) {
+            apr_global_mutex_unlock(manager_mutex);
+        }
         return DECLINED;
     }
 
@@ -529,6 +553,9 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
                              "proxy: BALANCER: (%s). Unlock failed for pre_request",
                              (*balancer)->name);
             }
+            if (manager_locked) {
+                apr_global_mutex_unlock(manager_mutex);
+            }
             return HTTP_SERVICE_UNAVAILABLE;
         }
     }
@@ -537,6 +564,9 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
                      "proxy: BALANCER: (%s). Unlock failed for pre_request",
                      (*balancer)->name);
+    }
+    if (manager_locked && apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+        return HTTP_SERVICE_UNAVAILABLE;
     }
     if (!*worker) {
         runtime = find_best_worker(*balancer, r);
@@ -561,6 +591,13 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         *worker = runtime;
     }
 
+    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+        return HTTP_SERVICE_UNAVAILABLE;
+    }
+    worker_route = apr_pstrdup(r->pool, (*worker)->s->route);
+    if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+        return HTTP_SERVICE_UNAVAILABLE;
+    }
     (*worker)->s->busy++;
 
     /* Add balancer/worker info to env. */
@@ -569,7 +606,7 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
     apr_table_setn(r->subprocess_env,
                    "BALANCER_WORKER_NAME", (*worker)->name);
     apr_table_setn(r->subprocess_env,
-                   "BALANCER_WORKER_ROUTE", (*worker)->s->route);
+                   "BALANCER_WORKER_ROUTE", worker_route);
 
     /* Rewrite the url from 'balancer://url'
      * to the 'worker_scheme://worker_hostname[:worker_port]/url'
@@ -617,8 +654,8 @@ static int proxy_balancer_post_request(proxy_worker *worker,
                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
                              "proxy: BALANCER: (%s).  Forcing recovery for worker (%s), failonstatus %d",
                              balancer->name, worker->name, val);
-                worker->s->status |= PROXY_WORKER_IN_ERROR;
-                worker->s->error_time = apr_time_now();
+                PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
+                PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
                 break;
             }
         }
@@ -667,6 +704,7 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
     void *data;
     const char *userdata_key = "mod_proxy_balancer_init";
     apr_uuid_t uuid;
+    apr_status_t rv;
 
     /* balancer_init() will be called twice during startup.  So, only
      * set up the static data the second time through. */
@@ -677,9 +715,24 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
         return OK;
     }
 
-    /* Retrieve a UUID and store the nonce for the lifetime of
-     * the process. */
-    apr_uuid_get(&uuid);
+    rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT, p);
+#ifdef AP_NEED_SET_MUTEX_PERMS
+    if (rv == APR_SUCCESS) {
+        rv = unixd_set_global_mutex_perms(manager_mutex);
+    }
+#endif
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                     "proxy: could not initialize balancer-manager mutex");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
+    rv = apr_generate_random_bytes(uuid.data, sizeof(uuid.data));
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                     "proxy: could not generate balancer-manager nonce");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     apr_uuid_format(balancer_nonce, &uuid);
 
     return OK;
@@ -731,7 +784,7 @@ static int balancer_handler(request_rec *r)
     /* Check that the supplied nonce matches this server's nonce;
      * otherwise ignore all parameters, to prevent a CSRF attack. */
     if ((name = apr_table_get(params, "nonce")) == NULL 
-        || strcmp(balancer_nonce, name) != 0) {
+        || !balancer_consttime_equals(balancer_nonce, name)) {
         apr_table_clear(params);
     }
 
@@ -760,39 +813,61 @@ static int balancer_handler(request_rec *r)
      */
     if (wsel) {
         const char *val;
+        int locked = 0;
+        if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+            return HTTP_SERVICE_UNAVAILABLE;
+        }
+        if (bsel && bsel->mutex) {
+            if (PROXY_THREAD_LOCK(bsel) != APR_SUCCESS) {
+                apr_global_mutex_unlock(manager_mutex);
+                return HTTP_SERVICE_UNAVAILABLE;
+            }
+            locked = 1;
+        }
         if ((val = apr_table_get(params, "lf"))) {
-            int ival = atoi(val);
-            if (ival >= 1 && ival <= 100) {
-                wsel->s->lbfactor = ival;
+            char *endp = NULL;
+            apr_int64_t ival;
+            errno = 0;
+            ival = apr_strtoi64(val, &endp, 10);
+            if (errno == 0 && endp != val && *endp == '\0' && ival >= 1 && ival <= 100) {
+                wsel->s->lbfactor = (int)ival;
                 if (bsel)
                     recalc_factors(bsel);
             }
         }
         if ((val = apr_table_get(params, "wr"))) {
             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
-                strcpy(wsel->s->route, val);
+                apr_cpystrn(wsel->s->route, val, PROXY_WORKER_MAX_ROUTE_SIZ);
             else
                 *wsel->s->route = '\0';
         }
         if ((val = apr_table_get(params, "rr"))) {
             if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
-                strcpy(wsel->s->redirect, val);
+                apr_cpystrn(wsel->s->redirect, val, PROXY_WORKER_MAX_ROUTE_SIZ);
             else
                 *wsel->s->redirect = '\0';
         }
         if ((val = apr_table_get(params, "dw"))) {
             if (!strcasecmp(val, "Disable"))
-                wsel->s->status |= PROXY_WORKER_DISABLED;
+                PROXY_SHARED_OR(wsel->s->status, PROXY_WORKER_DISABLED);
             else if (!strcasecmp(val, "Enable"))
-                wsel->s->status &= ~PROXY_WORKER_DISABLED;
+                PROXY_SHARED_AND(wsel->s->status, ~PROXY_WORKER_DISABLED);
         }
         if ((val = apr_table_get(params, "ls"))) {
-            int ival = atoi(val);
-            if (ival >= 0 && ival <= 99) {
-                wsel->s->lbset = ival;
-             }
+            char *endp = NULL;
+            apr_int64_t ival;
+            errno = 0;
+            ival = apr_strtoi64(val, &endp, 10);
+            if (errno == 0 && endp != val && *endp == '\0' && ival >= 0 && ival <= 99) {
+                wsel->s->lbset = (int)ival;
+            }
         }
-
+        if (locked) {
+            PROXY_THREAD_UNLOCK(bsel);
+        }
+        if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+            return HTTP_SERVICE_UNAVAILABLE;
+        }
     }
     if (apr_table_get(params, "xml")) {
         ap_set_content_type(r, "text/xml");
@@ -806,13 +881,21 @@ static int balancer_handler(request_rec *r)
             ap_rputs("      <httpd:workers>\n", r);
             worker = (proxy_worker *)balancer->workers->elts;
             for (n = 0; n < balancer->workers->nelts; n++) {
+                int factor;
+                if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+                    return HTTP_SERVICE_UNAVAILABLE;
+                }
+                factor = worker->s->lbfactor;
+                if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+                    return HTTP_SERVICE_UNAVAILABLE;
+                }
                 ap_rputs("        <httpd:worker>\n", r);
                 ap_rvputs(r, "          <httpd:scheme>", worker->scheme,
                           "</httpd:scheme>\n", NULL);
                 ap_rvputs(r, "          <httpd:hostname>", worker->hostname,
                           "</httpd:hostname>\n", NULL);
                ap_rprintf(r, "          <httpd:loadfactor>%d</httpd:loadfactor>\n",
-                          worker->s->lbfactor);
+                          factor);
                 ap_rputs("        </httpd:worker>\n", r);
                 ++worker;
             }
@@ -864,6 +947,22 @@ static int balancer_handler(request_rec *r)
             worker = (proxy_worker *)balancer->workers->elts;
             for (n = 0; n < balancer->workers->nelts; n++) {
                 char fbuf[50];
+                char route[PROXY_WORKER_MAX_ROUTE_SIZ];
+                char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
+                int factor, lbset;
+                unsigned int status;
+
+                if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+                    return HTTP_SERVICE_UNAVAILABLE;
+                }
+                apr_cpystrn(route, worker->s->route, sizeof(route));
+                apr_cpystrn(redirect, worker->s->redirect, sizeof(redirect));
+                factor = worker->s->lbfactor;
+                lbset = worker->s->lbset;
+                status = PROXY_SHARED_READ(worker->s->status);
+                if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+                    return HTTP_SERVICE_UNAVAILABLE;
+                }
                 ap_rvputs(r, "<tr>\n<td><a href=\"",
                           ap_escape_uri(r->pool, r->uri), "?b=",
                           balancer->name + sizeof("balancer://") - 1, "&w=",
@@ -871,19 +970,19 @@ static int balancer_handler(request_rec *r)
                           "&nonce=", balancer_nonce, 
                           "\">", NULL);
                 ap_rvputs(r, worker->name, "</a></td>", NULL);
-                ap_rvputs(r, "<td>", ap_escape_html(r->pool, worker->s->route),
+                ap_rvputs(r, "<td>", ap_escape_html(r->pool, route),
                           NULL);
                 ap_rvputs(r, "</td><td>",
-                          ap_escape_html(r->pool, worker->s->redirect), NULL);
-                ap_rprintf(r, "</td><td>%d</td>", worker->s->lbfactor);
-                ap_rprintf(r, "<td>%d</td><td>", worker->s->lbset);
-                if (worker->s->status & PROXY_WORKER_DISABLED)
+                          ap_escape_html(r->pool, redirect), NULL);
+                ap_rprintf(r, "</td><td>%d</td>", factor);
+                ap_rprintf(r, "<td>%d</td><td>", lbset);
+                if (status & PROXY_WORKER_DISABLED)
                    ap_rputs("Dis ", r);
-                if (worker->s->status & PROXY_WORKER_IN_ERROR)
+                if (status & PROXY_WORKER_IN_ERROR)
                    ap_rputs("Err ", r);
-                if (worker->s->status & PROXY_WORKER_STOPPED)
+                if (status & PROXY_WORKER_STOPPED)
                    ap_rputs("Stop ", r);
-                if (worker->s->status & PROXY_WORKER_HOT_STANDBY)
+                if (status & PROXY_WORKER_HOT_STANDBY)
                    ap_rputs("Stby ", r);
                 if (PROXY_WORKER_IS_USABLE(worker))
                     ap_rputs("Ok", r);
@@ -903,27 +1002,42 @@ static int balancer_handler(request_rec *r)
         }
         ap_rputs("<hr />\n", r);
         if (wsel && bsel) {
+            char route[PROXY_WORKER_MAX_ROUTE_SIZ];
+            char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
+            int factor, lbset, disabled;
+
+            if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+                return HTTP_SERVICE_UNAVAILABLE;
+            }
+            apr_cpystrn(route, wsel->s->route, sizeof(route));
+            apr_cpystrn(redirect, wsel->s->redirect, sizeof(redirect));
+            factor = wsel->s->lbfactor;
+            lbset = wsel->s->lbset;
+            disabled = PROXY_SHARED_READ(wsel->s->status) & PROXY_WORKER_DISABLED;
+            if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+                return HTTP_SERVICE_UNAVAILABLE;
+            }
             ap_rputs("<h3>Edit worker settings for ", r);
             ap_rvputs(r, wsel->name, "</h3>\n", NULL);
             ap_rvputs(r, "<form method=\"GET\" action=\"", NULL);
             ap_rvputs(r, ap_escape_uri(r->pool, r->uri), "\">\n<dl>", NULL);
             ap_rputs("<table><tr><td>Load factor:</td><td><input name=\"lf\" type=text ", r);
-            ap_rprintf(r, "value=\"%d\"></td></tr>\n", wsel->s->lbfactor);
+            ap_rprintf(r, "value=\"%d\"></td></tr>\n", factor);
             ap_rputs("<tr><td>LB Set:</td><td><input name=\"ls\" type=text ", r);
-            ap_rprintf(r, "value=\"%d\"></td></tr>\n", wsel->s->lbset);
+            ap_rprintf(r, "value=\"%d\"></td></tr>\n", lbset);
             ap_rputs("<tr><td>Route:</td><td><input name=\"wr\" type=text ", r);
-            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, wsel->s->route),
+            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, route),
                       NULL);
             ap_rputs("\"></td></tr>\n", r);
             ap_rputs("<tr><td>Route Redirect:</td><td><input name=\"rr\" type=text ", r);
-            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, wsel->s->redirect),
+            ap_rvputs(r, "value=\"", ap_escape_html(r->pool, redirect),
                       NULL);
             ap_rputs("\"></td></tr>\n", r);
             ap_rputs("<tr><td>Status:</td><td>Disabled: <input name=\"dw\" value=\"Disable\" type=radio", r);
-            if (wsel->s->status & PROXY_WORKER_DISABLED)
+            if (disabled)
                 ap_rputs(" checked", r);
             ap_rputs("> | Enabled: <input name=\"dw\" value=\"Enable\" type=radio", r);
-            if (!(wsel->s->status & PROXY_WORKER_DISABLED))
+            if (!disabled)
                 ap_rputs(" checked", r);
             ap_rputs("></td></tr>\n", r);
             ap_rputs("<tr><td colspan=2><input type=submit value=\"Submit\"></td></tr>\n", r);
@@ -945,6 +1059,15 @@ static int balancer_handler(request_rec *r)
 
 static void child_init(apr_pool_t *p, server_rec *s)
 {
+    if (manager_mutex) {
+        apr_status_t rv = apr_global_mutex_child_init(&manager_mutex, NULL, p);
+        if (rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                         "proxy: could not attach balancer-manager mutex");
+            manager_mutex = NULL;
+        }
+    }
+
     while (s) {
         void *sconf = s->module_config;
         proxy_server_conf *conf;

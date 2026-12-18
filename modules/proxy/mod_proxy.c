@@ -685,12 +685,21 @@ static int proxy_walk(request_rec *r)
          * Compare regex, fnmatch or string as appropriate
          * If the entry doesn't relate, then continue
          */
-        if (entry_proxy->r
-              ? ap_regexec(entry_proxy->r, proxyname, 0, NULL, 0)
-              : (entry_proxy->p_is_fnmatch
+        if (entry_proxy->r) {
+            int rc = ap_regexec(entry_proxy->r, proxyname, 0, NULL, 0);
+            if (rc == AP_REG_NOMATCH) {
+                continue;
+            }
+            if (rc) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Error evaluating proxy section regular expression");
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
+        }
+        else if (entry_proxy->p_is_fnmatch
                    ? apr_fnmatch(entry_proxy->p, proxyname, 0)
                    : strncmp(proxyname, entry_proxy->p,
-                                        strlen(entry_proxy->p)))) {
+                                        strlen(entry_proxy->p))) {
             continue;
         }
         per_dir_defaults = ap_merge_per_dir_configs(r->pool, per_dir_defaults,
@@ -828,7 +837,18 @@ static int proxy_handler(request_rec *r)
 
     /* handle max-forwards / OPTIONS / TRACE */
     if ((str = apr_table_get(r->headers_in, "Max-Forwards"))) {
-        maxfwd = strtol(str, NULL, 10);
+        char *end = NULL;
+        errno = 0;
+        maxfwd = strtol(str, &end, 10);
+        if (errno == ERANGE || end == str || maxfwd < 0) {
+            return HTTP_BAD_REQUEST;
+        }
+        while (apr_isspace(*end)) {
+            ++end;
+        }
+        if (*end != '\0') {
+            return HTTP_BAD_REQUEST;
+        }
         if (maxfwd < 1) {
             switch (r->method_number) {
             case M_TRACE: {
@@ -955,10 +975,20 @@ static int proxy_handler(request_rec *r)
         /* firstly, try a proxy, unless a NoProxy directive is active */
         if (!direct_connect) {
             for (i = 0; i < proxies->nelts; i++) {
+                int regex_match = 0;
                 p2 = ap_strchr_c(ents[i].scheme, ':');  /* is it a partial URL? */
+                if (ents[i].use_regex) {
+                    int rc = ap_regexec(ents[i].regexp, url, 0, NULL, 0);
+                    if (rc != 0 && rc != AP_REG_NOMATCH) {
+                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                      "Error evaluating ProxyRemoteMatch regular expression");
+                        access_status = HTTP_INTERNAL_SERVER_ERROR;
+                        goto cleanup;
+                    }
+                    regex_match = (rc == 0);
+                }
                 if (strcmp(ents[i].scheme, "*") == 0 ||
-                    (ents[i].use_regex &&
-                     ap_regexec(ents[i].regexp, url, 0, NULL, 0) == 0) ||
+                    regex_match ||
                     (p2 == NULL && strcasecmp(scheme, ents[i].scheme) == 0) ||
                     (p2 != NULL &&
                     strncasecmp(url, ents[i].scheme,
@@ -1030,8 +1060,8 @@ static int proxy_handler(request_rec *r)
              * Mark the worker as unusable if member of load balancer
              */
             if (balancer) {
-                worker->s->status |= PROXY_WORKER_IN_ERROR;
-                worker->s->error_time = apr_time_now();
+                PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
+                PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
             }
             break;
         }
@@ -1041,8 +1071,8 @@ static int proxy_handler(request_rec *r)
              * Mark the worker as unusable if member of load balancer
              */
             if (balancer) {
-                worker->s->status |= PROXY_WORKER_IN_ERROR;
-                worker->s->error_time = apr_time_now();
+                PROXY_SHARED_SET(worker->s->error_time, apr_time_now());
+                PROXY_SHARED_OR(worker->s->status, PROXY_WORKER_IN_ERROR);
             }
         }
         else {
@@ -1949,6 +1979,7 @@ static const char *proxysection(cmd_parms *cmd, void *mconfig, const char *arg)
     char *word, *val;
     proxy_balancer *balancer = NULL;
     proxy_worker *worker = NULL;
+    int regex;
 
     const char *err = ap_check_cmd_context(cmd,
                                            NOT_IN_DIR_LOC_FILE|NOT_IN_LIMIT);
@@ -1964,37 +1995,31 @@ static const char *proxysection(cmd_parms *cmd, void *mconfig, const char *arg)
                            "> directive missing closing '>'", NULL);
     }
 
-    arg=apr_pstrndup(cmd->pool, arg, endp-arg);
-
-    if (!arg) {
-        if (thiscmd->cmd_data)
-            return "<ProxyMatch > block must specify a path";
-        else
-            return "<Proxy > block must specify a path";
-    }
-
+    arg = apr_pstrndup(cmd->pool, arg, endp - arg);
     cmd->path = ap_getword_conf(cmd->pool, &arg);
     cmd->override = OR_ALL|ACCESS_CONF;
 
     if (!strncasecmp(cmd->path, "proxy:", 6))
         cmd->path += 6;
 
+    regex = thiscmd->cmd_data != NULL;
+    if (!regex && !strcmp(cmd->path, "~")) {
+        regex = 1;
+        cmd->path = ap_getword_conf(cmd->pool, &arg);
+        if (!strncasecmp(cmd->path, "proxy:", 6))
+            cmd->path += 6;
+    }
+
+    if (!*cmd->path) {
+        return apr_pstrcat(cmd->pool, thiscmd->name,
+                           "> block must specify a path", NULL);
+    }
+
     /* XXX Ignore case?  What if we proxy a case-insensitive server?!?
      * While we are at it, shouldn't we also canonicalize the entire
      * scheme?  See proxy_fixup()
      */
-    if (thiscmd->cmd_data) { /* <ProxyMatch> */
-        r = ap_pregcomp(cmd->pool, cmd->path, AP_REG_EXTENDED);
-        if (!r) {
-            return "Regex could not be compiled";
-        }
-    }
-    else if (!strcmp(cmd->path, "~")) {
-        cmd->path = ap_getword_conf(cmd->pool, &arg);
-        if (!cmd->path)
-            return "<Proxy ~ > block must specify a path";
-        if (strncasecmp(cmd->path, "proxy:", 6))
-            cmd->path += 6;
+    if (regex) {
         r = ap_pregcomp(cmd->pool, cmd->path, AP_REG_EXTENDED);
         if (!r) {
             return "Regex could not be compiled";
@@ -2247,11 +2272,11 @@ static int proxy_status_hook(request_rec *r, int flags)
             char fbuf[50];
             ap_rvputs(r, "<tr>\n<td>", worker->scheme, "</td>", NULL);
             ap_rvputs(r, "<td>", worker->hostname, "</td><td>", NULL);
-            if (worker->s->status & PROXY_WORKER_DISABLED)
+            if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_DISABLED)
                 ap_rputs("Dis", r);
-            else if (worker->s->status & PROXY_WORKER_IN_ERROR)
+            else if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR)
                 ap_rputs("Err", r);
-            else if (worker->s->status & PROXY_WORKER_INITIALIZED)
+            else if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_INITIALIZED)
                 ap_rputs("Ok", r);
             else
                 ap_rputs("-", r);
@@ -2313,7 +2338,7 @@ static void child_init(apr_pool_t *p, server_rec *s)
             ap_proxy_initialize_worker_share(conf, conf->forward, s);
             ap_proxy_initialize_worker(conf->forward, s);
             /* Do not disable worker in case of errors */
-            conf->forward->s->status |= PROXY_WORKER_IGNORE_ERRORS;
+            PROXY_SHARED_OR(conf->forward->s->status, PROXY_WORKER_IGNORE_ERRORS);
             /* Disable address cache for generic forward worker */
             conf->forward->is_address_reusable = 0;
         }
@@ -2325,7 +2350,7 @@ static void child_init(apr_pool_t *p, server_rec *s)
             ap_proxy_initialize_worker_share(conf, reverse, s);
             ap_proxy_initialize_worker(reverse, s);
             /* Do not disable worker in case of errors */
-            reverse->s->status |= PROXY_WORKER_IGNORE_ERRORS;
+            PROXY_SHARED_OR(reverse->s->status, PROXY_WORKER_IGNORE_ERRORS);
             /* Disable address cache for generic reverse worker */
             reverse->is_address_reusable = 0;
         }

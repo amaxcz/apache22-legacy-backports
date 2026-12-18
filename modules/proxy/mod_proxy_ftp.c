@@ -502,9 +502,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
 
         {
             apr_size_t n = strlen(ctx->buffer);
-            if (ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
+            if (n > 0 && ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
                 ctx->buffer[--n] = '\0';
-            if (ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
+            if (n > 0 && ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
                 ctx->buffer[--n] = '\0';
         }
 
@@ -585,7 +585,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
                               ap_escape_html(p, filename), "</a>\n", NULL);
         }
         else {
-            strcat(ctx->buffer, "\n"); /* re-append the newline */
+            if (strlen(ctx->buffer) + 1 < sizeof(ctx->buffer)) {
+                strcat(ctx->buffer, "\n"); /* re-append the newline */
+            }
             str = ap_escape_html(p, ctx->buffer);
         }
 
@@ -823,7 +825,6 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
     apr_bucket_brigade *bb = apr_brigade_create(p, c->bucket_alloc);
     char *buf, *connectname;
     apr_port_t connectport;
-    char buffer[MAX_STRING_LEN];
     char *ftpmessage = NULL;
     char *path, *strp, *type_suffix, *cwd = NULL;
     apr_uri_t uri;
@@ -1287,13 +1288,21 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
                 }
 
                 /* make the connection */
-                apr_socket_addr_get(&data_addr, APR_REMOTE, sock);
-                apr_sockaddr_ip_get(&data_ip, data_addr);
-                apr_sockaddr_info_get(&epsv_addr, data_ip, connect_addr->family, data_port, 0, p);
+                if ((rv = apr_socket_addr_get(&data_addr, APR_REMOTE, sock)) != APR_SUCCESS ||
+                    (rv = apr_sockaddr_ip_get(&data_ip, data_addr)) != APR_SUCCESS ||
+                    (rv = apr_sockaddr_info_get(&epsv_addr, data_ip,
+                                               connect_addr->family,
+                                               data_port, 0, p)) != APR_SUCCESS) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                                  "proxy: FTP: unable to resolve EPSV data address");
+                    return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY,
+                                          "Unable to resolve EPSV data address");
+                }
                 rv = apr_socket_connect(data_sock, epsv_addr);
                 if (rv != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
                                  "proxy: FTP: EPSV attempt to connect to %pI failed - Firewall/NAT?", epsv_addr);
+                    apr_socket_close(data_sock);
                     return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, apr_psprintf(r->pool,
                                                                            "EPSV attempt to connect to %pI failed - firewall/NAT?", epsv_addr));
                 }
@@ -1406,9 +1415,15 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
             proxy_ftp_cleanup(r, backend);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
-        apr_socket_addr_get(&local_addr, APR_LOCAL, sock);
+        if ((rv = apr_socket_addr_get(&local_addr, APR_LOCAL, sock)) != APR_SUCCESS ||
+            (rv = apr_sockaddr_ip_get(&local_ip, local_addr)) != APR_SUCCESS) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                          "proxy: FTP: unable to determine local control address");
+            apr_socket_close(local_sock);
+            proxy_ftp_cleanup(r, backend);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         local_port = local_addr->port;
-        apr_sockaddr_ip_get(&local_ip, local_addr);
 
         if ((rv = apr_socket_opt_set(local_sock, APR_SO_REUSEADDR, one))
                 != APR_SUCCESS) {
@@ -1420,7 +1435,14 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
 #endif                          /* _OSD_POSIX */
         }
 
-        apr_sockaddr_info_get(&local_addr, local_ip, APR_UNSPEC, local_port, 0, r->pool);
+        if ((rv = apr_sockaddr_info_get(&local_addr, local_ip, APR_UNSPEC,
+                                        local_port, 0, r->pool)) != APR_SUCCESS) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                          "proxy: FTP: unable to resolve local data address");
+            apr_socket_close(local_sock);
+            proxy_ftp_cleanup(r, backend);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         if ((rv = apr_socket_bind(local_sock, local_addr)) != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
@@ -1440,11 +1462,11 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
 /* FIXME: Sent PORT here */
 
         if (local_ip && (sscanf(local_ip,
-                                "%d.%d.%d.%d", &h3, &h2, &h1, &h0) == 4)) {
+                                "%u.%u.%u.%u", &h3, &h2, &h1, &h0) == 4)) {
             p1 = (local_port >> 8);
             p0 = (local_port & 0xFF);
 
-            rc = proxy_ftp_command(apr_psprintf(p, "PORT %d,%d,%d,%d,%d,%d" CRLF, h3, h2, h1, h0, p1, p0),
+            rc = proxy_ftp_command(apr_psprintf(p, "PORT %u,%u,%u,%u,%u,%u" CRLF, h3, h2, h1, h0, p1, p0),
                            r, origin, bb, &ftpmessage);
             /* possible results: 200, 421, 500, 501, 502, 530 */
             /* 200 Command okay. */
@@ -1458,7 +1480,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
                                       "Error reading from remote server");
             }
             if (rc != 200) {
-                return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, buffer);
+                return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, ftpmessage);
             }
 
             /* signal that we must use the EPRT/PORT loop */

@@ -214,6 +214,21 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
      * Send the AJP request to the remote server
      */
 
+    /*
+     * Validate framing headers before sending CMD_AJP13_FORWARD_REQUEST
+     */
+    tenc = apr_table_get(r->headers_in, "Transfer-Encoding");
+    if (tenc) {
+        if (r->proto_num < HTTP_VERSION(1, 1) || strcasecmp(tenc, "chunked") != 0) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "proxy: AJP: invalid Transfer-Encoding '%s' for HTTP/%d.%d",
+                          tenc, HTTP_VERSION_MAJOR(r->proto_num),
+                          HTTP_VERSION_MINOR(r->proto_num));
+            conn->close = 1;
+            return HTTP_BAD_REQUEST;
+        }
+    }
+
     /* send request headers */
     status = ajp_send_header(conn->sock, r, maxsize, uri);
     if (status != APR_SUCCESS) {

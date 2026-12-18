@@ -277,15 +277,36 @@ struct proxy_conn_pool {
 #define PROXY_WORKER_NOT_USABLE_BITMAP ( PROXY_WORKER_IN_SHUTDOWN | \
 PROXY_WORKER_DISABLED | PROXY_WORKER_STOPPED | PROXY_WORKER_IN_ERROR )
 
+/* Keep scoreboard field layout stable. On Linux amd64 these operations
+ * are lock-free across threads and child processes. */
+#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
+#if defined(__ATOMIC_ACQUIRE)
+#define PROXY_SHARED_READ(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
+#else
+#define PROXY_SHARED_READ(x) __sync_val_compare_and_swap(&(x), 0, 0)
+#endif
+#define PROXY_SHARED_SET(x, v) ((void)__sync_lock_test_and_set(&(x), (v)))
+#define PROXY_SHARED_OR(x, v) ((void)__sync_fetch_and_or(&(x), (v)))
+#define PROXY_SHARED_AND(x, v) ((void)__sync_fetch_and_and(&(x), (v)))
+#define PROXY_SHARED_INC(x) ((void)__sync_fetch_and_add(&(x), 1))
+#else
+#define PROXY_SHARED_READ(x) (x)
+#define PROXY_SHARED_SET(x, v) ((void)((x) = (v)))
+#define PROXY_SHARED_OR(x, v) ((void)((x) |= (v)))
+#define PROXY_SHARED_AND(x, v) ((void)((x) &= (v)))
+#define PROXY_SHARED_INC(x) ((void)++(x))
+#endif
+
 /* NOTE: these check the shared status */
 #define PROXY_WORKER_IS_INITIALIZED(f)   ( (f)->s && \
-  ( (f)->s->status &  PROXY_WORKER_INITIALIZED ) )
+  ( PROXY_SHARED_READ((f)->s->status) &  PROXY_WORKER_INITIALIZED ) )
 
 #define PROXY_WORKER_IS_STANDBY(f)   ( (f)->s && \
-  ( (f)->s->status &  PROXY_WORKER_HOT_STANDBY ) )
+  ( PROXY_SHARED_READ((f)->s->status) &  PROXY_WORKER_HOT_STANDBY ) )
 
 #define PROXY_WORKER_IS_USABLE(f)   ( (f)->s && \
-  ( !( (f)->s->status & PROXY_WORKER_NOT_USABLE_BITMAP) ) && \
+  ( !( PROXY_SHARED_READ((f)->s->status) & PROXY_WORKER_NOT_USABLE_BITMAP) ) && \
   PROXY_WORKER_IS_INITIALIZED(f) )
 
 /* default worker retry timeout in seconds */
