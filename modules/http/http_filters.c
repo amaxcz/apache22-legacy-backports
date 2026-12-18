@@ -746,6 +746,18 @@ static APR_INLINE int check_headers(request_rec *r)
     core_server_config *conf =
         (core_server_config *)ap_get_module_config(r->server->module_config,
                                                    &core_module);
+    const char *val;
+
+    if ((val = apr_table_get(r->headers_out, "Transfer-Encoding"))) {
+        if (apr_table_get(r->headers_out, "Content-Length")) {
+            apr_table_unset(r->headers_out, "Content-Length");
+            r->connection->keepalive = AP_CONN_CLOSE;
+        }
+        if (!ap_find_last_token(r->pool, val, "chunked")) {
+            r->connection->keepalive = AP_CONN_CLOSE;
+            return 0;
+        }
+    }
 
     ctx.r = r;
     ctx.strict = (conf->http_conformance != AP_HTTP_CONFORMANCE_UNSAFE);
