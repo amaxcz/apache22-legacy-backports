@@ -1171,6 +1171,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
                 apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
 
+                /* The core body filter will report EOS again on the next
+                 * read.  This filter treats an early EOS as a truncated
+                 * gzip member, so remove it after validating the member. */
+                ap_remove_input_filter(f);
+
                 eos = apr_bucket_eos_create(f->c->bucket_alloc);
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, eos);
                 break;
