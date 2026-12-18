@@ -233,7 +233,7 @@ static int translate_userdir(request_rec *r)
     /*
      * If there's no username, it's not for us.  Ignore . and .. as well.
      */
-    if (w[0] == '\0' || (w[1] == '.' && (w[2] == '\0' || (w[2] == '.' && w[3] == '\0')))) {
+    if (w[0] == '\0' || (w[0] == '.' && (w[1] == '\0' || (w[1] == '.' && w[2] == '\0')))) {
         return DECLINED;
     }
     /*
