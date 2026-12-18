@@ -1756,7 +1756,10 @@ static void ssi_destroy_include_subreq(request_rec *parent, request_rec *sub)
     if (parent->subprocess_env &&
         sub->subprocess_env == parent->subprocess_env) {
         apr_table_t *old_env = parent->subprocess_env;
-        apr_table_t *new_env = apr_table_copy(base_req->pool, old_env);
+        /* Values added to subprocess_env can belong to the subrequest pool.
+         * apr_table_copy() only copies the entry array, leaving key/value
+         * pointers dangling after ap_destroy_sub_req() destroys sub->pool. */
+        apr_table_t *new_env = apr_table_clone(base_req->pool, old_env);
         request_rec *ancestor;
 
         for (ancestor = parent; ancestor; ancestor = ancestor->main) {
