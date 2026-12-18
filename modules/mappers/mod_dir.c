@@ -45,6 +45,25 @@ typedef struct dir_config_struct {
 
 #define DIR_CMD_PERMS OR_INDEXES
 
+static apr_table_t *dir_table_copy(apr_pool_t *p, const apr_table_t *src)
+{
+    const apr_array_header_t *elts;
+    const apr_table_entry_t *entry;
+    apr_table_t *dst;
+    int i;
+
+    elts = src ? apr_table_elts(src) : NULL;
+    dst = apr_table_make(p, elts ? elts->nelts : 1);
+    entry = elts ? (const apr_table_entry_t *)elts->elts : NULL;
+    for (i = 0; elts && i < elts->nelts; ++i) {
+        if (entry[i].key) {
+            apr_table_addn(dst, apr_pstrdup(p, entry[i].key),
+                           entry[i].val ? apr_pstrdup(p, entry[i].val) : NULL);
+        }
+    }
+    return dst;
+}
+
 static const char *add_index(cmd_parms *cmd, void *dummy, const char *arg)
 {
     dir_config_rec *d = dummy;
@@ -129,12 +148,14 @@ static int fixup_dflt(request_rec *r)
     }
     else if (ap_is_HTTP_REDIRECT(rr->status)) {
 
-        apr_pool_join(r->pool, rr->pool);
-        r->notes = apr_table_overlay(r->pool, r->notes, rr->notes);
+        r->notes = apr_table_overlay(r->pool, r->notes,
+                                     dir_table_copy(r->pool, rr->notes));
         r->headers_out = apr_table_overlay(r->pool, r->headers_out,
-                                           rr->headers_out);
+                                           dir_table_copy(r->pool,
+                                                          rr->headers_out));
         r->err_headers_out = apr_table_overlay(r->pool, r->err_headers_out,
-                                               rr->err_headers_out);
+                                               dir_table_copy(r->pool,
+                                                          rr->err_headers_out));
         error_notfound = rr->status;
     }
     else if (rr->status && rr->status != HTTP_NOT_FOUND
@@ -257,13 +278,15 @@ static int fixup_dir(request_rec *r)
             || (rr->status == HTTP_NOT_ACCEPTABLE && num_names == 1)
             || (rr->status == HTTP_UNAUTHORIZED && num_names == 1)) {
 
-            apr_pool_join(r->pool, rr->pool);
             error_notfound = rr->status;
-            r->notes = apr_table_overlay(r->pool, r->notes, rr->notes);
+            r->notes = apr_table_overlay(r->pool, r->notes,
+                                         dir_table_copy(r->pool, rr->notes));
             r->headers_out = apr_table_overlay(r->pool, r->headers_out,
-                                               rr->headers_out);
+                                               dir_table_copy(r->pool,
+                                                              rr->headers_out));
             r->err_headers_out = apr_table_overlay(r->pool, r->err_headers_out,
-                                                   rr->err_headers_out);
+                                               dir_table_copy(r->pool,
+                                                              rr->err_headers_out));
             return error_notfound;
         }
 

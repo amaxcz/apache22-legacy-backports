@@ -418,6 +418,16 @@ static const char *imap_url(request_rec *r, const char *base, const char *value)
                                    finding a slash by itself */
     }
 
+    /* A base containing only the paired slashes in its scheme delimiter has
+     * no directory component to remove. Do not leave a leading ../ unchanged
+     * in the loop below, which would otherwise repeat forever.
+     */
+    if (!directory && (!strncmp(value, "../", 3) || !strcmp(value, ".."))) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                    "invalid base directive in map file: %s", r->uri);
+        return NULL;
+    }
+
     while (!strncmp(value, "../", 3) || !strcmp(value, "..")) {
 
         if (directory && (slen = strlen(directory))) {
