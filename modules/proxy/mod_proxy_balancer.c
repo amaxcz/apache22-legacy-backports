@@ -474,12 +474,15 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         !(*balancer = ap_proxy_get_balancer(r->pool, conf, *url)))
         return DECLINED;
 
-    /* The manager writes routes under the process mutex. Take it before
-     * the per-balancer thread lock, in the same order as the manager. */
-    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
-        return HTTP_SERVICE_UNAVAILABLE;
+    /* Sticky-route lookups read route strings which the manager updates under
+     * the process mutex. Non-sticky selection does not need this global lock. */
+    if ((*balancer)->sticky) {
+        if (!manager_mutex ||
+            apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+            return HTTP_SERVICE_UNAVAILABLE;
+        }
+        manager_locked = 1;
     }
-    manager_locked = 1;
 
     /* Step 2: Lock the LoadBalancer
      * XXX: perhaps we need the process lock here
@@ -595,7 +598,6 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
     }
 
     worker_route = apr_pstrdup(r->pool, (*worker)->s->route);
-    PROXY_SHARED_INC((*worker)->s->busy);
     if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
         return HTTP_SERVICE_UNAVAILABLE;
     }
@@ -614,6 +616,11 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
      * real hostname of the elected worker.
      */
     access_status = rewrite_url(r, *worker, url);
+    if (access_status == OK) {
+        /* Count the request only after its URL has been rewritten.  The
+         * counter is shared and atomic, so it does not need manager_mutex. */
+        PROXY_SHARED_INC((*worker)->s->busy);
+    }
     /* Add the session route to request notes if present */
     if (route) {
         apr_table_setn(r->notes, "session-sticky", sticky);
@@ -640,14 +647,23 @@ static int proxy_balancer_post_request(proxy_worker *worker,
 
     apr_status_t rv;
 
-    if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
-        return HTTP_SERVICE_UNAVAILABLE;
+    /* This counter is shared across child processes.  Release it before
+     * taking optional balancer locks, so a lock failure cannot leak busy. */
+    if (worker) {
+        apr_size_t busy;
+        do {
+            busy = PROXY_SHARED_READ(worker->s->busy);
+            if (busy == 0) {
+                break;
+            }
+        } while (!__sync_bool_compare_and_swap(&worker->s->busy,
+                                               busy, busy - 1));
     }
+
     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
             "proxy: BALANCER: (%s). Lock failed for post_request",
             balancer->name);
-        apr_global_mutex_unlock(manager_mutex);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
     if (!apr_is_empty_array(balancer->errstatuses)) {
@@ -665,22 +681,14 @@ static int proxy_balancer_post_request(proxy_worker *worker,
         }
     }
 
-    /* This counter is shared across child processes; decrement while both
-     * the process mutex and per-balancer thread lock are held. */
-    if (worker && PROXY_SHARED_READ(worker->s->busy))
-        PROXY_SHARED_DEC(worker->s->busy);
-
     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
             "proxy: BALANCER: (%s). Unlock failed for post_request",
             balancer->name);
-        apr_global_mutex_unlock(manager_mutex);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "proxy_balancer_post_request for (%s)", balancer->name);
-    apr_global_mutex_unlock(manager_mutex);
-
     return OK;
 
 }
