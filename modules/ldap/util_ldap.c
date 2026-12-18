@@ -950,6 +950,7 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
     LDAPMessage *res, *entry;
     char *dn;
     int count;
+    int attr_count = 0;
     int failures = 0;
     util_url_node_t *curl;              /* Cached URL node */
     util_url_node_t curnode;
@@ -960,6 +961,11 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
     util_ldap_state_t *st =
         (util_ldap_state_t *)ap_get_module_config(r->server->module_config,
         &ldap_module);
+
+    if (attrs) {
+        while (attrs[attr_count])
+            ++attr_count;
+    }
 
     if (!bindpw || !*bindpw) {
         ldc->reason = "Empty password not allowed";
@@ -998,7 +1004,9 @@ static int uldap_cache_checkuserid(request_rec *r, util_ldap_connection_t *ldc,
             }
             else if (search_nodep->bindpw
                      && search_nodep->bindpw[0] != '\0'
-                     && bind_password_equal(search_nodep->bindpw, bindpw))
+                     && bind_password_equal(search_nodep->bindpw, bindpw)
+                     && (!attrs || (search_nodep->vals
+                                    && search_nodep->numvals > attr_count)))
             {
                 /* ...and entry is valid */
                 *binddn = apr_pstrdup(r->pool, search_nodep->dn);

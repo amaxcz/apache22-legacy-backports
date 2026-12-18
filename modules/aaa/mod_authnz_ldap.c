@@ -489,10 +489,11 @@ start_over:
                 str[j] = apr_toupper(str[j]);
                 j++;
             }
-            apr_table_setn(e, str, vals[i]);
+            if (vals[i])
+                apr_table_setn(e, str, vals[i]);
 
             /* handle remote_user_attribute, if set */
-            if (sec->remote_user_attribute && 
+            if (vals[i] && sec->remote_user_attribute &&
                 !strcmp(sec->remote_user_attribute, sec->attributes[i])) {
                 r->user = (char *)apr_pstrdup(r->pool, vals[i]);
                 remote_user_attribute_set = 1;
