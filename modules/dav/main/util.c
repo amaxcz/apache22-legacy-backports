@@ -21,6 +21,7 @@
 
 #include "apr_strings.h"
 #include "apr_lib.h"
+#include "apr_time.h"
 
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -458,6 +459,10 @@ DAV_DECLARE(void) dav_xmlns_generate(dav_xmlns_info *xi,
 **
 */
 
+/* largest value this platform's (signed) time_t can hold */
+#define DAV_TIME_T_MAX \
+    ((time_t) (((apr_uint64_t) 1 << (sizeof(time_t) * 8 - 1)) - 1))
+
 /* dav_get_timeout:  If the Timeout: header exists, return a time_t
  *    when this lock is expected to expire.  Otherwise, return
  *    a time_t of DAV_TIMEOUT_INFINITE.
@@ -468,7 +473,7 @@ DAV_DECLARE(void) dav_xmlns_generate(dav_xmlns_info *xi,
  */
 DAV_DECLARE(time_t) dav_get_timeout(request_rec *r)
 {
-    time_t now, expires = DAV_TIMEOUT_INFINITE;
+    apr_time_t now, expires = DAV_TIMEOUT_INFINITE;
 
     const char *timeout_const = apr_table_get(r->headers_in, "Timeout");
     const char *timeout = apr_pstrdup(r->pool, timeout_const), *val;
@@ -486,13 +491,29 @@ DAV_DECLARE(time_t) dav_get_timeout(request_rec *r)
         }
 
         if (!strncmp(val, "Second-", 7)) {
+            char *endp;
+            apr_int64_t sec;
+
             val += 7;
-            /* ### We need to handle overflow better:
-             * ### timeout will be <= 2^32 - 1
-             */
-            expires = atol(val);
-            now     = time(NULL);
-            return now + expires;
+            errno = 0;
+            sec = apr_strtoi64(val, &endp, 10);
+            if (endp == val) {
+                sec = 0;
+            }
+            else if (errno == ERANGE || sec > (apr_int64_t) 0xffffffffU) {
+                sec = (apr_int64_t) 0xffffffffU;
+            }
+            else if (sec < 0) {
+                sec = 0;
+            }
+
+            now = apr_time_sec(apr_time_now());
+            if (sec > (apr_int64_t) (DAV_TIME_T_MAX - now)) {
+                sec = (apr_int64_t) (DAV_TIME_T_MAX - now);
+            }
+
+            expires = sec;
+            return (time_t) (now + expires);
         }
     }
 
