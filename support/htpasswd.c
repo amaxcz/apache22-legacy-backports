@@ -45,6 +45,11 @@
 #include "apr_file_io.h"
 #include "apr_general.h"
 #include "apr_signal.h"
+#include "apr_portable.h"
+#include <signal.h>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 #if APR_HAVE_STDIO_H
 #include <stdio.h>
@@ -104,39 +109,60 @@ apr_file_t *ftemp = NULL;
 
 #define NL APR_EOL_STR
 
-static void to64(char *s, unsigned long v, int n)
+static void secure_zero(void *p, size_t len)
 {
-    static unsigned char itoa64[] =         /* 0 ... 63 => ASCII - 64 */
-        "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    while (--n >= 0) {
-        *s++ = itoa64[v&0x3f];
-        v >>= 6;
+    volatile unsigned char *vp = (volatile unsigned char *)p;
+    while (len--) {
+        *vp++ = 0;
     }
 }
 
-static void generate_salt(char *s, size_t size)
+static volatile sig_atomic_t interrupted;
+
+static void interrupt_handler(int sig)
 {
-    static unsigned char tbl[] = 
+    (void)sig;
+    interrupted = 1;
+}
+
+static apr_status_t clear_password(void *data)
+{
+    char *password = data;
+    secure_zero(password, strlen(password));
+    return APR_SUCCESS;
+}
+
+typedef struct {
+    apr_pool_t *pool;
+    const char *path;
+} temp_password_file;
+
+static apr_status_t remove_temp_file(void *data)
+{
+    temp_password_file *temp = data;
+    return apr_file_remove(temp->path, temp->pool);
+}
+
+static apr_status_t generate_salt(char *s, size_t size)
+{
+    static const unsigned char tbl[] =
         "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    unsigned char rnd[32];
     size_t i;
-    for (i = 0; i < size; ++i) {
-        int idx = (int) (64.0 * rand() / (RAND_MAX + 1.0));
-        s[i] = tbl[idx];
-    }
-}
-
-static apr_status_t seed_rand(void)
-{
-    int seed = 0;
     apr_status_t rv;
-    rv = apr_generate_random_bytes((unsigned char*) &seed, sizeof(seed));
-    if (rv) {
-        apr_file_printf(errfile, "Unable to generate random bytes: %pm" NL, &rv);
+
+    if (size > sizeof(rnd)) {
+        return APR_EINVAL;
+    }
+    rv = apr_generate_random_bytes(rnd, size);
+    if (rv != APR_SUCCESS) {
         return rv;
     }
-    srand(seed);
-    return rv;
+    for (i = 0; i < size; ++i) {
+        s[i] = tbl[rnd[i] & 63];
+    }
+    secure_zero(rnd, sizeof(rnd));
+    return APR_SUCCESS;
 }
 
 static void putline(apr_file_t *f, const char *l)
@@ -167,25 +193,32 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
     char salt[9];
     apr_size_t bufsize;
 
+    if (rlen < 2) {
+        return ERR_OVERFLOW;
+    }
     if (passwd != NULL) {
         pw = passwd;
     }
     else {
         bufsize = sizeof(pwin);
         if (apr_password_get("New password: ", pwin, &bufsize) != 0) {
+            secure_zero(pwin, sizeof(pwin));
             apr_snprintf(record, (rlen - 1), "password too long (>%"
                          APR_SIZE_T_FMT ")", sizeof(pwin) - 1);
             return ERR_OVERFLOW;
         }
         bufsize = sizeof(pwv);
-        apr_password_get("Re-type new password: ", pwv, &bufsize);
-        if (strcmp(pwin, pwv) != 0) {
+        if (apr_password_get("Re-type new password: ", pwv, &bufsize) != APR_SUCCESS ||
+            strcmp(pwin, pwv) != 0) {
+            secure_zero(pwin, sizeof(pwin));
+            secure_zero(pwv, sizeof(pwv));
             apr_cpystrn(record, "password verification error", (rlen - 1));
             return ERR_PWMISMATCH;
         }
         pw = pwin;
-        memset(pwv, '\0', sizeof(pwin));
+        secure_zero(pwv, sizeof(pwv));
     }
+    memset(cpw, '\0', sizeof(cpw));
     switch (alg) {
 
     case ALG_APSHA:
@@ -194,10 +227,11 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
         break;
 
     case ALG_APMD5:
-        if (seed_rand()) {
-            break;
+        if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+            secure_zero(pw, strlen(pw));
+            apr_cpystrn(record, "unable to generate random salt", (rlen - 1));
+            return ERR_INVALID;
         }
-        generate_salt(&salt[0], 8);
         salt[8] = '\0';
 
         apr_md5_encode((const char *)pw, (const char *)salt,
@@ -211,40 +245,55 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
 
 #if (!(defined(WIN32) || defined(NETWARE)))
     case ALG_CRYPT:
-    default:
-        if (seed_rand()) {
-            break;
+    default: {
+        const char *crypted;
+        if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+            secure_zero(pw, strlen(pw));
+            apr_cpystrn(record, "unable to generate random salt", (rlen - 1));
+            return ERR_INVALID;
         }
-        to64(&salt[0], rand(), 8);
         salt[8] = '\0';
 
-        apr_cpystrn(cpw, crypt(pw, salt), sizeof(cpw) - 1);
+        crypted = crypt(pw, salt);
+        if (!crypted) {
+            secure_zero(pw, strlen(pw));
+            apr_cpystrn(record, "crypt() failed", (rlen - 1));
+            return ERR_INVALID;
+        }
+        apr_cpystrn(cpw, crypted, sizeof(cpw));
         if (strlen(pw) > 8) {
             char *truncpw = strdup(pw);
+            if (!truncpw) {
+                secure_zero(pw, strlen(pw));
+                apr_cpystrn(record, "out of memory", (rlen - 1));
+                return ERR_OVERFLOW;
+            }
             truncpw[8] = '\0';
-            if (!strcmp(cpw, crypt(truncpw, salt))) {
+            crypted = crypt(truncpw, salt);
+            if (crypted && !strcmp(cpw, crypted)) {
                 apr_file_printf(errfile, "Warning: Password truncated to 8 characters "
                                 "by CRYPT algorithm." NL);
             }
+            secure_zero(truncpw, strlen(truncpw));
             free(truncpw);
         }
         break;
+    }
 #endif
     }
-    memset(pw, '\0', strlen(pw));
+    secure_zero(pw, strlen(pw));
 
     /*
      * Check to see if the buffer is large enough to hold the username,
-     * hash, and delimiters.
+     * hash, and delimiters ("user:cpw\n\0" = strlen(user) + strlen(cpw) + 3).
      */
-    if ((strlen(user) + 1 + strlen(cpw)) > (rlen - 1)) {
+    if (rlen < 3 || (strlen(user) + strlen(cpw) + 3) > rlen) {
+        secure_zero(cpw, sizeof(cpw));
         apr_cpystrn(record, "resultant record too long", (rlen - 1));
         return ERR_OVERFLOW;
     }
-    strcpy(record, user);
-    strcat(record, ":");
-    strcat(record, cpw);
-    strcat(record, "\n");
+    apr_snprintf(record, rlen, "%s:%s\n", user, cpw);
+    secure_zero(cpw, sizeof(cpw));
     return 0;
 }
 
@@ -291,18 +340,6 @@ static int accessible(apr_pool_t *pool, char *fname, int mode)
     }
     apr_file_close(f);
     return 1;
-}
-
-/*
- * Return true if the named file exists, regardless of permissions.
- */
-static int exists(char *fname, apr_pool_t *pool)
-{
-    apr_finfo_t sbuf;
-    apr_status_t check;
-
-    check = apr_stat(&sbuf, fname, APR_FINFO_TYPE, pool);
-    return ((check || sbuf.filetype != APR_REG) ? 0 : 1);
 }
 
 static void terminate(void)
@@ -402,14 +439,18 @@ static void check_args(apr_pool_t *pool, int argc, const char *const argv[],
             exit(ERR_OVERFLOW);
         }
         *pwfilename = apr_pstrdup(pool, argv[i]);
-        if (strlen(argv[i + 1]) > (MAX_STRING_LEN - 1)) {
-            apr_file_printf(errfile, "%s: username too long (> %d)" NL,
-                argv[0], MAX_STRING_LEN - 1);
-            exit(ERR_OVERFLOW);
-        }
+    }
+    if (strlen(argv[i + 1]) > MAX_STRING_LEN - 1) {
+        apr_file_printf(errfile, "%s: username too long (> %d)" NL,
+                        argv[0], MAX_STRING_LEN - 1);
+        exit(ERR_OVERFLOW);
     }
     *user = apr_pstrdup(pool, argv[i + 1]);
-    if ((arg = strchr(*user, ':')) != NULL) {
+    if (!**user) {
+        apr_file_printf(errfile, "%s: empty username" NL, argv[0]);
+        exit(ERR_BADUSER);
+    }
+    if ((arg = strpbrk(*user, ":\r\n")) != NULL) {
         apr_file_printf(errfile, "%s: username contains illegal "
                         "character '%c'" NL, argv[0], *arg);
         exit(ERR_BADUSER);
@@ -421,6 +462,8 @@ static void check_args(apr_pool_t *pool, int argc, const char *const argv[],
             exit(ERR_OVERFLOW);
         }
         *password = apr_pstrdup(pool, argv[i + 2]);
+        apr_pool_cleanup_register(pool, *password, clear_password,
+                                  apr_pool_cleanup_null);
     }
 }
 
@@ -432,13 +475,16 @@ int main(int argc, const char * const argv[])
 {
     apr_file_t *fpw = NULL;
     char record[MAX_STRING_LEN];
-    char line[MAX_STRING_LEN];
+    char line[2 * MAX_STRING_LEN];
     char *password = NULL;
     char *pwfilename = NULL;
     char *user = NULL;
-    char tn[] = "htpasswd.tmp.XXXXXX";
-    char *dirname;
-    char *scratch, cp[MAX_STRING_LEN];
+    char *temp_path;
+    char *scratch, cp[sizeof(line)];
+    temp_password_file *temp_cleanup;
+    apr_finfo_t original;
+    apr_status_t rv;
+    int ends_with_newline = 1;
     int found = 0;
     int i;
     int alg = ALG_APMD5;
@@ -446,7 +492,6 @@ int main(int argc, const char * const argv[])
     apr_pool_t *pool;
     int existing_file = 0;
 #if APR_CHARSET_EBCDIC
-    apr_status_t rv;
     apr_xlate_t *to_ascii;
 #endif
 
@@ -490,39 +535,22 @@ int main(int argc, const char * const argv[])
     }
 #endif
 
-    /*
-     * Only do the file checks if we're supposed to frob it.
-     */
     if (!(mask & APHTP_NOFILE)) {
-        existing_file = exists(pwfilename, pool);
-        if (existing_file) {
-            /*
-             * Check that this existing file is readable and writable.
-             */
-            if (!accessible(pool, pwfilename, APR_READ | APR_APPEND)) {
-                apr_file_printf(errfile, "%s: cannot open file %s for "
-                                "read/write access" NL, argv[0], pwfilename);
-                exit(ERR_FILEPERM);
-            }
-        }
-        else {
-            /*
-             * Error out if -c was omitted for this non-existant file.
-             */
-            if (!(mask & APHTP_NEWFILE)) {
-                apr_file_printf(errfile,
-                        "%s: cannot modify file %s; use '-c' to create it" NL,
-                        argv[0], pwfilename);
-                exit(ERR_FILEPERM);
-            }
-            /*
-             * As it doesn't exist yet, verify that we can create it.
-             */
-            if (!accessible(pool, pwfilename, APR_CREATE | APR_WRITE)) {
-                apr_file_printf(errfile, "%s: cannot create file %s" NL,
+        apr_signal(SIGINT, interrupt_handler);
+        rv = apr_stat(&original, pwfilename, APR_FINFO_TYPE | APR_FINFO_OWNER |
+                      APR_FINFO_PROT | APR_FINFO_LINK, pool);
+        if (rv == APR_SUCCESS && original.filetype == APR_REG) {
+            existing_file = 1;
+            if (!accessible(pool, pwfilename, APR_READ | APR_WRITE)) {
+                apr_file_printf(errfile, "%s: cannot open file %s for read/write access" NL,
                                 argv[0], pwfilename);
                 exit(ERR_FILEPERM);
             }
+        }
+        else if (!(mask & APHTP_NEWFILE) || !APR_STATUS_IS_ENOENT(rv)) {
+            apr_file_printf(errfile, "%s: cannot update password file %s" NL,
+                            argv[0], pwfilename);
+            exit(ERR_FILEPERM);
         }
     }
 
@@ -550,18 +578,18 @@ int main(int argc, const char * const argv[])
      * We can access the files the right way, and we have a record
      * to add or update.  Let's do it..
      */
-    if (apr_temp_dir_get((const char**)&dirname, pool) != APR_SUCCESS) {
-        apr_file_printf(errfile, "%s: could not determine temp dir" NL,
-                        argv[0]);
-        exit(ERR_FILEPERM);
-    }
-    dirname = apr_psprintf(pool, "%s/%s", dirname, tn);
-
-    if (apr_file_mktemp(&ftemp, dirname, 0, pool) != APR_SUCCESS) {
+    temp_path = apr_pstrcat(pool, pwfilename, ".tmp.XXXXXX", NULL);
+    if (apr_file_mktemp(&ftemp, temp_path, APR_CREATE | APR_WRITE | APR_EXCL,
+                        pool) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to create temporary file %s" NL,
-                        argv[0], dirname);
+                        argv[0], temp_path);
         exit(ERR_FILEPERM);
     }
+    temp_cleanup = apr_palloc(pool, sizeof(*temp_cleanup));
+    temp_cleanup->pool = pool;
+    temp_cleanup->path = temp_path;
+    apr_pool_cleanup_register(pool, temp_cleanup, remove_temp_file,
+                              apr_pool_cleanup_null);
 
     /*
      * If we're not creating a new file, copy records from the existing
@@ -574,8 +602,16 @@ int main(int argc, const char * const argv[])
                             argv[0], pwfilename);
             exit(ERR_FILEPERM);
         }
-        while (apr_file_gets(line, sizeof(line), fpw) == APR_SUCCESS) {
+        while (!interrupted &&
+               (rv = apr_file_gets(line, sizeof(line), fpw)) == APR_SUCCESS) {
             char *colon;
+            apr_size_t length = strlen(line);
+
+            if (length == sizeof(line) - 1 && line[length - 1] != '\n') {
+                apr_file_printf(errfile, "%s: overlong password file entry" NL,
+                                argv[0]);
+                exit(ERR_INVALID);
+            }
 
             strcpy(cp, line);
             scratch = cp;
@@ -585,6 +621,7 @@ int main(int argc, const char * const argv[])
 
             if (!*scratch || (*scratch == '#')) {
                 putline(ftemp, line);
+                ends_with_newline = length && line[length - 1] == '\n';
                 continue;
             }
             /*
@@ -608,6 +645,7 @@ int main(int argc, const char * const argv[])
             }
             if (strcmp(user, scratch) != 0) {
                 putline(ftemp, line);
+                ends_with_newline = length && line[length - 1] == '\n';
                 continue;
             }
             else {
@@ -617,6 +655,7 @@ int main(int argc, const char * const argv[])
                     */
                     apr_file_printf(errfile, "Updating ");
                     putline(ftemp, record);
+                    ends_with_newline = 1;
                     found++;
                 }
                 else {
@@ -628,10 +667,21 @@ int main(int argc, const char * const argv[])
                 }
             }
         }
-        apr_file_close(fpw);
+        if (apr_file_close(fpw) != APR_SUCCESS ||
+            (!interrupted && !APR_STATUS_IS_EOF(rv))) {
+            apr_file_printf(errfile, "%s: unable to finish reading %s" NL,
+                            argv[0], pwfilename);
+            exit(ERR_FILEPERM);
+        }
+    }
+    if (interrupted) {
+        exit(ERR_INTERRUPTED);
     }
     if (!found && !(mask & APHTP_DELUSER)) {
         apr_file_printf(errfile, "Adding ");
+        if (!ends_with_newline) {
+            putline(ftemp, "\n");
+        }
         putline(ftemp, record);
     }
     else if (!found && (mask & APHTP_DELUSER)) {
@@ -640,14 +690,43 @@ int main(int argc, const char * const argv[])
     }
     apr_file_printf(errfile, "password for user %s" NL, user);
 
-    /* The temporary file has all the data, just copy it to the new location.
-     */
-    if (apr_file_copy(dirname, pwfilename, APR_FILE_SOURCE_PERMS, pool) !=
-        APR_SUCCESS) {
+#ifdef __linux__
+    if (existing_file) {
+        apr_finfo_t temp_info;
+        rv = apr_file_info_get(&temp_info, APR_FINFO_OWNER, ftemp);
+        if (rv == APR_SUCCESS &&
+            (temp_info.user != original.user || temp_info.group != original.group)) {
+            apr_os_file_t fd;
+            rv = apr_os_file_get(&fd, ftemp);
+            if (rv == APR_SUCCESS && fchown(fd, original.user, original.group) != 0) {
+                rv = APR_FROM_OS_ERROR(errno);
+            }
+        }
+        if (rv != APR_SUCCESS) {
+            apr_file_printf(errfile, "%s: unable to preserve file ownership" NL,
+                            argv[0]);
+            exit(ERR_FILEPERM);
+        }
+    }
+#endif
+    if (apr_file_close(ftemp) != APR_SUCCESS ||
+        (existing_file && apr_file_perms_set(temp_path, original.protection)
+                          != APR_SUCCESS)) {
+        apr_file_printf(errfile, "%s: unable to finalize temporary file" NL,
+                        argv[0]);
+        exit(ERR_FILEPERM);
+    }
+    if (interrupted) {
+        exit(ERR_INTERRUPTED);
+    }
+    if (apr_file_rename(temp_path, pwfilename, pool) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to update file %s" NL,
                         argv[0], pwfilename);
         exit(ERR_FILEPERM);
     }
-    apr_file_close(ftemp);
+    apr_pool_cleanup_kill(pool, temp_cleanup, remove_temp_file);
+    secure_zero(record, sizeof(record));
+    secure_zero(line, sizeof(line));
+    secure_zero(cp, sizeof(cp));
     return 0;
 }

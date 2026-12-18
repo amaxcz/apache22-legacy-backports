@@ -28,6 +28,8 @@
  */
 
 #include "ap_config.h"
+#include "apr_strings.h"
+#include "apr_lib.h"
 #if APR_HAVE_STDIO_H
 #include <stdio.h>
 #endif
@@ -61,13 +63,26 @@ int main(int argc, char *argv[])
         arg = argv[i];
 
         /*
-         * If it's from a 'Group #-1' statement, get the numeric value
+         * If it's from a 'Group #123' statement, get the numeric value
          * and skip the group lookup stuff.
          */
         if (*arg == '#') {
-            gid = atoi(&arg[1]);
-            fake_grent.gr_gid = gid;
-            grent = &fake_grent;
+            const char *number = arg + 1;
+            char *end;
+            apr_int64_t parsed;
+
+            errno = 0;
+            parsed = apr_strtoi64(number, &end, 10);
+            gid = (gid_t)parsed;
+            if (!apr_isdigit((unsigned char)*number) || errno ||
+                *end || parsed < 0 || (apr_uint64_t)gid != (apr_uint64_t)parsed
+                || gid == (gid_t)-1) {
+                grent = NULL;
+            }
+            else {
+                fake_grent.gr_gid = gid;
+                grent = &fake_grent;
+            }
         }
         else {
             grent = getgrnam(arg);

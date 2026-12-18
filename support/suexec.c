@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <fcntl.h>
 
 #ifdef HAVE_PWD_H
@@ -168,9 +169,11 @@ static void err_output(int is_error, const char *fmt, va_list ap)
     time(&timevar);
     lt = localtime(&timevar);
 
-    fprintf(log, "[%d-%.2d-%.2d %.2d:%.2d:%.2d]: ",
-            lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday,
-            lt->tm_hour, lt->tm_min, lt->tm_sec);
+    if (lt) {
+        fprintf(log, "[%d-%.2d-%.2d %.2d:%.2d:%.2d]: ",
+                lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday,
+                lt->tm_hour, lt->tm_min, lt->tm_sec);
+    }
 
     vfprintf(log, fmt, ap);
 
@@ -229,6 +232,10 @@ static void clean_env(void)
 
     sprintf(pathbuf, "PATH=%s", AP_SAFE_PATH);
     cleanenv[cidx] = strdup(pathbuf);
+    if (!cleanenv[cidx]) {
+        log_err("failed to allocate PATH for environment\n");
+        exit(120);
+    }
     cidx++;
 
     for (ep = envp; *ep && cidx < AP_ENVBUF-1; ep++) {
@@ -382,7 +389,13 @@ int main(int argc, char *argv[])
         }
     }
     else {
-        if ((pw = getpwuid(atoi(target_uname))) == NULL) {
+        char *endp = NULL;
+        unsigned long parsed_uid;
+        errno = 0;
+        parsed_uid = strtoul(target_uname, &endp, 10);
+        if (errno != 0 || endp == target_uname || *endp != '\0' ||
+            parsed_uid >= (unsigned long)((uid_t)-1) ||
+            (pw = getpwuid((uid_t)parsed_uid)) == NULL) {
             log_err("invalid target user id: (%s)\n", target_uname);
             exit(121);
         }
@@ -398,7 +411,13 @@ int main(int argc, char *argv[])
         }
     }
     else {
-        if ((gr = getgrgid(atoi(target_gname))) == NULL) {
+        char *endp = NULL;
+        unsigned long parsed_gid;
+        errno = 0;
+        parsed_gid = strtoul(target_gname, &endp, 10);
+        if (errno != 0 || endp == target_gname || *endp != '\0' ||
+            parsed_gid >= (unsigned long)((gid_t)-1) ||
+            (gr = getgrgid((gid_t)parsed_gid)) == NULL) {
             log_err("invalid target group id: (%s)\n", target_gname);
             exit(106);
         }
@@ -439,6 +458,10 @@ int main(int argc, char *argv[])
     uid = pw->pw_uid;
     actual_uname = strdup(pw->pw_name);
     target_homedir = strdup(pw->pw_dir);
+    if (!actual_gname || !actual_uname || !target_homedir) {
+        log_err("failed to allocate target account details\n");
+        exit(120);
+    }
 
     /*
      * Log the transaction here to be sure we have an open log
@@ -524,13 +547,13 @@ int main(int argc, char *argv[])
 
     close(cwdh);
 
-    if (strlen(cwd) > strlen(dwd)) {
-        strncat(dwd, "/", AP_MAXPATH);
-        dwd[AP_MAXPATH-1] = '\0';
-    }
-    if ((strncmp(cwd, dwd, strlen(dwd))) != 0) {
-        log_err("command not in docroot (%s/%s)\n", cwd, cmd);
-        exit(114);
+    {
+        size_t len = strlen(dwd);
+        if (strncmp(cwd, dwd, len) != 0
+            || (dwd[len - 1] != '/' && cwd[len] != '/' && cwd[len] != '\0')) {
+            log_err("command not in docroot (%s/%s)\n", cwd, cmd);
+            exit(114);
+        }
     }
 
     /*

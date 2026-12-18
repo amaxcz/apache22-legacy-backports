@@ -109,8 +109,14 @@ struct htdbm_t {
 #define HTDBM_NOFILE 4
 #define HTDBM_STDIN  5
 
+static htdbm_t *h;
+static void secure_zero(void *p, size_t len);
+
 static void terminate(void)
 {
+    if (h && h->userpass) {
+        secure_zero(h->userpass, strlen(h->userpass));
+    }
     apr_terminate();
 #ifdef NETWARE
     pressanykey();
@@ -123,8 +129,6 @@ static void htdbm_terminate(htdbm_t *htdbm)
         apr_dbm_close(htdbm->dbm);
     htdbm->dbm = NULL;
 }
-
-static htdbm_t *h;
 
 static void htdbm_interrupted(void)
 {
@@ -219,8 +223,8 @@ static apr_status_t htdbm_del(htdbm_t *htdbm)
 static apr_status_t htdbm_verify(htdbm_t *htdbm)
 {
     apr_datum_t key, val;
-    char *pwd;
     char *rec, *cmnt;
+    apr_status_t rv;
 
     key.dptr = htdbm->username;
     key.dsize = strlen(htdbm->username);
@@ -229,12 +233,14 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
     if (apr_dbm_fetch(htdbm->dbm, key, &val) != APR_SUCCESS)
         return APR_ENOENT;
     rec = apr_pstrndup(htdbm->pool, val.dptr, val.dsize);
+    apr_dbm_freedatum(htdbm->dbm, val);
     cmnt = strchr(rec, ':');
-    if (cmnt)
-        pwd = apr_pstrndup(htdbm->pool, rec, cmnt - rec);
-    else
-        pwd = apr_pstrdup(htdbm->pool, rec);
-    return apr_password_validate(htdbm->userpass, pwd);
+    if (cmnt) {
+        *cmnt = '\0';
+    }
+    rv = apr_password_validate(htdbm->userpass, rec);
+    secure_zero(rec, strlen(rec));
+    return rv;
 }
 
 static apr_status_t htdbm_list(htdbm_t *htdbm)
@@ -273,22 +279,43 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
     return APR_SUCCESS;
 }
 
-static void to64(char *s, unsigned long v, int n)
+static void secure_zero(void *p, size_t len)
 {
-    static unsigned char itoa64[] =         /* 0 ... 63 => ASCII - 64 */
-    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    while (--n >= 0) {
-        *s++ = itoa64[v&0x3f];
-        v >>= 6;
+    volatile unsigned char *vp = (volatile unsigned char *)p;
+    while (len--) {
+        *vp++ = 0;
     }
+}
+
+static apr_status_t generate_salt(char *s, size_t size)
+{
+    static const unsigned char tbl[] =
+        "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    unsigned char rnd[32];
+    size_t i;
+    apr_status_t rv;
+
+    if (size > sizeof(rnd)) {
+        return APR_EINVAL;
+    }
+    rv = apr_generate_random_bytes(rnd, size);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    for (i = 0; i < size; ++i) {
+        s[i] = tbl[rnd[i] & 63];
+    }
+    secure_zero(rnd, sizeof(rnd));
+    return APR_SUCCESS;
 }
 
 static apr_status_t htdbm_make(htdbm_t *htdbm)
 {
     char cpw[MAX_STRING_LEN];
     char salt[9];
+    apr_status_t rv;
 
+    memset(cpw, '\0', sizeof(cpw));
     switch (htdbm->alg) {
         case ALG_APSHA:
             /* XXX cpw >= 28 + strlen(sha1) chars - fixed len SHA */
@@ -296,11 +323,15 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
         break;
 
         case ALG_APMD5:
-            (void) srand((int) time((time_t *) NULL));
-            to64(&salt[0], rand(), 8);
+            if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+                fprintf(stderr, "Unable to generate random salt\n");
+                goto error;
+            }
             salt[8] = '\0';
-            apr_md5_encode((const char *)htdbm->userpass, (const char *)salt,
-                            cpw, sizeof(cpw));
+            rv = apr_md5_encode(htdbm->userpass, salt, cpw, sizeof(cpw));
+            if (rv != APR_SUCCESS) {
+                goto error;
+            }
         break;
         case ALG_PLAIN:
             /* XXX this len limitation is not in sync with any HTTPd len. */
@@ -311,18 +342,35 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
 #endif
         break;
 #if (!(defined(WIN32) || defined(TPF) || defined(NETWARE)))
-        case ALG_CRYPT:
-            (void) srand((int) time((time_t *) NULL));
-            to64(&salt[0], rand(), 8);
+        case ALG_CRYPT: {
+            const char *crypted;
+            if (generate_salt(&salt[0], 8) != APR_SUCCESS) {
+                fprintf(stderr, "Unable to generate random salt\n");
+                goto error;
+            }
             salt[8] = '\0';
-            apr_cpystrn(cpw, (char *)crypt(htdbm->userpass, salt), sizeof(cpw) - 1);
+            crypted = crypt(htdbm->userpass, salt);
+            if (!crypted) {
+                fprintf(stderr, "crypt() failed\n");
+                goto error;
+            }
+            apr_cpystrn(cpw, crypted, sizeof(cpw));
             fprintf(stderr, "CRYPT is now deprecated, use MD5 instead!\n");
+            break;
+        }
 #endif
         default:
         break;
     }
+    secure_zero(htdbm->userpass, strlen(htdbm->userpass));
     htdbm->userpass = apr_pstrdup(htdbm->pool, cpw);
+    secure_zero(cpw, sizeof(cpw));
     return APR_SUCCESS;
+
+error:
+    secure_zero(htdbm->userpass, strlen(htdbm->userpass));
+    secure_zero(cpw, sizeof(cpw));
+    return APR_EGENERAL;
 }
 
 static apr_status_t htdbm_valid_username(htdbm_t *htdbm)
@@ -491,12 +539,6 @@ int main(int argc, const char * const argv[])
         i--;
     else {
         h->filename = apr_pstrdup(h->pool, argv[i]);
-            if ((rv = htdbm_open(h)) != APR_SUCCESS) {
-            fprintf(stderr, "Error opening database %s\n", argv[i]);
-            apr_strerror(rv, errbuf, sizeof(errbuf));
-            fprintf(stderr,"%s\n",errbuf);
-            exit(ERR_FILEPERM);
-        }
     }
     if (need_user) {
         h->username = apr_pstrdup(pool, argv[i+1]);
@@ -507,27 +549,48 @@ int main(int argc, const char * const argv[])
         h->userpass = apr_pstrdup(pool, argv[i+2]);
 
     if (need_pwd) {
-        l = sizeof(pwc);
+        l = sizeof(pwi);
         if (apr_password_get("Enter password        : ", pwi, &l) != APR_SUCCESS) {
+            secure_zero(pwi, sizeof(pwi));
             fprintf(stderr, "Password too long\n");
             exit(ERR_OVERFLOW);
         }
         l = sizeof(pwc);
         if (apr_password_get("Re-type password      : ", pwc, &l) != APR_SUCCESS) {
+            secure_zero(pwi, sizeof(pwi));
+            secure_zero(pwc, sizeof(pwc));
             fprintf(stderr, "Password too long\n");
             exit(ERR_OVERFLOW);
         }
-        if (strcmp(pwi, pwc) != 0) {
+        rv = strcmp(pwi, pwc) == 0 ? APR_SUCCESS : APR_EGENERAL;
+        secure_zero(pwc, sizeof(pwc));
+        if (rv != APR_SUCCESS) {
+            secure_zero(pwi, sizeof(pwi));
             fprintf(stderr, "Password verification error\n");
             exit(ERR_PWMISMATCH);
         }
 
         h->userpass = apr_pstrdup(pool,  pwi);
+        secure_zero(pwi, sizeof(pwi));
     }
     if (need_cmnt && pwd_supplied)
         h->comment = apr_pstrdup(pool, argv[i+3]);
     else if (need_cmnt)
         h->comment = apr_pstrdup(pool, argv[i+2]);
+
+    if (cmd == HTDBM_MAKE || cmd == HTDBM_NOFILE) {
+        rv = htdbm_make(h);
+        if (rv != APR_SUCCESS) {
+            fprintf(stderr, "Unable to hash password: %s\n",
+                    apr_strerror(rv, errbuf, sizeof(errbuf)));
+            return ERR_FILEPERM;
+        }
+    }
+    if (need_file && (rv = htdbm_open(h)) != APR_SUCCESS) {
+        fprintf(stderr, "Error opening database %s: %s\n", h->filename,
+                apr_strerror(rv, errbuf, sizeof(errbuf)));
+        return ERR_FILEPERM;
+    }
 
     switch (cmd) {
         case HTDBM_VERIFY:
@@ -556,7 +619,6 @@ int main(int argc, const char * const argv[])
             htdbm_list(h);
             break;
         default:
-            htdbm_make(h);
             break;
 
     }

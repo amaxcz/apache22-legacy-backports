@@ -205,6 +205,7 @@ typedef STACK_OF(X509) X509_STACK_TYPE;
 #include <math.h>
 #if APR_HAVE_CTYPE_H
 #include <ctype.h>
+#include <errno.h>
 #endif
 #if APR_HAVE_LIMITS_H
 #include <limits.h>
@@ -461,34 +462,10 @@ static int ssl_rand_choosenum(int l, int h)
 
 static void ssl_rand_seed(void)
 {
-    int nDone = 0;
-    int n, l;
-    time_t t;
-    pid_t pid;
-    unsigned char stackdata[256];
-
-    /*
-     * seed in the current time (usually just 4 bytes)
-     */
-    t = time(NULL);
-    l = sizeof(time_t);
-    RAND_seed((unsigned char *)&t, l);
-    nDone += l;
-
-    /*
-     * seed in the current process id (usually just 4 bytes)
-     */
-    pid = getpid();
-    l = sizeof(pid_t);
-    RAND_seed((unsigned char *)&pid, l);
-    nDone += l;
-
-    /*
-     * seed in some current state of the run-time stack (128 bytes)
-     */
-    n = ssl_rand_choosenum(0, sizeof(stackdata)-128-1);
-    RAND_seed(stackdata+n, 128);
-    nDone += 128;
+    if (RAND_poll() != 1) {
+        BIO_printf(bio_err, "RAND_poll failed; refusing to start TLS request.\n");
+        exit(1);
+    }
 }
 
 static int ssl_print_connection_info(BIO *bio, SSL *ssl)
@@ -497,6 +474,10 @@ static int ssl_print_connection_info(BIO *bio, SSL *ssl)
     int alg_bits,bits;
 
     c = SSL_get_current_cipher(ssl);
+    if (!c) {
+        BIO_printf(bio, "No current cipher is available\n");
+        return 0;
+    }
     BIO_printf(bio,"Cipher Suite Protocol   :%s\n", SSL_CIPHER_get_version(c));
     BIO_printf(bio,"Cipher Suite Name       :%s\n",SSL_CIPHER_get_name(c));
 
@@ -520,16 +501,22 @@ static void ssl_print_cert_info(BIO *bio, X509 *cert)
     ASN1_UTCTIME_print(bio, X509_get_notAfter(cert));
     BIO_printf(bio,"\n");
 
-    BIO_printf(bio,"Public key is %d bits\n",
-               EVP_PKEY_bits(X509_get_pubkey(cert)));
+    {
+        EVP_PKEY *key = X509_get_pubkey(cert);
+        BIO_printf(bio, "Public key is %d bits\n",
+                   key ? EVP_PKEY_bits(key) : 0);
+        EVP_PKEY_free(key);
+    }
 
     dn = X509_get_issuer_name(cert);
-    X509_NAME_oneline(dn, buf, sizeof(buf));
-    BIO_printf(bio,"The issuer name is %s\n", buf);
+    if (dn && X509_NAME_oneline(dn, buf, sizeof(buf))) {
+        BIO_printf(bio,"The issuer name is %s\n", buf);
+    }
 
-    dn=X509_get_subject_name(cert);
-    X509_NAME_oneline(dn, buf, sizeof(buf));
-    BIO_printf(bio,"The subject name is %s\n", buf);
+    dn = X509_get_subject_name(cert);
+    if (dn && X509_NAME_oneline(dn, buf, sizeof(buf))) {
+        BIO_printf(bio,"The subject name is %s\n", buf);
+    }
 
     /* dump the extension list too */
     BIO_printf(bio, "Extension Count: %d\n", X509_get_ext_count(cert));
@@ -583,18 +570,31 @@ static void ssl_proceed_handshake(struct connection *c)
                 int sk_bits, pk_bits, swork;
 
                 ci = SSL_get_current_cipher(c->ssl);
+                if (!ci) {
+                    BIO_printf(bio_err, "SSL handshake completed without a cipher.\n");
+                    close_connection(c);
+                    do_next = 0;
+                    break;
+                }
                 sk_bits = SSL_CIPHER_get_bits(ci, &swork);
                 cert = SSL_get_peer_certificate(c->ssl);
-                if (cert)
-                    pk_bits = EVP_PKEY_bits(X509_get_pubkey(cert));
-                else
-                    pk_bits = 0;  /* Anon DH */
+                pk_bits = 0;  /* Anon DH or unavailable public key */
+                if (cert) {
+                    EVP_PKEY *key = X509_get_pubkey(cert);
+                    if (key) {
+                        pk_bits = EVP_PKEY_bits(key);
+                        EVP_PKEY_free(key);
+                    }
+                    X509_free(cert);
+                }
 
                 ssl_info = malloc(128);
-                apr_snprintf(ssl_info, 128, "%s,%s,%d,%d",
-                             SSL_CIPHER_get_version(ci),
-                             SSL_CIPHER_get_name(ci),
-                             pk_bits, sk_bits);
+                if (ssl_info) {
+                    apr_snprintf(ssl_info, 128, "%s,%s,%d,%d",
+                                 SSL_CIPHER_get_version(ci),
+                                 SSL_CIPHER_get_name(ci),
+                                 pk_bits, sk_bits);
+                }
             }
             write_request(c);
             do_next = 0;
@@ -647,8 +647,9 @@ static void write_request(struct connection * c)
             c->connect = tnow;
             c->rwrote = 0;
             c->rwrite = reqlen;
-            if (posting)
+            if (posting > 0)
                 c->rwrite += postlen;
+            l = c->rwrite;
         }
         else if (tnow > c->connect + aprtimeout) {
             printf("Send request timed out!\n");
@@ -1229,6 +1230,12 @@ static void start_connect(struct connection * c)
             remove_pollfd.desc_type = APR_POLL_SOCKET;
             remove_pollfd.desc.s = c->aprsock;
             apr_pollset_remove(readbits, &remove_pollfd);
+#ifdef USE_SSL
+            if (c->ssl) {
+                SSL_free(c->ssl);
+                c->ssl = NULL;
+            }
+#endif
             apr_socket_close(c->aprsock);
             err_conn++;
             if (bad++ > 10) {
@@ -1388,7 +1395,7 @@ static void read_connection(struct connection * c)
         apr_size_t space = CBUFFSIZE - c->cbx - 1; /* -1 allows for \0 term */
         int tocopy = (space < r) ? space : r;
 #ifdef NOT_ASCII
-        apr_size_t inbytes_left = space, outbytes_left = space;
+        apr_size_t inbytes_left = tocopy, outbytes_left = tocopy;
 
         status = apr_xlate_conv_buffer(from_ascii, buffer, &inbytes_left,
                            c->cbuff + c->cbx, &outbytes_left);
@@ -1398,7 +1405,7 @@ static void read_connection(struct connection * c)
             exit(1);
         }
 #else
-        memcpy(c->cbuff + c->cbx, buffer, space);
+        memcpy(c->cbuff + c->cbx, buffer, tocopy);
 #endif              /* NOT_ASCII */
         c->cbx += tocopy;
         space -= tocopy;
@@ -1427,6 +1434,12 @@ static void read_connection(struct connection * c)
                 remove_pollfd.desc_type = APR_POLL_SOCKET;
                 remove_pollfd.desc.s = c->aprsock;
                 apr_pollset_remove(readbits, &remove_pollfd);
+#ifdef USE_SSL
+                if (c->ssl) {
+                    SSL_free(c->ssl);
+                    c->ssl = NULL;
+                }
+#endif
                 apr_socket_close(c->aprsock);
                 err_response++;
                 if (bad++ > 10) {
@@ -1444,10 +1457,15 @@ static void read_connection(struct connection * c)
                 char *p, *q;
                 p = strstr(c->cbuff, "Server:");
                 q = servername;
-                if (p) {
-                    p += 8;
-                    while (*p > 32)
-                    *q++ = *p++;
+                if (p && p + 7 <= s) {
+                    p += 7;
+                    while (p < s && (*p == ' ' || *p == '\t')) {
+                        ++p;
+                    }
+                    while (p < s && (unsigned char)*p > 32
+                           && q < servername + sizeof(servername) - 1) {
+                        *q++ = *p++;
+                    }
                 }
                 *q = 0;
             }
@@ -1487,9 +1505,25 @@ static void read_connection(struct connection * c)
                 if (!cl)
                     cl = strstr(c->cbuff, "Content-length:");
                 if (cl) {
-                    c->keepalive = 1;
-                    /* response to HEAD doesn't have entity body */
-                    c->length = posting >= 0 ? atoi(cl + 16) : 0;
+                    char *end;
+                    apr_int64_t content_length;
+                    const char *value = cl + sizeof("Content-Length:") - 1;
+
+                    content_length = apr_strtoi64(value, &end, 10);
+                    while (*end == ' ' || *end == '\t') {
+                        ++end;
+                    }
+                    if (content_length < 0 || end == value ||
+                        (*end != '\r' && *end != '\n' && *end != '\0') ||
+                        (apr_uint64_t)content_length > (apr_uint64_t)(apr_size_t)-1) {
+                        c->keepalive = 0;
+                        c->length = 0;
+                    }
+                    else {
+                        c->keepalive = 1;
+                        /* response to HEAD doesn't have entity body */
+                        c->length = posting >= 0 ? (apr_size_t)content_length : 0;
+                    }
                 }
                 /* The response may not have a Content-Length header */
                 if (!cl) {
@@ -1577,8 +1611,13 @@ static void test(void)
     }
 
     con = calloc(concurrency, sizeof(struct connection));
-
     stats = calloc(requests, sizeof(struct data));
+    if (!con || !stats) {
+        fprintf(stderr, "ab: unable to allocate request state\n");
+        free(con);
+        free(stats);
+        exit(1);
+    }
 
     if ((status = apr_pollset_create(&readbits, concurrency, cntxt, 0)) != APR_SUCCESS) {
         apr_err("apr_pollset_create failed", status);
@@ -1979,23 +2018,47 @@ static int open_postfile(const char *pfile)
 
     rv = apr_file_info_get(&finfo, APR_FINFO_NORM, postfd);
     if (rv != APR_SUCCESS) {
+        apr_file_close(postfd);
         fprintf(stderr, "ab: Could not stat POST data file (%s): %s\n", pfile,
                 apr_strerror(rv, errmsg, sizeof errmsg));
         return rv;
     }
+    if (finfo.filetype != APR_REG) {
+        apr_file_close(postfd);
+        fprintf(stderr, "ab: POST data path is not a regular file (%s)\n", pfile);
+        return APR_EINVAL;
+    }
+    if (finfo.size < 0 || (apr_uint64_t)finfo.size > APR_SIZE_MAX) {
+        apr_file_close(postfd);
+        fprintf(stderr, "ab: POST data file is too large (%s)\n", pfile);
+        return APR_EINVAL;
+    }
     postlen = (apr_size_t)finfo.size;
-    postdata = malloc(postlen);
+    postdata = malloc(postlen ? postlen : 1);
     if (!postdata) {
+        apr_file_close(postfd);
         fprintf(stderr, "ab: Could not allocate POST data buffer\n");
         return APR_ENOMEM;
     }
     rv = apr_file_read_full(postfd, postdata, postlen, NULL);
     if (rv != APR_SUCCESS) {
+        apr_file_close(postfd);
+        free(postdata);
+        postdata = NULL;
+        postlen = 0;
         fprintf(stderr, "ab: Could not read POST data file: %s\n",
                 apr_strerror(rv, errmsg, sizeof errmsg));
         return rv;
     }
-    apr_file_close(postfd);
+    rv = apr_file_close(postfd);
+    if (rv != APR_SUCCESS) {
+        free(postdata);
+        postdata = NULL;
+        postlen = 0;
+        fprintf(stderr, "ab: Could not close POST data file: %s\n",
+                apr_strerror(rv, errmsg, sizeof errmsg));
+        return rv;
+    }
     return 0;
 }
 
@@ -2012,6 +2075,10 @@ int main(int argc, const char * const argv[])
     char c;
 #ifdef USE_SSL
     AB_SSL_METHOD_CONST SSL_METHOD *meth = SSLv23_client_method();
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    int ssl_min_proto = 0;
+    int ssl_max_proto = 0;
+#endif
 #endif
 
     /* table defaults  */
@@ -2093,7 +2160,7 @@ int main(int argc, const char * const argv[])
                 if (0 == (r = open_postfile(optarg))) {
                     posting = 1;
                 }
-                else if (postdata) {
+                else {
                     exit(r);
                 }
                 break;
@@ -2103,7 +2170,7 @@ int main(int argc, const char * const argv[])
                 if (0 == (r = open_postfile(optarg))) {
                     posting = 2;
                 }
-                else if (postdata) {
+                else {
                     exit(r);
                 }
                 break;
@@ -2119,7 +2186,7 @@ int main(int argc, const char * const argv[])
                                              * something */
                 break;
             case 'T':
-                strcpy(content_type, optarg);
+                apr_cpystrn(content_type, optarg, sizeof(content_type));
                 break;
             case 'C':
                 cookie = apr_pstrcat(cntxt, "Cookie: ", optarg, "\r\n", NULL);
@@ -2186,11 +2253,20 @@ int main(int argc, const char * const argv[])
                      * assume proxy-name[:port]
                      */
                     if ((p = strchr(optarg, ':'))) {
-                        *p = '\0';
-                        p++;
-                        proxyport = atoi(p);
+                        char *end;
+                        long port;
+
+                        *p++ = '\0';
+                        errno = 0;
+                        port = strtol(p, &end, 10);
+                        if (errno || !apr_isdigit((unsigned char)*p) || *end ||
+                            port <= 0 || port > 65535) {
+                            fprintf(stderr, "Invalid proxy port: %s\n", p);
+                            return 1;
+                        }
+                        proxyport = (apr_port_t)port;
                     }
-                    strcpy(proxyhost, optarg);
+                    apr_cpystrn(proxyhost, optarg, sizeof(proxyhost));
                     isproxy = 1;
                 }
                 break;
@@ -2217,23 +2293,46 @@ int main(int argc, const char * const argv[])
                     meth = SSLv23_client_method();
 #ifndef OPENSSL_NO_SSL2
                 } else if (strncasecmp(optarg, "SSL2", 4) == 0) {
-                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
-            meth = SSLv2_client_method();
+#if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
+                    meth = SSLv2_client_method();
 #else
-            meth = SSLv23_client_method();
+                    fprintf(stderr, "SSLv2 is not supported by this OpenSSL build\n");
+                    exit(1);
 #endif
 #endif
                 } else if (strncasecmp(optarg, "SSL3", 4) == 0) {
-                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
-            meth = SSLv3_client_method();
+#if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
+                    meth = SSLv3_client_method();
 #else
-            meth = SSLv23_client_method();
+                    fprintf(stderr, "SSLv3 is not supported by this OpenSSL build\n");
+                    exit(1);
 #endif
                 } else if (strncasecmp(optarg, "TLS1", 4) == 0) {
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
                     meth = TLSv1_client_method();
 #else
                     meth = TLS_client_method();
+                    if (strcasecmp(optarg, "TLS1.3") == 0) {
+#ifdef TLS1_3_VERSION
+                        ssl_min_proto = TLS1_3_VERSION;
+                        ssl_max_proto = TLS1_3_VERSION;
+#else
+                        fprintf(stderr, "TLSv1.3 is not supported by this OpenSSL build\n");
+                        exit(1);
+#endif
+                    } else if (strcasecmp(optarg, "TLS1.2") == 0) {
+                        ssl_min_proto = TLS1_2_VERSION;
+                        ssl_max_proto = TLS1_2_VERSION;
+                    } else if (strcasecmp(optarg, "TLS1.1") == 0) {
+                        ssl_min_proto = TLS1_1_VERSION;
+                        ssl_max_proto = TLS1_1_VERSION;
+                    } else if (strcasecmp(optarg, "TLS1") == 0) {
+                        ssl_min_proto = TLS1_VERSION;
+                        ssl_max_proto = TLS1_VERSION;
+                    } else {
+                        fprintf(stderr, "Invalid TLS protocol [%s]\n", optarg);
+                        exit(1);
+                    }
 #endif
                 }
                 break;
@@ -2251,8 +2350,8 @@ int main(int argc, const char * const argv[])
         usage(argv[0]);
     }
 
-    if ((concurrency < 0) || (concurrency > MAX_CONCURRENCY)) {
-        fprintf(stderr, "%s: Invalid Concurrency [Range 0..%d]\n",
+    if ((concurrency < 1) || (concurrency > MAX_CONCURRENCY)) {
+        fprintf(stderr, "%s: Invalid Concurrency [Range 1..%d]\n",
                 argv[0], MAX_CONCURRENCY);
         usage(argv[0]);
     }
@@ -2292,6 +2391,22 @@ int main(int argc, const char * const argv[])
         ERR_print_errors(bio_err);
         exit(1);
     }
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (ssl_min_proto != 0) {
+        if (!SSL_CTX_set_min_proto_version(ssl_ctx, ssl_min_proto)) {
+            BIO_printf(bio_err, "Could not set min SSL protocol version.\n");
+            ERR_print_errors(bio_err);
+            exit(1);
+        }
+    }
+    if (ssl_max_proto != 0) {
+        if (!SSL_CTX_set_max_proto_version(ssl_ctx, ssl_max_proto)) {
+            BIO_printf(bio_err, "Could not set max SSL protocol version.\n");
+            ERR_print_errors(bio_err);
+            exit(1);
+        }
+    }
+#endif
     SSL_CTX_set_options(ssl_ctx, SSL_OP_ALL);
     if (ssl_cipher != NULL) {
         if (!SSL_CTX_set_cipher_list(ssl_ctx, ssl_cipher)) {

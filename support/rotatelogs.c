@@ -95,7 +95,7 @@ static void usage(const char *argv0, const char *reason)
     exit(1);
 }
 
-static int get_now(int use_localtime, int utc_offset)
+static apr_int64_t get_now(int use_localtime, apr_int64_t utc_offset)
 {
     apr_time_t tNow = apr_time_now();
     if (use_localtime) {
@@ -104,23 +104,26 @@ static int get_now(int use_localtime, int utc_offset)
          * savings time.
          */
         apr_time_exp_t lt;
-        apr_time_exp_lt(&lt, tNow);
+        if (apr_time_exp_lt(&lt, tNow) != APR_SUCCESS) {
+            fprintf(stderr, "rotatelogs: could not determine local time\n");
+            exit(2);
+        }
         utc_offset = lt.tm_gmtoff;
     }
-    return (int)apr_time_sec(tNow) + utc_offset;
+    return apr_time_sec(tNow) + utc_offset;
 }
 
 int main (int argc, const char * const argv[])
 {
     char buf[BUFSIZE], buf2[MAX_PATH], errbuf[ERRMSGSZ];
-    int tLogEnd = 0, tRotation = 0, utc_offset = 0;
-    unsigned int sRotation = 0;
-    int nMessCount = 0;
+    apr_int64_t tLogEnd = 0, tRotation = 0, utc_offset = 0;
+    apr_off_t sRotation = 0;
+    apr_uint64_t nMessCount = 0;
     apr_size_t nRead, nWrite;
     int use_strftime = 0;
     int use_localtime = 0;
     int bypass_io = 0;
-    int now = 0;
+    apr_int64_t now = 0;
     const char *szLogRoot;
     apr_file_t *f_stdin, *nLogFD = NULL, *nLogFDprev = NULL;
     apr_pool_t *pool;
@@ -135,7 +138,10 @@ int main (int argc, const char * const argv[])
     apr_app_initialize(&argc, &argv, NULL);
     atexit(apr_terminate);
 
-    apr_pool_create(&pool, NULL);
+    if (apr_pool_create(&pool, NULL) != APR_SUCCESS) {
+        fprintf(stderr, "rotatelogs: could not create memory pool\n");
+        return 2;
+    }
     apr_getopt_init(&opt, pool, argc, argv);
     while ((rv = apr_getopt(opt, "lf", &c, &optarg)) == APR_SUCCESS) {
         switch (c) {
@@ -161,25 +167,45 @@ int main (int argc, const char * const argv[])
     ptr = strchr(argv[opt->ind], 'M');
     if (ptr) { /* rotation based on file size */
         if (*(ptr+1) == '\0') {
-            sRotation = atoi(argv[opt->ind]) * 1048576;
+            char *endp = NULL;
+            apr_int64_t mval;
+            errno = 0;
+            mval = apr_strtoi64(argv[opt->ind], &endp, 10);
+            if (errno == 0 && endp == ptr && mval > 0 &&
+                mval <= APR_INT64_C(0x7fffffffffffffff) / 1048576) {
+                sRotation = (apr_off_t)(mval * 1048576);
+            }
         }
         if (sRotation == 0) {
             usage(argv[0], "Invalid rotation size parameter");
         }
     }
     else { /* rotation based on elapsed time */
-        tRotation = atoi(argv[opt->ind]);
-        if (tRotation <= 0) {
+        char *endp = NULL;
+        apr_int64_t val;
+        errno = 0;
+        val = apr_strtoi64(argv[opt->ind], &endp, 10);
+        if (errno != 0 || endp == argv[opt->ind] || *endp != '\0'
+            || val <= 0 || val > APR_INT32_MAX) {
             usage(argv[0], "Invalid rotation time parameter");
         }
+        tRotation = (int)val;
     }
     opt->ind++;
 
     if (opt->ind < argc) { /* have UTC offset */
+        char *endp = NULL;
+        apr_int64_t uval;
         if (use_localtime) {
             usage(argv[0], "UTC offset parameter is not valid with -l");
         }
-        utc_offset = atoi(argv[opt->ind]) * 60;
+        errno = 0;
+        uval = apr_strtoi64(argv[opt->ind], &endp, 10);
+        if (errno != 0 || endp == argv[opt->ind] || *endp != '\0' ||
+            uval < -1440 || uval > 1440) {
+            usage(argv[0], "Invalid UTC offset parameter");
+        }
+        utc_offset = uval * 60;
     }
 
     use_strftime = (strchr(szLogRoot, '%') != NULL);
@@ -229,7 +255,7 @@ int main (int argc, const char * const argv[])
         }
 
         if (nLogFD == NULL) {
-            int tLogStart;
+            apr_int64_t tLogStart;
             apr_status_t rv;
 
             if (tRotation) {
@@ -242,17 +268,32 @@ int main (int argc, const char * const argv[])
             if (use_strftime) {
                 apr_time_t tNow = apr_time_from_sec(tLogStart);
                 apr_time_exp_t e;
-                apr_size_t rs;
+                apr_size_t rs = 0;
 
-                apr_time_exp_gmt(&e, tNow);
-                apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e);
+                buf2[0] = '\0';
+                if (apr_time_exp_gmt(&e, tNow) != APR_SUCCESS ||
+                    apr_strftime(buf2, &rs, sizeof(buf2), szLogRoot, &e) != APR_SUCCESS ||
+                    rs == 0) {
+                    fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
+                            (int)sizeof(buf2));
+                    exit(2);
+                }
             }
             else {
-                apr_snprintf(buf2, sizeof(buf2), "%s.%010d", szLogRoot, tLogStart);
+                int n = apr_snprintf(buf2, sizeof(buf2), "%s.%010" APR_INT64_T_FMT,
+                                     szLogRoot, tLogStart);
+                if (n < 0 || (apr_size_t)n >= sizeof(buf2) - 1) {
+                    fprintf(stderr, "rotatelogs: formatted path exceeds %d bytes\n",
+                            (int)sizeof(buf2));
+                    exit(2);
+                }
             }
             tLogEnd = tLogStart + tRotation;
             pfile_prev = pfile;
-            apr_pool_create(&pfile, pool);
+            if (apr_pool_create(&pfile, pool) != APR_SUCCESS) {
+                fprintf(stderr, "rotatelogs: could not create log file pool\n");
+                return 2;
+            }
             rv = apr_file_open(&nLogFD, buf2, APR_WRITE | APR_CREATE | APR_APPEND,
                                APR_OS_DEFAULT, pfile);
             if (rv != APR_SUCCESS) {
@@ -275,7 +316,7 @@ int main (int argc, const char * const argv[])
                      * in case it occurs several times. */
                     apr_snprintf(errbuf, sizeof errbuf,
                                  "Resetting log file due to error opening "
-                                 "new log file, %10d messages lost: %-25.25s\n",
+                                 "new log file, %20" APR_UINT64_T_FMT " messages lost: %-25.25s\n",
                                  nMessCount, error);
                     nWrite = strlen(errbuf);
                     apr_file_trunc(nLogFD, 0);
@@ -323,7 +364,7 @@ int main (int argc, const char * const argv[])
                 nMessCount++;
                 apr_snprintf(errbuf, sizeof errbuf,
                              "Error %d writing to log file at offset %" APR_OFF_T_FMT ". "
-                             "%10d messages lost (%s)\n",
+                             "%20" APR_UINT64_T_FMT " messages lost (%s)\n",
                              rv, cur_offset, nMessCount, strerrbuf);
                 nWrite = strlen(errbuf);
                 apr_file_trunc(nLogFD, 0);

@@ -97,6 +97,7 @@ static void stats(FILE *output);
 
 /* number of buckets in cache hash apr_table_t */
 #define BUCKETS 256
+#define BUCKET_LIMIT 16
 
 /*
  * struct nsrec - record of nameservice for cache linked list
@@ -146,37 +147,47 @@ static char *line = NULL;
 
 static void cgethost (struct in_addr ipnum, char *string, int check)
 {
-    struct nsrec **current, *new;
+    struct nsrec **head, **current, **last = NULL, *new;
     struct hostent *hostdata;
     char *name;
+    int count = 0;
 
-    current = &nscache[((ipnum.s_addr + (ipnum.s_addr >> 8) +
+    head = &nscache[((ipnum.s_addr + (ipnum.s_addr >> 8) +
                          (ipnum.s_addr >> 16) + (ipnum.s_addr >> 24)) % BUCKETS)];
 
-    while (*current != NULL && ipnum.s_addr != (*current)->ipnum.s_addr)
+    current = head;
+    while (*current != NULL && ipnum.s_addr != (*current)->ipnum.s_addr) {
+        last = current;
         current = &(*current)->next;
+        ++count;
+    }
 
     if (*current == NULL) {
-        cachesize++;
-        new = (struct nsrec *) malloc(sizeof(struct nsrec));
+        if (count == BUCKET_LIMIT) {
+            new = *last;
+            *last = NULL;
+            free(new->hostname);
+        }
+        else {
+            new = malloc(sizeof(*new));
+            ++cachesize;
+        }
         if (new == NULL) {
             perror("malloc");
             fprintf(stderr, "Insufficient memory\n");
             exit(1);
         }
-        *current = new;
-        new->next = NULL;
-
         new->ipnum = ipnum;
 
         hostdata = gethostbyaddr((const char *) &ipnum, sizeof(struct in_addr),
                                  AF_INET);
         if (hostdata == NULL) {
-            if (h_errno > MAX_ERR)
-                errors[UNKNOWN_ERR]++;
-            else
-                errors[h_errno]++;
-            new->noname = h_errno;
+            int error = h_errno;
+            if (error <= 0 || error > MAX_ERR) {
+                error = UNKNOWN_ERR;
+            }
+            errors[error]++;
+            new->noname = error;
             name = strdup(inet_ntoa(ipnum));
         }
         else {
@@ -215,11 +226,16 @@ static void cgethost (struct in_addr ipnum, char *string, int check)
             exit(1);
         }
     }
-    else
-        cachehits++;
+    else {
+        ++cachehits;
+        new = *current;
+        *current = new->next;
+    }
+    new->next = *head;
+    *head = new;
 
     /* size of string == MAXDNAME +1 */
-    strncpy(string, (*current)->hostname, MAXDNAME);
+    strncpy(string, new->hostname, MAXDNAME);
     string[MAXDNAME] = '\0';
 }
 
@@ -381,5 +397,18 @@ int main (int argc, char *argv[])
         fclose(fp);
     }
 
-    return (0);
+    for (i = 0; i < BUCKETS; ++i) {
+        struct nsrec *entry = nscache[i];
+        while (entry) {
+            struct nsrec *next = entry->next;
+            free(entry->hostname);
+            free(entry);
+            entry = next;
+        }
+    }
+    free(line);
+    if (ferror(stdin) || fflush(stdout) == EOF) {
+        return 1;
+    }
+    return 0;
 }

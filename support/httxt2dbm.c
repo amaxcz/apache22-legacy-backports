@@ -109,16 +109,27 @@ static void usage(void)
 
 static apr_status_t to_dbm(apr_dbm_t *dbm, apr_file_t *fp, apr_pool_t *pool)
 {
-    apr_status_t rv = APR_SUCCESS;
-    char line[REWRITE_MAX_TXT_MAP_LINE + 1]; /* +1 for \0 */
+    apr_status_t rv;
+    char line[REWRITE_MAX_TXT_MAP_LINE + 2]; /* room for LF and NUL */
     apr_datum_t dbmkey;
     apr_datum_t dbmval;
     apr_pool_t* p;
 
-    apr_pool_create(&p, pool);
+    rv = apr_pool_create(&p, pool);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
 
-    while (apr_file_gets(line, sizeof(line), fp) == APR_SUCCESS) {
+    while ((rv = apr_file_gets(line, sizeof(line), fp)) == APR_SUCCESS) {
         char *c, *value;
+        apr_size_t length = strlen(line);
+
+        if (length == sizeof(line) - 1 && line[length - 1] != '\n') {
+            apr_file_printf(errfile, "Input line exceeds %d bytes."NL,
+                            REWRITE_MAX_TXT_MAP_LINE);
+            rv = APR_EINVAL;
+            break;
+        }
 
         if (*line == '#' || apr_isspace(*line)) {
             continue;
@@ -154,7 +165,7 @@ static apr_status_t to_dbm(apr_dbm_t *dbm, apr_file_t *fp, apr_pool_t *pool)
         }
 
         dbmval.dptr = apr_pstrmemdup(p, value,  c - value);
-        dbmval.dsize = (c - line);
+        dbmval.dsize = (c - value);
 
         if (verbose) {
             apr_file_printf(errfile, "    '%s' -> '%s'"NL,
@@ -170,7 +181,8 @@ static apr_status_t to_dbm(apr_dbm_t *dbm, apr_file_t *fp, apr_pool_t *pool)
         }
     }
 
-    return rv;
+    apr_pool_destroy(p);
+    return APR_STATUS_IS_EOF(rv) ? APR_SUCCESS : rv;
 }
 
 int main(int argc, const char *const argv[])
