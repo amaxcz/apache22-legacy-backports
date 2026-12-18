@@ -431,9 +431,14 @@ static dav_error * dav_fs_copymove_file(
     status = apr_file_close(outf);
     apr_file_close(inf);
     if (status != APR_SUCCESS) {
-        if (is_move) {
-            /* Keep the source in place unless the destination was closed. */
-            apr_file_remove(dst, p);
+        apr_status_t remove_status = apr_file_remove(dst, p);
+        if (remove_status != APR_SUCCESS &&
+            !APR_STATUS_IS_ENOENT(remove_status)) {
+            return dav_push_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
+                                  "Could not remove incomplete destination "
+                                  "after close failure",
+                                  dav_new_error(p, MAP_IO2HTTP(status), 0,
+                                                "Could not close output file"));
         }
         return dav_new_error(p, MAP_IO2HTTP(status), 0,
                              "Could not close output file");

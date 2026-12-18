@@ -19,6 +19,7 @@
 #include "mod_cache.h"
 
 #include <ap_provider.h>
+#include <errno.h>
 
 /* -------------------------------------------------------------- */
 
@@ -180,6 +181,28 @@ CACHE_DECLARE(cache_provider_list *)ap_cache_get_providers(request_rec *r,
 }
 
 
+static apr_time_t nonnegative_time_delta(apr_time_t later, apr_time_t earlier)
+{
+    if (later <= earlier) {
+        return 0;
+    }
+    if (earlier < 0 && later > APR_INT64_MAX + earlier) {
+        return APR_INT64_MAX;
+    }
+    return later - earlier;
+}
+
+static apr_time_t saturating_time_add(apr_time_t a, apr_time_t b)
+{
+    if (a < 0) {
+        a = 0;
+    }
+    if (b < 0) {
+        b = 0;
+    }
+    return a > APR_INT64_MAX - b ? APR_INT64_MAX : a + b;
+}
+
 /* do a HTTP/1.1 age calculation */
 CACHE_DECLARE(apr_int64_t) ap_cache_current_age(cache_info *info,
                                                 const apr_time_t age_value,
@@ -189,16 +212,25 @@ CACHE_DECLARE(apr_int64_t) ap_cache_current_age(cache_info *info,
                corrected_initial_age, resident_time, current_age,
                age_value_usec;
 
-    age_value_usec = apr_time_from_sec(age_value);
+    if (age_value <= 0) {
+        age_value_usec = 0;
+    }
+    else if (age_value > APR_INT64_MAX / APR_USEC_PER_SEC) {
+        age_value_usec = APR_INT64_MAX;
+    }
+    else {
+        age_value_usec = age_value * APR_USEC_PER_SEC;
+    }
 
-    /* Perform an HTTP/1.1 age calculation. (RFC2616 13.2.3) */
-
-    apparent_age = MAX(0, info->response_time - info->date);
+    /* Perform an HTTP/1.1 age calculation (RFC 2616 13.2.3). */
+    apparent_age = nonnegative_time_delta(info->response_time, info->date);
     corrected_received_age = MAX(apparent_age, age_value_usec);
-    response_delay = info->response_time - info->request_time;
-    corrected_initial_age = corrected_received_age + response_delay;
-    resident_time = now - info->response_time;
-    current_age = corrected_initial_age + resident_time;
+    response_delay = nonnegative_time_delta(info->response_time,
+                                            info->request_time);
+    corrected_initial_age = saturating_time_add(corrected_received_age,
+                                                response_delay);
+    resident_time = nonnegative_time_delta(now, info->response_time);
+    current_age = saturating_time_add(corrected_initial_age, resident_time);
 
     return apr_time_sec(current_age);
 }
@@ -530,7 +562,25 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     }
 
     if ((agestr = apr_table_get(h->resp_hdrs, "Age"))) {
-        age_c = apr_atoi64(agestr);
+        const char *agep = agestr;
+        char *age_end;
+        apr_int64_t parsed_age;
+
+        while (*agep == ' ' || *agep == '\t') {
+            ++agep;
+        }
+        errno = 0;
+        parsed_age = apr_strtoi64(agep, &age_end, 10);
+        while (*age_end == ' ' || *age_end == '\t') {
+            ++age_end;
+        }
+        if (errno || !apr_isdigit((unsigned char)*agep)
+            || age_end == agep || *age_end || parsed_age < 0) {
+            age_c = APR_INT64_MAX / APR_USEC_PER_SEC;
+        }
+        else {
+            age_c = parsed_age;
+        }
     }
 
     /* calculate age of object */

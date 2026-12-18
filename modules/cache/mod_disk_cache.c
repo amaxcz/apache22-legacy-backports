@@ -906,6 +906,7 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
     disk_cache_info_t disk_info;
     struct iovec iov[2];
 
+    memset(&disk_info, 0, sizeof(disk_info));
     /* This is flaky... we need to manage the cache_info differently */
     h->cache_obj->info = *info;
 

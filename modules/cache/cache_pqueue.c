@@ -189,7 +189,13 @@ void cache_pq_change_priority(cache_pqueue_t *q,
 {
     apr_ssize_t posn;
 
+    if (!q || !d || !q->get || !q->pri || !q->set || !q->d) {
+        return;
+    }
     posn = q->get(d);
+    if (posn <= 0 || posn >= q->size || q->d[posn] != d) {
+        return;
+    }
     if (new_priority > old_priority)
         cache_pq_bubble_up(q, posn);
     else

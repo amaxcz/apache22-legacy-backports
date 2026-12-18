@@ -365,9 +365,10 @@ static int dav_error_response_destroy_subreq(request_rec *r,
 
 static int dav_handle_err_destroy_subreq(request_rec *r,
                                          request_rec *subreq,
-                                         dav_error *err)
+                                         dav_error *err,
+                                         dav_response *response)
 {
-    int result = dav_handle_err(r, err, NULL);
+    int result = dav_handle_err(r, err, response);
     ap_destroy_sub_req(subreq);
     return result;
 }
@@ -2700,38 +2701,39 @@ static int dav_method_copymove(request_rec *r, int is_move)
     err = dav_get_resource(lookup.rnew, 0 /* label_allowed */,
                            0 /* use_checked_in */, &resnew);
     if (err != NULL)
-        return dav_handle_err_destroy_subreq(r, lookup.rnew, err);
+        return dav_handle_err_destroy_subreq(r, lookup.rnew, err, NULL);
 
     /* are the two resources handled by the same repository? */
     if (resource->hooks != resnew->hooks) {
         /* ### this message exposes some backend config, but screw it... */
-        return dav_error_response(r, HTTP_BAD_GATEWAY,
-                                  "Destination URI is handled by a "
-                                  "different repository than the source URI. "
-                                  "MOVE or COPY between repositories is "
-                                  "not possible.");
+        return dav_error_response_destroy_subreq(
+            r, lookup.rnew, HTTP_BAD_GATEWAY,
+            "Destination URI is handled by a different repository than the "
+            "source URI. MOVE or COPY between repositories is not possible.");
     }
 
     /* get and parse the overwrite header value */
     if ((overwrite = dav_get_overwrite(r)) < 0) {
         /* dav_get_overwrite() supplies additional information for the
          * default message. */
+        ap_destroy_sub_req(lookup.rnew);
         return HTTP_BAD_REQUEST;
     }
 
     /* quick failure test: if dest exists and overwrite is false. */
     if (resnew->exists && !overwrite) {
         /* Supply some text for the error response body. */
-        return dav_error_response(r, HTTP_PRECONDITION_FAILED,
-                                  "Destination is not empty and "
-                                  "Overwrite is not \"T\"");
+        return dav_error_response_destroy_subreq(
+            r, lookup.rnew, HTTP_PRECONDITION_FAILED,
+            "Destination is not empty and Overwrite is not \"T\"");
     }
 
     /* are the source and destination the same? */
     if ((*resource->hooks->is_same_resource)(resource, resnew)) {
         /* Supply some text for the error response body. */
-        return dav_error_response(r, HTTP_FORBIDDEN,
-                                  "Source and Destination URIs are the same.");
+        return dav_error_response_destroy_subreq(
+            r, lookup.rnew, HTTP_FORBIDDEN,
+            "Source and Destination URIs are the same.");
 
     }
 
@@ -2741,18 +2743,21 @@ static int dav_method_copymove(request_rec *r, int is_move)
     if ((depth = dav_get_depth(r, DAV_INFINITY)) < 0) {
         /* dav_get_depth() supplies additional information for the
          * default message. */
+        ap_destroy_sub_req(lookup.rnew);
         return HTTP_BAD_REQUEST;
     }
     if (depth == 1) {
         /* This supplies additional information for the default message. */
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Depth must be \"0\" or \"infinity\" for COPY or MOVE.");
+        ap_destroy_sub_req(lookup.rnew);
         return HTTP_BAD_REQUEST;
     }
     if (is_move && is_dir && depth != DAV_INFINITY) {
         /* This supplies additional information for the default message. */
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "Depth must be \"infinity\" when moving a collection.");
+        ap_destroy_sub_req(lookup.rnew);
         return HTTP_BAD_REQUEST;
     }
 
@@ -2782,7 +2787,8 @@ static int dav_method_copymove(request_rec *r, int is_move)
                                           "(e.g. locks).",
                                           ap_escape_html(r->pool, r->uri)),
                              err);
-        return dav_handle_err(r, err, multi_response);
+        return dav_handle_err_destroy_subreq(r, lookup.rnew, err,
+                                            multi_response);
     }
 
     /*
@@ -2806,16 +2812,17 @@ static int dav_method_copymove(request_rec *r, int is_move)
                                           "destination (e.g. locks).",
                                           ap_escape_html(r->pool, r->uri)),
                              err);
-        return dav_handle_err(r, err, multi_response);
+        return dav_handle_err_destroy_subreq(r, lookup.rnew, err,
+                                            multi_response);
     }
 
     if (is_dir
         && depth == DAV_INFINITY
         && (*resource->hooks->is_parent_resource)(resource, resnew)) {
         /* Supply some text for the error response body. */
-        return dav_error_response(r, HTTP_FORBIDDEN,
-                                  "Source collection contains the "
-                                  "Destination.");
+        return dav_error_response_destroy_subreq(
+            r, lookup.rnew, HTTP_FORBIDDEN,
+            "Source collection contains the Destination.");
 
     }
     if (is_dir
@@ -2827,19 +2834,21 @@ static int dav_method_copymove(request_rec *r, int is_move)
          */
 
         /* Supply some text for the error response body. */
-        return dav_error_response(r, HTTP_FORBIDDEN,
-                                  "Destination collection contains the Source "
-                                  "and Overwrite has been specified.");
+        return dav_error_response_destroy_subreq(
+            r, lookup.rnew, HTTP_FORBIDDEN,
+            "Destination collection contains the Source and Overwrite has "
+            "been specified.");
     }
 
     /* ### for now, we don't need anything in the body */
     if ((result = ap_discard_request_body(r)) != OK) {
+        ap_destroy_sub_req(lookup.rnew);
         return result;
     }
 
     if ((err = dav_open_lockdb(r, 0, &lockdb)) != NULL) {
         /* ### add a higher-level description? */
-        return dav_handle_err(r, err, NULL);
+        return dav_handle_err_destroy_subreq(r, lookup.rnew, err, NULL);
     }
 
     /* remove any locks from the old resources */
@@ -2867,7 +2876,7 @@ static int dav_method_copymove(request_rec *r, int is_move)
                 (*lockdb->hooks->close_lockdb)(lockdb);
 
             /* ### add a higher-level description? */
-            return dav_handle_err(r, err, NULL);
+            return dav_handle_err_destroy_subreq(r, lookup.rnew, err, NULL);
         }
     }
 
@@ -2912,7 +2921,7 @@ static int dav_method_copymove(request_rec *r, int is_move)
                 (*lockdb->hooks->close_lockdb)(lockdb);
 
             /* ### add a higher-level description? */
-            return dav_handle_err(r, err, NULL);
+            return dav_handle_err_destroy_subreq(r, lookup.rnew, err, NULL);
         }
     }
 
@@ -2965,7 +2974,8 @@ static int dav_method_copymove(request_rec *r, int is_move)
                                           "Could not MOVE/COPY %s.",
                                           ap_escape_html(r->pool, r->uri)),
                              err);
-        return dav_handle_err(r, err, multi_response);
+        return dav_handle_err_destroy_subreq(r, lookup.rnew, err,
+                                            multi_response);
     }
 
     /* check for errors from auto-versioning */
@@ -3003,13 +3013,15 @@ static int dav_method_copymove(request_rec *r, int is_move)
                                  "was a problem updating the lock "
                                  "information.",
                                  err);
-            return dav_handle_err(r, err, NULL);
+            return dav_handle_err_destroy_subreq(r, lookup.rnew, err, NULL);
         }
     }
 
     /* return an appropriate response (HTTP_CREATED or HTTP_NO_CONTENT) */
-    return dav_created(r, lookup.rnew->uri, "Destination",
-                       resnew_state == DAV_RESOURCE_EXISTS);
+    result = dav_created(r, lookup.rnew->uri, "Destination",
+                          resnew_state == DAV_RESOURCE_EXISTS);
+    ap_destroy_sub_req(lookup.rnew);
+    return result;
 }
 
 /* dav_method_lock:  Handler to implement the DAV LOCK method
