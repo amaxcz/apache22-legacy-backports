@@ -389,6 +389,8 @@ typedef struct {
     } reneg_state;
     
     server_rec *server;
+    int client_cert_expected;
+    int initial_handshake_done;
 } SSLConnRec;
 
 typedef struct {
