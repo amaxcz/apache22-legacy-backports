@@ -190,6 +190,7 @@
 #ifndef REWRITE_PRG_MAP_BUF
 #define REWRITE_PRG_MAP_BUF 1024
 #endif
+#define REWRITE_PRG_MAP_MAX_OUTPUT (1024 * 1024)
 
 /* for better readbility */
 #define LEFT_CURLY  '{'
@@ -377,9 +378,6 @@ static cache *cachep;
 
 /* whether proxy module is available or not */
 static int proxy_available;
-
-/* whether random seed can be reaped */
-static int rewrite_rand_init_done = 0;
 
 /* Locks/Mutexes */
 static const char *lockname;
@@ -1177,18 +1175,18 @@ static char *select_random_value_part(request_rec *r, char *value)
     }
 
     if (n > 1) {
-        /* initialize random generator
-         *
-         * XXX: Probably this should be wrapped into a thread mutex,
-         * shouldn't it? Is it worth the effort?
-         */
-        if (!rewrite_rand_init_done) {
-            srand((unsigned)(getpid()));
-            rewrite_rand_init_done = 1;
+        apr_uint32_t random_value;
+        apr_status_t rv = apr_generate_random_bytes(
+                              (unsigned char *)&random_value,
+                              sizeof(random_value));
+        if (rv != APR_SUCCESS) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                          "mod_rewrite: random map selection failed");
+            return NULL;
         }
 
-        /* select a random subvalue */
-        n = (int)(((double)(rand() % RAND_MAX) / RAND_MAX) * n + 1);
+        /* Select a value without shared mutable PRNG state. */
+        n = random_value % n + 1;
 
         /* extract it from the whole string */
         while (--n && (value = ap_strchr(value, '|')) != NULL) {
@@ -1399,8 +1397,8 @@ static char *lookup_map_dbmfile(request_rec *r, const char *file,
     return value;
 }
 
-static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
-                                apr_file_t *fpout, char *key)
+static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
+                                char *key)
 {
     char *buf;
     char c;
@@ -1409,7 +1407,12 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
     const char *eol = APR_EOL_STR;
     apr_size_t eolc = 0;
     int found_nl = 0;
+    int lock_held = 0;
+    int disable_map = 0;
+    int io_error = 0;
     result_list *buflist = NULL, *curbuf = NULL;
+    apr_file_t *fpin = map->fpin;
+    apr_file_t *fpout = map->fpout;
 
 #ifndef NO_WRITEV
     struct iovec iova[2];
@@ -1439,14 +1442,15 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
                           "failed");
             return NULL; /* Maybe this should be fatal? */
         }
+        lock_held = 1;
     }
 
     /* write out the request key */
 #ifdef NO_WRITEV
-    nbytes = strlen(key);
-    apr_file_write(fpin, key, &nbytes);
-    nbytes = 1;
-    apr_file_write(fpin, "\n", &nbytes);
+    rv = apr_file_write_full(fpin, key, strlen(key), NULL);
+    if (rv == APR_SUCCESS) {
+        rv = apr_file_write_full(fpin, "\n", 1, NULL);
+    }
 #else
     iova[0].iov_base = key;
     iova[0].iov_len = strlen(key);
@@ -1454,14 +1458,29 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
     iova[1].iov_len = 1;
 
     niov = 2;
-    apr_file_writev(fpin, iova, niov, &nbytes);
+    rv = apr_file_writev_full(fpin, iova, niov, &nbytes);
+    if (rv == APR_SUCCESS && nbytes != iova[0].iov_len + iova[1].iov_len) {
+        rv = APR_EGENERAL;
+    }
 #endif
+    if (rv != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "mod_rewrite: failed to write RewriteMap key");
+        disable_map = 1;
+        goto cleanup;
+    }
 
     buf = apr_palloc(r->pool, REWRITE_PRG_MAP_BUF + 1);
 
     /* read in the response value */
     nbytes = 1;
-    apr_file_read(fpout, &c, &nbytes);
+    rv = apr_file_read(fpout, &c, &nbytes);
+    if (rv != APR_SUCCESS || nbytes != 1) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "mod_rewrite: failed to read RewriteMap response");
+        disable_map = 1;
+        goto cleanup;
+    }
     do {
         i = 0;
         while (nbytes == 1 && (i < REWRITE_PRG_MAP_BUF)) {
@@ -1492,8 +1511,28 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
                 break;
             }
 
+            if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT ||
+                i >= REWRITE_PRG_MAP_MAX_OUTPUT - combined_len) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "mod_rewrite: RewriteMap response exceeds %lu bytes",
+                              (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
+                rv = APR_ENOSPC;
+                disable_map = 1;
+                goto cleanup;
+            }
             buf[i++] = c;
-            apr_file_read(fpout, &c, &nbytes);
+            rv = apr_file_read(fpout, &c, &nbytes);
+            if (rv != APR_SUCCESS || nbytes != 1) {
+                io_error = 1;
+                break;
+            }
+        }
+
+        if (io_error) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                          "mod_rewrite: failed to read RewriteMap response");
+            disable_map = 1;
+            goto cleanup;
         }
 
         /* well, if there wasn't a newline yet, we need to read further */
@@ -1511,6 +1550,14 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
             if (i) {
                 curbuf->string = buf;
                 curbuf->len = i;
+                if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT - i) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "mod_rewrite: RewriteMap response exceeds %lu bytes",
+                                  (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
+                    rv = APR_ENOSPC;
+                    disable_map = 1;
+                    goto cleanup;
+                }
                 combined_len += i;
                 buf = apr_palloc(r->pool, REWRITE_PRG_MAP_BUF);
             }
@@ -1543,8 +1590,18 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
         buf[i] = '\0';
     }
 
-    /* give the lock back */
-    if (rewrite_mapr_lock_acquire) {
+cleanup:
+    if (disable_map) {
+        if (map->fpin) {
+            apr_file_close(map->fpin);
+            map->fpin = NULL;
+        }
+        if (map->fpout) {
+            apr_file_close(map->fpout);
+            map->fpout = NULL;
+        }
+    }
+    if (lock_held) {
         rv = apr_global_mutex_unlock(rewrite_mapr_lock_acquire);
         if (rv != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
@@ -1552,6 +1609,10 @@ static char *lookup_map_program(request_rec *r, apr_file_t *fpin,
                           "failed");
             return NULL; /* Maybe this should be fatal? */
         }
+    }
+
+    if (disable_map) {
+        return NULL;
     }
 
     /* catch the "failed" case */
@@ -1684,7 +1745,7 @@ static char *lookup_map(request_rec *r, char *name, char *key)
      * Program file map
      */
     case MAPTYPE_PRG:
-        value = lookup_map_program(r, s->fpin, s->fpout, key);
+        value = lookup_map_program(r, s, key);
         if (!value) {
             rewritelog((r, 5,NULL,"map lookup FAILED: map=%s key=%s", name,
                         key));
