@@ -200,9 +200,16 @@ ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
                                const char *key,
                                const unsigned char *data, long length)
 {
-    apr_ssize_t klen = strlen(key);
-    ssl_asn1_t *asn1 = apr_hash_get(table, key, klen);
+    apr_ssize_t klen;
+    ssl_asn1_t *asn1;
+    apr_pool_t *data_pool = NULL;
     unsigned char *copy;
+
+    if (!pool || !table || !key || !*key) {
+        return NULL;
+    }
+    klen = strlen(key);
+    asn1 = apr_hash_get(table, key, klen);
 
     if (!data || length <= 0) {
         return NULL;
@@ -212,23 +219,32 @@ ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
         return asn1;
     }
 
-    copy = apr_palloc(pool, (apr_size_t)length);
+    if (apr_pool_create(&data_pool, pool) != APR_SUCCESS || !data_pool) {
+        return NULL;
+    }
+    copy = apr_palloc(data_pool, (apr_size_t)length);
     if (!copy) {
+        apr_pool_destroy(data_pool);
         return NULL;
     }
     memcpy(copy, data, length);
     if (!asn1) {
         asn1 = apr_pcalloc(pool, sizeof(*asn1));
         if (!asn1) {
-            OPENSSL_cleanse(copy, length);
+            OPENSSL_cleanse(copy, (size_t)length);
+            apr_pool_destroy(data_pool);
             return NULL;
         }
     }
     else {
         OPENSSL_cleanse(asn1->cpData, asn1->nData);
+        if (asn1->data_pool) {
+            apr_pool_destroy(asn1->data_pool);
+        }
     }
     asn1->nData = length;
     asn1->cpData = copy;
+    asn1->data_pool = data_pool;
     apr_hash_set(table, key, klen, asn1);
     return asn1;
 }
@@ -251,6 +267,12 @@ void ssl_asn1_table_unset(apr_hash_t *table, const char *key)
     if (asn1->cpData) {
         OPENSSL_cleanse(asn1->cpData, asn1->nData);
     }
+    if (asn1->data_pool) {
+        apr_pool_destroy(asn1->data_pool);
+        asn1->data_pool = NULL;
+    }
+    asn1->cpData = NULL;
+    asn1->nData = 0;
 
     apr_hash_set(table, key, klen, NULL);
 }

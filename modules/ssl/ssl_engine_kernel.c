@@ -1373,23 +1373,50 @@ DH *ssl_callback_TmpDH(SSL *ssl, int export, int keylen)
  */
 int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
 {
-    /* Get Apache context back through OpenSSL context */
-    SSL *ssl = X509_STORE_CTX_get_ex_data(ctx,
-                                          SSL_get_ex_data_X509_STORE_CTX_idx());
-    conn_rec *conn      = (conn_rec *)SSL_get_app_data(ssl);
-    request_rec *r      = (request_rec *)SSL_get_app_data2(ssl);
-    server_rec *s       = r ? r->server : mySrvFromConn(conn);
-
-    SSLSrvConfigRec *sc = mySrvConfig(s);
-    SSLDirConfigRec *dc = r ? myDirConfig(r) : NULL;
-    SSLConnRec *sslconn = myConnConfig(conn);
-    modssl_ctx_t *mctx  = myCtxConfig(sslconn, sc);
-
-    /* Get verify ingredients */
-    int errnum   = X509_STORE_CTX_get_error(ctx);
-    int errdepth = X509_STORE_CTX_get_error_depth(ctx);
+    SSL *ssl;
+    conn_rec *conn;
+    request_rec *r;
+    server_rec *s;
+    SSLSrvConfigRec *sc;
+    SSLDirConfigRec *dc;
+    SSLConnRec *sslconn;
+    modssl_ctx_t *mctx;
+    int errnum;
+    int errdepth;
     int depth = UNSET;
     int verify = SSL_CVERIFY_UNSET;
+
+    if (!ctx) {
+        return FALSE;
+    }
+    ssl = X509_STORE_CTX_get_ex_data(ctx,
+                                     SSL_get_ex_data_X509_STORE_CTX_idx());
+    if (!ssl) {
+        return FALSE;
+    }
+    conn = (conn_rec *)SSL_get_app_data(ssl);
+    r = (request_rec *)SSL_get_app_data2(ssl);
+    if (!conn) {
+        return FALSE;
+    }
+    s = r ? r->server : mySrvFromConn(conn);
+    if (!s) {
+        return FALSE;
+    }
+    sc = mySrvConfig(s);
+    dc = r ? myDirConfig(r) : NULL;
+    sslconn = myConnConfig(conn);
+    if (!sc || !sslconn) {
+        return FALSE;
+    }
+    mctx = myCtxConfig(sslconn, sc);
+    if (!mctx) {
+        return FALSE;
+    }
+
+    /* Get verify ingredients */
+    errnum = X509_STORE_CTX_get_error(ctx);
+    errdepth = X509_STORE_CTX_get_error_depth(ctx);
 
     if (!sslconn->is_proxy &&
         (!sslconn->client_cert_expected ||
@@ -1533,13 +1560,12 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
 
 int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
 {
-    SSL *ssl = X509_STORE_CTX_get_ex_data(ctx,
-                                          SSL_get_ex_data_X509_STORE_CTX_idx());
-    request_rec *r      = (request_rec *)SSL_get_app_data2(ssl);
-    server_rec *s       = r ? r->server : mySrvFromConn(c);
-    SSLSrvConfigRec *sc = mySrvConfig(s);
-    SSLConnRec *sslconn = myConnConfig(c);
-    modssl_ctx_t *mctx  = myCtxConfig(sslconn, sc);
+    SSL *ssl;
+    request_rec *r;
+    server_rec *s;
+    SSLSrvConfigRec *sc;
+    SSLConnRec *sslconn;
+    modssl_ctx_t *mctx;
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
     X509_OBJECT obj;
     X509_OBJECT *obj_p = &obj;
@@ -1551,6 +1577,32 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
     X509_CRL *crl;
     EVP_PKEY *pubkey;
     int i, n, rc;
+
+    if (!ctx) {
+        return FALSE;
+    }
+    ssl = X509_STORE_CTX_get_ex_data(ctx,
+                                     SSL_get_ex_data_X509_STORE_CTX_idx());
+    if (!ssl) {
+        return FALSE;
+    }
+    r = (request_rec *)SSL_get_app_data2(ssl);
+    if (!c) {
+        return FALSE;
+    }
+    s = r ? r->server : mySrvFromConn(c);
+    if (!s) {
+        return FALSE;
+    }
+    sc = mySrvConfig(s);
+    sslconn = myConnConfig(c);
+    if (!sc || !sslconn) {
+        return FALSE;
+    }
+    mctx = myCtxConfig(sslconn, sc);
+    if (!mctx) {
+        return FALSE;
+    }
 
     /*
      * Unless a revocation store for CRLs was created we
@@ -1696,10 +1748,19 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
          * Check date of CRL to make sure it's not expired
          */
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-        i = X509_cmp_current_time(X509_CRL_get_nextUpdate(crl));
+        {
+            const ASN1_TIME *next_update = X509_CRL_get_nextUpdate(crl);
 #else
-        i = X509_cmp_current_time(X509_CRL_get0_nextUpdate(crl));
+        {
+            const ASN1_TIME *next_update = X509_CRL_get0_nextUpdate(crl);
 #endif
+            if (!next_update) {
+                i = 0;
+            }
+            else {
+                i = X509_cmp_current_time(next_update);
+            }
+        }
 
         if (i == 0) {
             ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s,
@@ -1782,7 +1843,7 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
                     ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
                                  "Certificate with serial %ld (0x%lX) "
                                  "revoked per CRL from issuer %s",
-                                 serial, serial, cp);
+                                 serial, serial, cp ? cp : "(unavailable)");
                     modssl_free(cp);
                 }
 

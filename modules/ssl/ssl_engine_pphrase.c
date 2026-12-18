@@ -78,12 +78,19 @@ static char *asn1_table_vhost_key(SSLModConfigRec *mc, apr_pool_t *p,
 {
     /* 'p' pool used here is cleared on restarts (or sooner) */
     char *key = apr_psprintf(p, "%s:%s", id, an);
-    void *keyptr = apr_hash_get(mc->tVHostKeys, key,
-                                APR_HASH_KEY_STRING);
+    void *keyptr;
+
+    if (!key) {
+        return NULL;
+    }
+    keyptr = apr_hash_get(mc->tVHostKeys, key, APR_HASH_KEY_STRING);
 
     if (!keyptr) {
         /* make a copy out of s->process->pool */
         keyptr = apr_pstrdup(mc->pPool, key);
+        if (!keyptr) {
+            return NULL;
+        }
         apr_hash_set(mc->tVHostKeys, keyptr,
                      APR_HASH_KEY_STRING, keyptr);
     }
@@ -139,8 +146,12 @@ static void pphrase_array_clear(apr_array_header_t *arr)
     arr->nelts = 0;
 }
 
-static void ssl_pphrase_die(apr_array_header_t *arr)
+static void ssl_pphrase_die(apr_array_header_t *arr, char **current)
 {
+    if (current != NULL && *current != NULL) {
+        OPENSSL_cleanse(*current, strlen(*current));
+        *current = NULL;
+    }
     if (arr != NULL) {
         pphrase_array_clear(arr);
     }
@@ -160,6 +171,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
     long int length;
     X509 *pX509Cert;
     BOOL bReadable;
+    BOOL passphrase_entered;
     apr_array_header_t *aPassPhrase;
     int nPassPhrase;
     int nPassPhraseCur;
@@ -182,6 +194,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
     aPassPhrase       = apr_array_make(p, 2, sizeof(char *));
     nPassPhrase       = 0;
     nPassPhraseDialog = 0;
+    cpPassPhraseCur   = NULL;
 
     /*
      * Walk through all configured servers
@@ -205,7 +218,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                          "Server should be SSL-aware but has no certificate "
                          "configured [Hint: SSLCertificateFile] (%s:%d)",
                          pServ->defn_name, pServ->defn_line_number);
-            ssl_pphrase_die(aPassPhrase);
+            ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
         }
         algoCert = SSL_ALGO_UNKNOWN;
         algoKey  = SSL_ALGO_UNKNOWN;
@@ -216,13 +229,13 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                              "Init: Can't open server certificate file %s",
                              szPath);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
             if ((pX509Cert = SSL_read_X509(szPath, NULL, NULL)) == NULL) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                         "Init: Unable to read server certificate from file %s", szPath);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
 
             /*
@@ -236,7 +249,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                              "Init: Multiple %s server certificates not "
                              "allowed", an);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
             algoCert |= at;
 
@@ -248,6 +261,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
              * configuration structures).
              */
             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
+            if (!cp) {
+                X509_free(pX509Cert);
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                             "Init: unable to allocate certificate cache key");
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+            }
             ucp = NULL;
             length = i2d_X509(pX509Cert, &ucp);
             asn1 = ssl_asn1_table_set(mc->pPool, mc->tPublicCert,
@@ -258,7 +277,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                              "Init: unable to retain server certificate");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
 
             /*
@@ -320,7 +339,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                      ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                                   "Init: Can't open server private key file "
                                   "%s",szPath);
-                     ssl_pphrase_die(aPassPhrase);
+                     ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
                 }
 
                 /*
@@ -367,7 +386,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                     }
                 }
 
-                cpPassPhraseCur = NULL;
+                passphrase_entered = FALSE;
                 ssl_pphrase_server_rec = s; /* to make up for sslc flaw */
 
                 /* Ensure that the error stack is empty; some SSL
@@ -377,6 +396,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 
                 bReadable = ((pPrivateKey = SSL_read_PrivateKey(szPath, NULL,
                             ssl_pphrase_Handle_CB, s)) != NULL ? TRUE : FALSE);
+                passphrase_entered = (cpPassPhraseCur != NULL);
+                if (!bReadable && cpPassPhraseCur) {
+                    OPENSSL_cleanse(cpPassPhraseCur,
+                                    strlen(cpPassPhraseCur));
+                    cpPassPhraseCur = NULL;
+                }
 
                 /*
                  * when the private key file now was readable,
@@ -408,7 +433,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 #else
                 if (sc->server->pphrase_dialog_type == SSL_PPTYPE_PIPE
 #endif
-                    && cpPassPhraseCur != NULL
+                    && passphrase_entered
                     && nPassPhraseRetry < BUILTIN_DIALOG_RETRIES ) {
                     apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
                             "(%d more retr%s permitted).\n",
@@ -426,14 +451,14 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                                  "Init: SSLPassPhraseDialog builtin is not "
                                  "supported on Win32 (key file "
                                  "%s)", szPath);
-                    ssl_pphrase_die(aPassPhrase);
+                    ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
                 }
 #endif /* WIN32 */
 
                 /*
                  * Ok, anything else now means a fatal error.
                  */
-                if (cpPassPhraseCur == NULL) {
+                if (!passphrase_entered) {
                     if (nPassPhraseDialogCur && pkey_mtime &&
                         !(isterm = isatty(fileno(stdout)))) /* XXX: apr_isatty() */
                     {
@@ -464,7 +489,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                         apr_file_printf(writetty, "**Stopped\n");
                     }
                 }
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
 
             if (pPrivateKey == NULL) {
@@ -473,7 +498,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                             "file %s [Hint: Perhaps it is in a separate file? "
                             "  See SSLCertificateKeyFile]", szPath);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
 
             /*
@@ -487,7 +512,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                              "Init: Multiple %s server private keys not "
                              "allowed", an);
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, s);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
             algoKey |= at;
 
@@ -521,6 +546,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 cpp = (char **)apr_array_push(aPassPhrase);
                 *cpp = cpPassPhraseCur;
                 nPassPhrase++;
+                cpPassPhraseCur = NULL;
             }
 
             /*
@@ -530,6 +556,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
              * RSA structure which do not survive DSO reloads!)
              */
             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
+            if (!cp) {
+                EVP_PKEY_free(pPrivateKey);
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
+                             "Init: unable to allocate private key cache key");
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+            }
             ucp = NULL;
             length = i2d_PrivateKey(pPrivateKey, &ucp);
             asn1 = ssl_asn1_table_set(mc->pPool, mc->tPrivateKey,
@@ -543,10 +575,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, pServ,
                              "Init: unable to retain server private key");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, pServ);
-                ssl_pphrase_die(aPassPhrase);
+                ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
             }
             asn1->source_mtime = nPassPhraseDialogCur ? pkey_mtime : 0;
-            asn1->source_path = apr_pstrdup(mc->pPool, szPath);
+            if (!asn1->source_path || strcmp(asn1->source_path, szPath) != 0) {
+                asn1->source_path = apr_pstrdup(mc->pPool, szPath);
+            }
 
             /*
              * Free the private key structure
@@ -828,6 +862,10 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
     /*
      * Ok, we now have the pass phrase, so give it back
      */
+    if (*cppPassPhraseCur) {
+        OPENSSL_cleanse(*cppPassPhraseCur, strlen(*cppPassPhraseCur));
+        *cppPassPhraseCur = NULL;
+    }
     *cppPassPhraseCur = apr_pstrdup(p, buf);
 
     /*

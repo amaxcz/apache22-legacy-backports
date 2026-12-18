@@ -468,6 +468,10 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
     time_t idx_expiry, min_expiry = 0, max_expiry = 0, average_expiry = 0;
     time_t now = time(NULL);
     double expiry_total = 0;
+    unsigned int index_num, subcache_num, subcache_data_size;
+    unsigned long stat_stores, stat_expiries, stat_scrolled;
+    unsigned long stat_retrieves_hit, stat_retrieves_miss;
+    unsigned long stat_removes_hit, stat_removes_miss;
     int index_pct, cache_pct;
 
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "inside shmcb_status");
@@ -488,8 +492,11 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
         ssl_mutex_off(s);
         return;
     }
+    index_num = header->index_num;
+    subcache_num = header->subcache_num;
+    subcache_data_size = header->subcache_data_size;
     /* Iterate over the subcaches */
-    for (loop = 0; loop < header->subcache_num; loop++) {
+    for (loop = 0; loop < subcache_num; loop++) {
         SHMCBSubcache *subcache = SHMCB_SUBCACHE(header, loop);
         shmcb_subcache_expire(s, header, subcache);
         total += subcache->idx_used;
@@ -506,17 +513,24 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
                 min_expiry = ((idx_expiry < min_expiry) ? idx_expiry : min_expiry);
         }
     }
+    stat_stores = header->stat_stores;
+    stat_expiries = header->stat_expiries;
+    stat_scrolled = header->stat_scrolled;
+    stat_retrieves_hit = header->stat_retrieves_hit;
+    stat_retrieves_miss = header->stat_retrieves_miss;
+    stat_removes_hit = header->stat_removes_hit;
+    stat_removes_miss = header->stat_removes_miss;
     ssl_mutex_off(s);
-    index_pct = ((apr_uint64_t)100 * total) / ((apr_uint64_t)header->index_num *
-                                 header->subcache_num);
-    cache_pct = ((apr_uint64_t)100 * cache_total) / ((apr_uint64_t)header->subcache_data_size *
-                                       header->subcache_num);
+    index_pct = ((apr_uint64_t)100 * total) /
+                ((apr_uint64_t)index_num * subcache_num);
+    cache_pct = ((apr_uint64_t)100 * cache_total) /
+                ((apr_uint64_t)subcache_data_size * subcache_num);
     /* Generate HTML */
     ap_rprintf(r, "cache type: <b>SHMCB</b>, shared memory: <b>%d</b> "
                "bytes, current sessions: <b>%d</b><br>",
                mc->nSessionCacheDataSize, total);
     ap_rprintf(r, "subcaches: <b>%d</b>, indexes per subcache: <b>%d</b><br>",
-               header->subcache_num, header->index_num);
+               subcache_num, index_num);
     if (non_empty_subcaches) {
         average_expiry = (time_t)(expiry_total / (double)non_empty_subcaches);
         ap_rprintf(r, "time left on oldest entries' SSL sessions: ");
@@ -532,17 +546,17 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
     ap_rprintf(r, "index usage: <b>%d%%</b>, cache usage: <b>%d%%</b><br>",
                index_pct, cache_pct);
     ap_rprintf(r, "total sessions stored since starting: <b>%lu</b><br>",
-               header->stat_stores);
+               stat_stores);
     ap_rprintf(r, "total sessions expired since starting: <b>%lu</b><br>",
-               header->stat_expiries);
+               stat_expiries);
     ap_rprintf(r, "total (pre-expiry) sessions scrolled out of the cache: "
-               "<b>%lu</b><br>", header->stat_scrolled);
+               "<b>%lu</b><br>", stat_scrolled);
     ap_rprintf(r, "total retrieves since starting: <b>%lu</b> hit, "
-               "<b>%lu</b> miss<br>", header->stat_retrieves_hit,
-               header->stat_retrieves_miss);
+               "<b>%lu</b> miss<br>", stat_retrieves_hit,
+               stat_retrieves_miss);
     ap_rprintf(r, "total removes since starting: <b>%lu</b> hit, "
-               "<b>%lu</b> miss<br>", header->stat_removes_hit,
-               header->stat_removes_miss);
+               "<b>%lu</b> miss<br>", stat_removes_hit,
+               stat_removes_miss);
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "leaving shmcb_status");
 }
 

@@ -352,6 +352,7 @@ typedef struct {
 typedef struct {
     long int       nData;
     unsigned char *cpData;
+    apr_pool_t    *data_pool;
     apr_time_t     source_mtime;
     const char    *source_path;
 } ssl_asn1_t;

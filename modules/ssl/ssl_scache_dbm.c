@@ -520,10 +520,19 @@ static void ssl_scache_dbm_expire(server_rec *s)
             break;
         }
         for (i = 0; i < keyidx; i++) {
-            apr_dbm_delete(dbm, keylist[i]);
+            rv = apr_dbm_delete(dbm, keylist[i]);
+            if (rv != APR_SUCCESS) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                             "Cannot delete expired SSL session from DBM cache");
+                break;
+            }
             nDeleted++;
         }
         apr_dbm_close(dbm);
+        if (rv != APR_SUCCESS) {
+            apr_pool_destroy(p);
+            break;
+        }
 
         /* destroy temporary pool */
         apr_pool_destroy(p);
