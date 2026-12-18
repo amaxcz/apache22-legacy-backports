@@ -557,7 +557,9 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
         return err;
 
     if (!val.dsize) {
-        dav_dbm_freedatum(lockdb->info->db, val);
+        if (val.dptr) {
+            dav_dbm_freedatum(lockdb->info->db, val);
+        }
         return NULL;
     }
 
@@ -775,6 +777,8 @@ static dav_error * dav_fs_load_locknull_list(apr_pool_t *p, const char *dirpath,
     apr_file_t *file = NULL;
     dav_error *err = NULL;
     apr_size_t amt;
+    char *scan;
+    const char *scanend;
     apr_status_t rv;
 
     dav_buffer_init(p, pbuf, dirpath);
@@ -821,6 +825,20 @@ static dav_error * dav_fs_load_locknull_list(apr_pool_t *p, const char *dirpath,
         /* just in case the caller disregards the returned error */
         pbuf->cur_len = 0;
         goto loaderror;
+    }
+    pbuf->cur_len = amt;
+    scanend = pbuf->buf + pbuf->cur_len;
+    for (scan = pbuf->buf; scan < scanend; ) {
+        const char *nul = memchr(scan, '\0', scanend - scan);
+        if (nul == NULL || nul == scan) {
+            err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
+                                apr_psprintf(p,
+                                             "Invalid locknull file for %s",
+                                             dirpath));
+            pbuf->cur_len = 0;
+            goto loaderror;
+        }
+        scan = (char *)nul + 1;
     }
 
   loaderror:
@@ -900,8 +918,15 @@ static dav_error * dav_fs_remove_locknull_member(apr_pool_t *p,
     char *fname = strrchr(dirpath, '/');
     int dirty = 0;
 
-    if (fname != NULL)
-        *fname++ = '\0';
+    if (fname != NULL) {
+        if (fname == dirpath) {
+            /* The resource is directly below the filesystem root. */
+            ++fname;
+        }
+        else {
+            *fname++ = '\0';
+        }
+    }
     else
         fname = dirpath;
     len = strlen(fname) + 1;
@@ -1292,24 +1317,34 @@ static dav_error * dav_fs_remove_lock(dav_lockdb *lockdb,
             return err;
         }
 
-        for (dp = dh; dp != NULL; dp = dp->next) {
+        dp = dh;
+        while (dp != NULL) {
+            dav_lock_discovery *next = dp->next;
             if (dav_compare_locktoken(locktoken, dp->locktoken) == 0) {
                 if (dprev)
-                    dprev->next = dp->next;
+                    dprev->next = next;
                 else
-                    dh = dh->next;
+                    dh = next;
             }
-            dprev = dp;
+            else {
+                dprev = dp;
+            }
+            dp = next;
         }
 
-        for (ip = ih; ip != NULL; ip = ip->next) {
+        ip = ih;
+        while (ip != NULL) {
+            dav_lock_indirect *next = ip->next;
             if (dav_compare_locktoken(locktoken, ip->locktoken) == 0) {
                 if (iprev)
-                    iprev->next = ip->next;
+                    iprev->next = next;
                 else
-                    ih = ih->next;
+                    ih = next;
             }
-            iprev = ip;
+            else {
+                iprev = ip;
+            }
+            ip = next;
         }
 
     }

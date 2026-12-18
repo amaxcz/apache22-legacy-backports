@@ -591,6 +591,9 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
     }
 
     if (!val.dsize) {
+        if (val.dptr) {
+            apr_dbm_freedatum(lockdb->info->db, val);
+        }
         return NULL;
     }
 
@@ -692,7 +695,7 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
      * ### shouldn't do this if we've been opened READONLY. elide the
      * ### timed-out locks from the response, but don't save that info back
      */
-    if (need_save == DAV_TRUE) {
+    if (need_save == DAV_TRUE && !lockdb->ro) {
         return dav_generic_save_lock_record(lockdb, key, *direct, *indirect);
     }
 
@@ -1072,24 +1075,34 @@ static dav_error * dav_generic_remove_lock(dav_lockdb *lockdb,
             return err;
         }
 
-        for (dp = dh; dp != NULL; dp = dp->next) {
+        dp = dh;
+        while (dp != NULL) {
+            dav_lock_discovery *next = dp->next;
             if (dav_compare_locktoken(locktoken, dp->locktoken) == 0) {
                 if (dprev)
-                    dprev->next = dp->next;
+                    dprev->next = next;
                 else
-                    dh = dh->next;
+                    dh = next;
             }
-            dprev = dp;
+            else {
+                dprev = dp;
+            }
+            dp = next;
         }
 
-        for (ip = ih; ip != NULL; ip = ip->next) {
+        ip = ih;
+        while (ip != NULL) {
+            dav_lock_indirect *next = ip->next;
             if (dav_compare_locktoken(locktoken, ip->locktoken) == 0) {
                 if (iprev)
-                    iprev->next = ip->next;
+                    iprev->next = next;
                 else
-                    ih = ih->next;
+                    ih = next;
             }
-            iprev = ip;
+            else {
+                iprev = ip;
+            }
+            ip = next;
         }
 
     }
