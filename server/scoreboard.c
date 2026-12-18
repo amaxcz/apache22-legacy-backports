@@ -453,7 +453,13 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
     if (status == SERVER_READY
         && old_status == SERVER_STARTING) {
         ws->thread_num = child_num * thread_limit + thread_num;
-        ps->generation = ap_my_generation;
+        /* The process generation is shared by all worker threads.  Only the
+         * first thread slot initializes it, avoiding concurrent writes when
+         * several threads leave SERVER_STARTING at the same time.
+         */
+        if (thread_num == 0 && ps->generation != ap_my_generation) {
+            ps->generation = ap_my_generation;
+        }
     }
 
     if (ap_extended_status) {

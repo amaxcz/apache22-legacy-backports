@@ -701,6 +701,8 @@ static int make_child(server_rec *s, int slot)
         ap_max_daemons_limit = slot + 1;
     }
 
+    ap_scoreboard_image->parent[slot].generation = ap_my_generation;
+
     if (one_process) {
         apr_signal(SIGHUP, sig_term);
         /* Don't catch AP_SIG_GRACEFUL in ONE_PROCESS mode :) */
