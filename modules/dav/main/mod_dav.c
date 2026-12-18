@@ -4423,7 +4423,7 @@ static int dav_method_bind(request_rec *r)
 {
     dav_resource *resource;
     dav_resource *binding;
-    dav_auto_version_info av_info;
+    dav_auto_version_info av_info = { 0 };
     const dav_hooks_binding *binding_hooks = DAV_GET_HOOKS_BINDING(r);
     const char *dest;
     dav_error *err;

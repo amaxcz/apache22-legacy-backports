@@ -529,6 +529,10 @@ static void dav_propdb_close(dav_db *db)
         /* ### what to do with the error? */
     }
 
+    if (db->iter.dptr) {
+        dav_dbm_freedatum(db, db->iter);
+        db->iter.dptr = NULL;
+    }
     dav_dbm_close(db);
 }
 
