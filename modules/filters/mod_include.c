@@ -3746,7 +3746,8 @@ static apr_status_t includes_filter(ap_filter_t *f, apr_bucket_brigade *b)
          * nested document resets <!--#config timefmt -->.
          */
         r->subprocess_env = r->main->subprocess_env;
-        apr_pool_join(r->main->pool, r->pool);
+        /* ssi_destroy_include_subreq() copies this shared table back into the
+         * base request pool, so the subrequest pool can be destroyed at once. */
         r->finfo.mtime = r->main->finfo.mtime;
     }
     else {
