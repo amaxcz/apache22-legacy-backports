@@ -1335,8 +1335,14 @@ static const char *
     }
     q = strchr(p + 3, ':');
     if (q != NULL) {
+        if (apr_isspace(q[1]) || q[1] == '+' || q[1] == '-') {
+            if (regex)
+                return "ProxyRemoteMatch: Bad syntax for a remote proxy server (bad port number)";
+            else
+                return "ProxyRemote: Bad syntax for a remote proxy server (bad port number)";
+        }
         parsed_port = apr_strtoi64(q + 1, &port_end, 10);
-        if (port_end == q + 1 || *port_end != '\0'
+        if (port_end == q + 1 || (*port_end != '\0' && *port_end != '/')
             || parsed_port < 1 || parsed_port > 65535) {
             if (regex)
                 return "ProxyRemoteMatch: Bad syntax for a remote proxy server (bad port number)";
