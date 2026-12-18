@@ -159,6 +159,9 @@ static int dbm_check_auth(request_rec *r)
     if (!reqs_arr) {
         return DECLINED;
     }
+    if (r->user == NULL) {
+        return HTTP_UNAUTHORIZED;
+    }
 
     for (x = 0; x < reqs_arr->nelts; x++) {
 
@@ -188,6 +191,10 @@ static int dbm_check_auth(request_rec *r)
 
             /* remember that actually a group is required */
             required_group = 1;
+
+            if (realm == NULL) {
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
 
             /* fetch group data from dbm file only once. */
             if (!orig_groups) {

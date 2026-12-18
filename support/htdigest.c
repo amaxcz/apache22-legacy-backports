@@ -49,6 +49,7 @@
 #endif
 #ifdef __linux__
 #include <errno.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -305,6 +306,17 @@ int main(int argc, const char * const argv[])
         }
     }
 #endif
+    if (!interrupted && rv == APR_SUCCESS && existing) {
+#ifdef __linux__
+        apr_os_file_t fd;
+        rv = apr_os_file_get(&fd, temp);
+        if (rv == APR_SUCCESS && fchmod(fd, permissions) != 0) {
+            rv = APR_FROM_OS_ERROR(errno);
+        }
+#else
+        rv = apr_file_perms_set(temp_path, permissions);
+#endif
+    }
     if (!interrupted && rv == APR_SUCCESS) {
         rv = apr_file_sync(temp);
     }
@@ -312,9 +324,6 @@ int main(int argc, const char * const argv[])
         rv = APR_EGENERAL;
     }
     if (!interrupted && rv == APR_SUCCESS) {
-        if (existing) {
-            rv = apr_file_perms_set(temp_path, permissions);
-        }
         if (!interrupted && rv == APR_SUCCESS) {
             rv = apr_file_rename(temp_path, target, cntxt);
             if (rv == APR_SUCCESS) {

@@ -68,6 +68,9 @@ static int check_file_owner(request_rec *r)
     if (!reqs_arr) {
         return DECLINED;
     }
+    if (r->user == NULL) {
+        return HTTP_UNAUTHORIZED;
+    }
 
     reqs = (require_line *)reqs_arr->elts;
     for (x = 0; x < reqs_arr->nelts; x++) {

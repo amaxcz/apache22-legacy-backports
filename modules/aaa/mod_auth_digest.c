@@ -1968,6 +1968,11 @@ static int add_auth_info(request_rec *r)
         /* calculate rspauth attribute
          */
         ha1 = resp->ha1;
+        if (ha1 == NULL || resp->uri == NULL || resp->nonce == NULL) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "Digest authentication state is incomplete");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         a2 = apr_pstrcat(r->pool, ":", resp->uri, NULL);
         ha2 = ap_md5(r->pool, (const unsigned char *)a2);

@@ -385,6 +385,20 @@ static void err(char *s)
     exit(1);
 }
 
+static int parse_int_arg(const char *arg, char option, int minval, int maxval)
+{
+    char *end;
+    long value;
+    errno = 0;
+    value = strtol(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end != '\0'
+        || value < minval || value > maxval) {
+        fprintf(stderr, "Invalid value for -%c: %s\n", option, arg);
+        exit(1);
+    }
+    return (int)value;
+}
+
 /* simple little function to write an APR error string and exit */
 
 static void apr_err(char *s, apr_status_t rv)
@@ -970,6 +984,12 @@ static void output_results(int sig)
         if (percentile && (done > 1)) {
             printf("\nPercentage of the requests served within a certain time (ms)\n");
             for (i = 0; i < sizeof(percs) / sizeof(int); i++) {
+                apr_size_t idx = (apr_size_t)(((apr_uint64_t)done
+                                               * (apr_uint64_t)percs[i])
+                                              / 100);
+                if (idx >= (apr_size_t)done) {
+                    idx = (apr_size_t)done - 1;
+                }
                 if (percs[i] <= 0)
                     printf(" 0%%  <0> (never)\n");
                 else if (percs[i] >= 100)
@@ -977,7 +997,7 @@ static void output_results(int sig)
                            ap_round_ms(stats[done - 1].time));
                 else
                     printf("  %d%%  %5" APR_TIME_T_FMT "\n", percs[i],
-                           ap_round_ms(stats[(int) (done * percs[i] / 100)].time));
+                           ap_round_ms(stats[idx].time));
             }
         }
         if (csvperc) {
@@ -2166,10 +2186,7 @@ int main(int argc, const char * const argv[])
             ,&c, &optarg)) == APR_SUCCESS) {
         switch (c) {
             case 'n':
-                requests = atoi(optarg);
-                if (requests <= 0) {
-                    err("Invalid number of requests\n");
-                }
+                requests = parse_int_arg(optarg, 'n', 1, MAX_REQUESTS);
                 break;
             case 'k':
                 keepalive = 1;
@@ -2178,10 +2195,10 @@ int main(int argc, const char * const argv[])
                 heartbeatres = 0;
                 break;
             case 'c':
-                concurrency = atoi(optarg);
+                concurrency = parse_int_arg(optarg, 'c', 1, MAX_REQUESTS);
                 break;
             case 'b':
-                windowsize = atoi(optarg);
+                windowsize = parse_int_arg(optarg, 'b', 1, INT_MAX);
                 break;
             case 'i':
                 if (posting > 0)
@@ -2226,10 +2243,10 @@ int main(int argc, const char * const argv[])
                 recverrok = 1;
                 break;
             case 'v':
-                verbosity = atoi(optarg);
+                verbosity = parse_int_arg(optarg, 'v', 0, 4);
                 break;
             case 't':
-                tlimit = atoi(optarg);
+                tlimit = parse_int_arg(optarg, 't', 1, INT_MAX);
                 requests = MAX_REQUESTS;    /* need to size data array on
                                              * something */
                 break;

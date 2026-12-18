@@ -330,6 +330,13 @@ static int status_handler(request_rec *r)
 #endif
 
         ps_record = ap_get_scoreboard_process(i);
+        if (ps_record == NULL) {
+            pid_buffer[i] = 0;
+            for (j = 0; j < thread_limit; ++j) {
+                stat_buffer[(i * thread_limit) + j] = '.';
+            }
+            continue;
+        }
         for (j = 0; j < thread_limit; ++j) {
             int indx = (i * thread_limit) + j;
 
@@ -339,6 +346,10 @@ static int status_handler(request_rec *r)
             }
             ap_copy_scoreboard_worker(ws_record, i, j);
             res = ws_record->status;
+            if (res < 0 || res >= (int)sizeof(status_flags)) {
+                stat_buffer[indx] = '?';
+                continue;
+            }
             stat_buffer[indx] = status_flags[res];
 
             if (!ps_record->quiescing
@@ -370,7 +381,7 @@ static int status_handler(request_rec *r)
                         proc_tu += tmp_tu;
                         proc_ts += tmp_ts;
                         proc_tcu += tmp_tcu;
-                        proc_tcs += proc_tcs;
+                        proc_tcs += tmp_tcs;
                     }
                     else {
                         if (tmp_tu > proc_tu ||

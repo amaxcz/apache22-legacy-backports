@@ -2728,18 +2728,18 @@ static void add_cookie(request_rec *r, char *s)
                                  var, "=", val,
                                  "; path=", path ? path : "/",
                                  "; domain=", domain,
-                                 expires ? "; expires=" : NULL,
-                                 expires ? exp_time : NULL,
+                                 expires ? "; expires=" : "",
+                                 expires ? exp_time : "",
                                  (secure && (!strcasecmp(secure, "true")
                                              || !strcmp(secure, "1")
                                              || !strcasecmp(secure,
                                                             "secure"))) ?
-                                  "; secure" : NULL,
+                                  "; secure" : "",
                                  (httponly && (!strcasecmp(httponly, "true")
                                                || !strcmp(httponly, "1")
                                                || !strcasecmp(httponly,
                                                               "HttpOnly"))) ?
-                                  "; HttpOnly" : NULL,
+                                  "; HttpOnly" : "",
                                  NULL);
 
             apr_table_addn(rmain->err_headers_out, "Set-Cookie", cookie);

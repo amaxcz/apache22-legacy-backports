@@ -267,18 +267,20 @@ static int mkrecord(char *user, char *record, apr_size_t rlen, char *passwd,
         apr_cpystrn(cpw, crypted, sizeof(cpw));
         if (strlen(pw) > 8) {
             char *truncpw = strdup(pw);
+            apr_size_t truncpw_len;
             if (!truncpw) {
                 secure_zero(pw, strlen(pw));
                 apr_cpystrn(record, "out of memory", (rlen - 1));
                 return ERR_OVERFLOW;
             }
+            truncpw_len = strlen(truncpw);
             truncpw[8] = '\0';
             crypted = crypt(truncpw, salt);
             if (crypted && !strcmp(cpw, crypted)) {
                 apr_file_printf(errfile, "Warning: Password truncated to 8 characters "
                                 "by CRYPT algorithm." NL);
             }
-            secure_zero(truncpw, strlen(truncpw));
+            secure_zero(truncpw, truncpw_len);
             free(truncpw);
         }
         break;

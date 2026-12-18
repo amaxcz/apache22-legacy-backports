@@ -1254,13 +1254,22 @@ static int read_types_multi(negotiation_state *neg)
              !strcmp(sub_req->content_type, MAP_FILE_MAGIC_TYPE)) ||
             ((sub_req->handler) &&
              !strcmp(sub_req->handler, "type-map"))) {
+            var_rec *vars = (var_rec *)neg->avail_vars->elts;
+            int n;
+            int type_map_status;
+
+            for (n = 0; n < neg->avail_vars->nelts; ++n) {
+                if (vars[n].sub_req) {
+                    ap_destroy_sub_req(vars[n].sub_req);
+                    vars[n].sub_req = NULL;
+                }
+            }
 
             apr_dir_close(dirp);
             neg->avail_vars->nelts = 0;
-            if (sub_req->status != HTTP_OK) {
-                return sub_req->status;
-            }
-            return read_type_map(NULL, neg, sub_req);
+            type_map_status = read_type_map(NULL, neg, sub_req);
+            ap_destroy_sub_req(sub_req);
+            return type_map_status;
         }
 
         /* Have reasonable variant --- gather notes. */
