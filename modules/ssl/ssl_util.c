@@ -60,7 +60,7 @@ char *ssl_util_vhostid(apr_pool_t *p, server_rec *s)
     return id;
 }
 
-apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
+apr_proc_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
                             const char * const *argv)
 {
     apr_procattr_t *procattr;
@@ -69,7 +69,7 @@ apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
     if (apr_procattr_create(&procattr, p) != APR_SUCCESS)
         return NULL;
     if (apr_procattr_io_set(procattr, APR_FULL_BLOCK, APR_FULL_BLOCK,
-                            APR_FULL_BLOCK) != APR_SUCCESS)
+                            APR_NO_PIPE) != APR_SUCCESS)
         return NULL;
     if (apr_procattr_dir_set(procattr,
                              ap_make_dirstr_parent(p, cmd)) != APR_SUCCESS)
@@ -80,12 +80,14 @@ apr_file_t *ssl_util_ppopen(server_rec *s, apr_pool_t *p, const char *cmd,
         return NULL;
     if (apr_proc_create(proc, cmd, argv, NULL, procattr, p) != APR_SUCCESS)
         return NULL;
-    return proc->out;
+    return proc;
 }
 
-void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_file_t *fp)
+void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_proc_t *proc)
 {
-    apr_file_close(fp);
+    apr_file_close(proc->in);
+    apr_file_close(proc->out);
+    (void) apr_proc_wait(proc, NULL, NULL, APR_WAIT);
     return;
 }
 
@@ -96,22 +98,22 @@ char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
                           const char * const *argv)
 {
     static char buf[MAX_STRING_LEN];
-    apr_file_t *fp;
+    apr_proc_t *proc;
     apr_size_t nbytes = 1;
     char c;
     int k;
 
-    if ((fp = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
+    if ((proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
         return NULL;
     /* XXX: we are reading 1 byte at a time here */
-    for (k = 0; apr_file_read(fp, &c, &nbytes) == APR_SUCCESS
+    for (k = 0; apr_file_read(proc->out, &c, &nbytes) == APR_SUCCESS
                 && nbytes == 1 && (k < MAX_STRING_LEN-1)     ; ) {
         if (c == '\n' || c == '\r')
             break;
         buf[k++] = c;
     }
     buf[k] = NUL;
-    ssl_util_ppclose(s, p, fp);
+    ssl_util_ppclose(s, p, proc);
 
     return buf;
 }

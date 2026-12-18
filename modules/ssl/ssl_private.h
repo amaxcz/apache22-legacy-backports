@@ -679,9 +679,9 @@ int          ssl_rand_seed(server_rec *, apr_pool_t *, ssl_rsctx_t, char *);
 
 /**  Utility Functions  */
 char        *ssl_util_vhostid(apr_pool_t *, server_rec *);
-apr_file_t  *ssl_util_ppopen(server_rec *, apr_pool_t *, const char *,
+apr_proc_t  *ssl_util_ppopen(server_rec *, apr_pool_t *, const char *,
                              const char * const *);
-void         ssl_util_ppclose(server_rec *, apr_pool_t *, apr_file_t *);
+void         ssl_util_ppclose(server_rec *, apr_pool_t *, apr_proc_t *);
 char        *ssl_util_readfilter(server_rec *, apr_pool_t *, const char *,
                                  const char * const *);
 BOOL         ssl_util_path_check(ssl_pathcheck_t, const char *, apr_pool_t *);

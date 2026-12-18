@@ -960,12 +960,12 @@ static int ssl_hook_Access_inner(request_rec *r)
          */
         if (cipher_list) {
             cipher = SSL_get_current_cipher(ssl);
-            if (sk_SSL_CIPHER_find(cipher_list, cipher) < 0) {
+            if (!cipher || sk_SSL_CIPHER_find(cipher_list, cipher) < 0) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                              "SSL cipher suite not renegotiated: "
                              "access to %s denied using cipher %s",
                               r->filename,
-                              SSL_CIPHER_get_name(cipher));
+                              cipher ? SSL_CIPHER_get_name(cipher) : "(none)");
                 return HTTP_FORBIDDEN;
             }
         }
