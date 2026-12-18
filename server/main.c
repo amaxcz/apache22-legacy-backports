@@ -87,9 +87,20 @@ static void show_mpm_settings(void)
     }
 }
 
+static void print_server_version(void)
+{
+#ifdef AP_PKG_BUILD_TAG
+    if (AP_PKG_BUILD_TAG[0] != '\0') {
+        printf("Server version: %s (%s)\n", ap_get_server_description(), AP_PKG_BUILD_TAG);
+        return;
+    }
+#endif
+    printf("Server version: %s\n", ap_get_server_description());
+}
+
 static void show_compile_settings(void)
 {
-    printf("Server version: %s\n", ap_get_server_description());
+    print_server_version();
     printf("Server built:   %s\n", ap_get_server_built());
     printf("Server's Module Magic Number: %u:%u\n",
            MODULE_MAGIC_NUMBER_MAJOR, MODULE_MAGIC_NUMBER_MINOR);
@@ -569,7 +580,7 @@ int main(int argc, const char * const argv[])
             break;
 
         case 'v':
-            printf("Server version: %s\n", ap_get_server_description());
+            print_server_version();
             printf("Server built:   %s\n", ap_get_server_built());
             destroy_and_exit_process(process, 0);
 
