@@ -27,6 +27,26 @@ extern APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
 
 extern module AP_MODULE_DECLARE_DATA cache_module;
 
+static apr_int64_t cache_parse_delta(const char *value)
+{
+    char *end;
+    apr_int64_t parsed;
+
+    if (value == NULL || !apr_isdigit((unsigned char)*value)) {
+        return -1;
+    }
+    errno = 0;
+    parsed = apr_strtoi64(value, &end, 10);
+    while (*end == ' ' || *end == '\t') {
+        ++end;
+    }
+    if (errno || *end || parsed < 0) {
+        return -1;
+    }
+    /* Leave headroom for the freshness expression's additions. */
+    return parsed > APR_INT64_MAX / 4 ? APR_INT64_MAX / 4 : parsed;
+}
+
 /* Determine if "url" matches the hostname, scheme and port and path
  * in "filter". All but the path comparisons are case-insensitive.
  */
@@ -490,11 +510,26 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     const char *expstr = NULL;
     char *val;
     apr_time_t age_c = 0;
+    cache_info info_snapshot;
     cache_info *info = &(h->cache_obj->info);
+    APR_OPTIONAL_FN_TYPE(ap_mem_cache_recall_info) *recall_info = NULL;
+    cache_request_rec *cache = (cache_request_rec *)
+        ap_get_module_config(r->request_config, &cache_module);
     const char *warn_head;
     cache_server_conf *conf =
       (cache_server_conf *)ap_get_module_config(r->server->module_config,
                                                 &cache_module);
+
+    if (cache && cache->provider_name &&
+        !strcmp(cache->provider_name, "mem")) {
+        recall_info = APR_RETRIEVE_OPTIONAL_FN(ap_mem_cache_recall_info);
+        if (recall_info == NULL ||
+            recall_info(h, &info_snapshot) != APR_SUCCESS) {
+            /* A mem-cache snapshot is required for a synchronized read. */
+            return 0;
+        }
+        info = &info_snapshot;
+    }
 
     /*
      * We now want to check if our cached data is still fresh. This depends
@@ -589,7 +624,7 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     /* extract s-maxage */
     if (cc_cresp && ap_cache_liststr(r->pool, cc_cresp, "s-maxage", &val)
         && val != NULL) {
-        smaxage = apr_atoi64(val);
+        smaxage = cache_parse_delta(val);
     }
     else {
         smaxage = -1;
@@ -599,7 +634,7 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     if (!conf->ignorecachecontrol
         && cc_req && ap_cache_liststr(r->pool, cc_req, "max-age", &val)
         && val != NULL) {
-        maxage_req = apr_atoi64(val);
+        maxage_req = cache_parse_delta(val);
     }
     else {
         maxage_req = -1;
@@ -608,7 +643,7 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     /* extract max-age from response */
     if (cc_cresp && ap_cache_liststr(r->pool, cc_cresp, "max-age", &val)
         && val != NULL) {
-        maxage_cresp = apr_atoi64(val);
+        maxage_cresp = cache_parse_delta(val);
     }
     else {
         maxage_cresp = -1;
@@ -630,7 +665,10 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     /* extract max-stale */
     if (cc_req && ap_cache_liststr(r->pool, cc_req, "max-stale", &val)) {
         if(val != NULL) {
-            maxstale = apr_atoi64(val);
+            maxstale = cache_parse_delta(val);
+            if (maxstale < 0) {
+                maxstale = 0;
+            }
         }
         else {
             /*
@@ -652,7 +690,10 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     if (!conf->ignorecachecontrol
         && cc_req && ap_cache_liststr(r->pool, cc_req, "min-fresh", &val)
         && val != NULL) {
-        minfresh = apr_atoi64(val);
+        minfresh = cache_parse_delta(val);
+        if (minfresh < 0) {
+            minfresh = APR_INT64_MAX / 4;
+        }
     }
     else {
         minfresh = 0;

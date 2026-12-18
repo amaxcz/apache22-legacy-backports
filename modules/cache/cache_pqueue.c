@@ -206,11 +206,12 @@ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
 {
     apr_ssize_t posn;
 
-    if (!q || !d || q->size <= 1 || !q->get || !q->pri || !q->set) {
+    if (!q || !d || q->size <= 1 || !q->get || !q->pri || !q->set ||
+        !q->d) {
         return APR_EINVAL;
     }
     posn = q->get(d);
-    if (posn <= 0 || posn >= q->size) {
+    if (posn <= 0 || posn >= q->size || q->d[posn] != d) {
         return APR_EINVAL;
     }
     --q->size;

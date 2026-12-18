@@ -537,9 +537,14 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
     }
 
     rc = apr_file_info_get(&finfo, APR_FINFO_SIZE, dobj->fd);
-    if (rc == APR_SUCCESS) {
-        dobj->file_size = finfo.size;
+    if (rc != APR_SUCCESS) {
+        apr_file_close(dobj->hfd);
+        dobj->hfd = NULL;
+        apr_file_close(dobj->fd);
+        dobj->fd = NULL;
+        return DECLINED;
     }
+    dobj->file_size = finfo.size;
 
     /* Read the bytes to setup the cache_info fields */
     rc = file_cache_recall_mydata(dobj->hfd, info, dobj, r);
