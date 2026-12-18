@@ -2585,6 +2585,10 @@ int main(int argc, const char * const argv[])
 #endif
     copyright();
     test();
+#ifdef USE_SSL
+    free(ssl_info);
+    ssl_info = NULL;
+#endif
     apr_pool_destroy(cntxt);
 
     return 0;

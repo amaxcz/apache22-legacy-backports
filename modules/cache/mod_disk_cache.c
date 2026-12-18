@@ -1097,6 +1097,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
                              APR_CREATE | APR_WRITE | APR_BINARY |
                              APR_BUFFERED | APR_EXCL, r->pool);
         if (rv != APR_SUCCESS) {
+            /* No temporary body file was created.  Preserve any complete
+             * cache entry that may still be associated with these paths. */
             return rv;
         }
         dobj->file_size = 0;
@@ -1108,6 +1110,17 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
     {
         const char *str;
         apr_size_t length, written;
+
+        if (AP_BUCKET_IS_ERROR(e)) {
+            /* An upstream error ends this body write.  Discard only the
+             * temporary body being written; the published cache entry is
+             * still a complete object and must remain available. */
+            if (dobj->tfd) {
+                file_cache_temp_errorcleanup(&dobj->tfd, dobj, r);
+            }
+            return APR_EGENERAL;
+        }
+
         rv = apr_bucket_read(e, &str, &length, APR_BLOCK_READ);
         if (rv != APR_SUCCESS) {
             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,

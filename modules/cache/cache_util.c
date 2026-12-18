@@ -223,6 +223,15 @@ static apr_time_t saturating_time_add(apr_time_t a, apr_time_t b)
     return a > APR_INT64_MAX - b ? APR_INT64_MAX : a + b;
 }
 
+static apr_int64_t freshness_window(apr_int64_t lifetime,
+                                    apr_int64_t maxstale,
+                                    apr_int64_t minfresh)
+{
+    apr_int64_t window = saturating_time_add(lifetime, maxstale);
+
+    return window > minfresh ? window - minfresh : 0;
+}
+
 /* do a HTTP/1.1 age calculation */
 CACHE_DECLARE(apr_int64_t) ap_cache_current_age(cache_info *info,
                                                 const apr_time_t age_value,
@@ -710,11 +719,16 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
     }
 
     /* handle expiration */
-    if (((smaxage != -1) && (age < (smaxage - minfresh))) ||
-        ((maxage != -1) && (age < (maxage + maxstale - minfresh))) ||
+    if (((smaxage != -1) &&
+         (age < freshness_window(smaxage, 0, minfresh))) ||
+        ((maxage != -1) &&
+         (age < freshness_window(maxage, maxstale, minfresh))) ||
         ((smaxage == -1) && (maxage == -1) &&
          (info->expire != APR_DATE_BAD) &&
-         (age < (apr_time_sec(info->expire - info->date) + maxstale - minfresh)))) {
+         (age < freshness_window(
+                    apr_time_sec(nonnegative_time_delta(info->expire,
+                                                        info->date)),
+                    maxstale, minfresh)))) {
 
         warn_head = apr_table_get(h->resp_hdrs, "Warning");
 
@@ -727,7 +741,8 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
         if (!(((smaxage != -1) && age < smaxage) ||
               ((maxage != -1) && age < maxage) ||
               (info->expire != APR_DATE_BAD &&
-               (apr_time_sec(info->expire - info->date)) > age))) {
+               apr_time_sec(nonnegative_time_delta(info->expire,
+                                                   info->date)) > age))) {
             /* make sure we don't stomp on a previous warning */
             if ((warn_head == NULL) ||
                 ((warn_head != NULL) && (ap_strstr_c(warn_head, "110") == NULL))) {

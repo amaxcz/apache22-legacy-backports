@@ -1084,7 +1084,7 @@ PROXY_DECLARE(const char *) ap_proxy_location_reverse_map(request_rec *r,
 {
     proxy_req_conf *rconf;
     struct proxy_alias *ent;
-    int i, l1, l2;
+    int i, nelts, l1, l2;
     char *u;
 
     /*
@@ -1099,12 +1099,17 @@ PROXY_DECLARE(const char *) ap_proxy_location_reverse_map(request_rec *r,
     l1 = strlen(url);
     if (conf->interpolate_env == 1) {
         rconf = ap_get_module_config(r->request_config, &proxy_module);
+        if (rconf == NULL || rconf->raliases == NULL) {
+            return url;
+        }
         ent = (struct proxy_alias *)rconf->raliases->elts;
+        nelts = rconf->raliases->nelts;
     }
     else {
         ent = (struct proxy_alias *)conf->raliases->elts;
+        nelts = conf->raliases->nelts;
     }
-    for (i = 0; i < conf->raliases->nelts; i++) {
+    for (i = 0; i < nelts; i++) {
         proxy_server_conf *sconf = (proxy_server_conf *)
             ap_get_module_config(r->server->module_config, &proxy_module);
         proxy_balancer *balancer;
@@ -2437,6 +2442,15 @@ static int is_socket_connected(apr_socket_t *sock)
  * The proxy is given by "backend", the target server
  * is contained in the "forward" member of "backend".
  */
+static void proxy_secure_zero(void *buffer, apr_size_t length)
+{
+    volatile unsigned char *p = buffer;
+
+    while (length--) {
+        *p++ = 0;
+    }
+}
+
 static apr_status_t send_http_connect(proxy_conn_rec *backend,
                                       server_rec *s)
 {
@@ -2494,6 +2508,7 @@ static apr_status_t send_http_connect(proxy_conn_rec *backend,
                                ap_get_server_banner());
     }
     if (written != request_len) {
+        proxy_secure_zero(buffer, sizeof(buffer));
         return APR_EGENERAL;
     }
 
@@ -2503,13 +2518,18 @@ static apr_status_t send_http_connect(proxy_conn_rec *backend,
         nbytes = (apr_size_t)request_len - sent;
         status = apr_socket_send(backend->sock, buffer + sent, &nbytes);
         if (status != APR_SUCCESS) {
+            proxy_secure_zero(buffer, sizeof(buffer));
             return status;
         }
         if (nbytes == 0) {
+            proxy_secure_zero(buffer, sizeof(buffer));
             return APR_EGENERAL;
         }
         sent += nbytes;
     }
+
+    /* The CONNECT request contains Proxy-Authorization credentials. */
+    proxy_secure_zero(buffer, sizeof(buffer));
 
     /* Read only through the end of the header block. Reading one byte at a
      * time avoids losing tunnel bytes that arrive in the same socket read. */

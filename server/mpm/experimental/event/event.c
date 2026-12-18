@@ -608,6 +608,19 @@ int ap_graceful_stop_signalled(void)
  * Child process main loop.
  */
 
+/* APR_RING uses the address of the two-pointer ring head as a
+ * conn_state_t sentinel.  UBSan's object-size check treats that
+ * intentional sentinel cast as if it pointed to a complete conn_state_t,
+ * although the macro only accesses timeout_list.
+ */
+#if defined(__clang__)
+__attribute__((no_sanitize("object-size")))
+#endif
+static void insert_timeout_tail(conn_state_t *state)
+{
+    APR_RING_INSERT_TAIL(&timeout_head, state, conn_state_t, timeout_list);
+}
+
 static int process_socket(apr_pool_t * p, apr_socket_t * sock,
                           conn_state_t * cs, int my_child_num,
                           int my_thread_num)
@@ -724,7 +737,15 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
         time_now = apr_time_now();
         cs->expiration_time = ap_server_conf->keep_alive_timeout + time_now;
         apr_thread_mutex_lock(timeout_mutex);
-        APR_RING_INSERT_TAIL(&timeout_head, cs, conn_state_t, timeout_list);
+        if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+            apr_thread_mutex_unlock(timeout_mutex);
+            cs->state = CONN_STATE_LINGER;
+            ap_lingering_close(c);
+            apr_pool_clear(p);
+            ap_push_pool(worker_queue_info, p);
+            return 0;
+        }
+        insert_timeout_tail(cs);
 
         pt->status = 0;
         /* Add work to pollset. These are always read events */
@@ -736,6 +757,16 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
             apr_thread_mutex_unlock(timeout_mutex);
             ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
                          "process_socket: apr_pollset_add failure");
+            ap_lingering_close(c);
+            apr_pool_clear(p);
+            ap_push_pool(worker_queue_info, p);
+            return 0;
+        }
+        if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+            apr_pollset_remove(event_pollset, &cs->pfd);
+            APR_RING_REMOVE(cs, timeout_list);
+            apr_thread_mutex_unlock(timeout_mutex);
+            cs->state = CONN_STATE_LINGER;
             ap_lingering_close(c);
             apr_pool_clear(p);
             ap_push_pool(worker_queue_info, p);
@@ -864,7 +895,6 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
     apr_status_t rc;
     proc_info *ti = dummy;
     int process_slot = ti->pid;
-    apr_pool_t *tpool = apr_thread_pool_get(thd);
     void *csd = NULL;
     apr_pool_t *ptrans;         /* Pool for per-transaction stuff */
     ap_listen_rec *lr;
@@ -904,8 +934,12 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
      */
 #define POLLSET_SCALE_FACTOR 1
 
+    /* These resources are shared with worker threads.  The listener thread's
+     * pool is destroyed when it exits, before join_workers() has necessarily
+     * joined all workers.  Keep them in the child pool instead.
+     */
     rc = apr_thread_mutex_create(&timeout_mutex, APR_THREAD_MUTEX_DEFAULT,
-                                 tpool);
+                                 pchild);
     if (rc != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
                      "creation of the timeout mutex failed.  Attempting to "
@@ -919,7 +953,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
     /* Create the main pollset */
     rc = apr_pollset_create(&event_pollset,
                             ap_threads_per_child * POLLSET_SCALE_FACTOR,
-                            tpool, APR_POLLSET_THREADSAFE);
+                            pchild, APR_POLLSET_THREADSAFE);
     if (rc != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rc, ap_server_conf,
                      "apr_pollset_create with Thread Safety failed. "
@@ -930,7 +964,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
 
     for (lr = ap_listeners; lr != NULL; lr = lr->next) {
         apr_pollfd_t pfd = { 0 };
-        pt = apr_pcalloc(tpool, sizeof(*pt));
+        pt = apr_pcalloc(pchild, sizeof(*pt));
         pfd.desc_type = APR_POLL_SOCKET;
         pfd.desc.s = lr->sd;
         pfd.reqevents = APR_POLLIN;

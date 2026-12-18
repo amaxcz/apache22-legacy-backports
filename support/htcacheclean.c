@@ -488,27 +488,26 @@ static int process_dir(char *path, apr_pool_t *pool, int depth)
                     if (format == DISK_FORMAT_VERSION) {
                         apr_off_t offset = 0;
 
-                        apr_file_seek(fd, APR_SET, &offset);
+                        if (apr_file_seek(fd, APR_SET, &offset)
+                            == APR_SUCCESS) {
+                            len = sizeof(disk_cache_info_t);
 
-                        len = sizeof(disk_cache_info_t);
-
-                        if (apr_file_read_full(fd, &disk_info, len,
-                                               &len) == APR_SUCCESS) {
-                            apr_file_close(fd);
-                            e = apr_palloc(pool, sizeof(ENTRY));
-                            APR_RING_INSERT_TAIL(&root, e, _entry, link);
-                            e->expire = disk_info.expire;
-                            e->response_time = disk_info.response_time;
-                            e->htime = d->htime;
-                            e->dtime = d->dtime;
-                            e->hsize = d->hsize;
-                            e->dsize = d->dsize;
-                            e->basename = apr_pstrdup(pool, d->basename);
-                            break;
+                            if (apr_file_read_full(fd, &disk_info, len,
+                                                   &len) == APR_SUCCESS) {
+                                apr_file_close(fd);
+                                e = apr_palloc(pool, sizeof(ENTRY));
+                                APR_RING_INSERT_TAIL(&root, e, _entry, link);
+                                e->expire = disk_info.expire;
+                                e->response_time = disk_info.response_time;
+                                e->htime = d->htime;
+                                e->dtime = d->dtime;
+                                e->hsize = d->hsize;
+                                e->dsize = d->dsize;
+                                e->basename = apr_pstrdup(pool, d->basename);
+                                break;
+                            }
                         }
-                        else {
-                            apr_file_close(fd);
-                        }
+                        apr_file_close(fd);
                     }
                     else if (format == VARY_FORMAT_VERSION) {
                         /* This must be a URL that added Vary headers later,
@@ -740,10 +739,10 @@ static void purge(char *path, apr_pool_t *pool, apr_off_t max)
 #define NL APR_EOL_STR
 static void usage(const char *error)
 {
-    if (error) {
+    if (errfile && error) {
     	apr_file_printf(errfile, "%s error: %s\n", shortname, error);
     }
-	apr_file_printf(errfile,
+	if (errfile) apr_file_printf(errfile,
     "%s -- program for cleaning the disk cache."                             NL
     "Usage: %s [-Dvtrn] -pPATH -lLIMIT [-PPIDFILE]" USER_SYNOPSIS            NL
     "       %s [-nti] -dINTERVAL -pPATH -lLIMIT [-PPIDFILE]" USER_SYNOPSIS   NL

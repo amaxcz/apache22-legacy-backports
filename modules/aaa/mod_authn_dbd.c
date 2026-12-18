@@ -92,6 +92,14 @@ static void authn_secure_zero(void *buffer, apr_size_t length)
     }
 }
 
+static apr_status_t authn_secure_zero_cleanup(void *data)
+{
+    char *secret = data;
+
+    authn_secure_zero(secret, strlen(secret));
+    return APR_SUCCESS;
+}
+
 static authn_status authn_dbd_password(request_rec *r, const char *user,
                                        const char *password)
 {
@@ -283,6 +291,9 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
     }
 
     *rethash = apr_pstrdup(r->pool, dbd_hash);
+    apr_pool_cleanup_register(r->pool, *rethash,
+                              authn_secure_zero_cleanup,
+                              apr_pool_cleanup_null);
     return AUTH_USER_FOUND;
 }
 static void authn_dbd_hooks(apr_pool_t *p)

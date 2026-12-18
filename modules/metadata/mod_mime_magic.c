@@ -94,6 +94,7 @@
 
 #include "ap_config.h"
 #include <limits.h>
+#include <errno.h>
 
 #include "httpd.h"
 #include "http_config.h"
@@ -956,15 +957,15 @@ static int apprentice(server_rec *s, apr_pool_t *p)
     /* parse it */
     for (lineno = 1; apr_file_gets(line, BUFSIZ, f) == APR_SUCCESS; lineno++) {
         int ws_offset;
-        char *last = line + strlen(line) - 1; /* guaranteed that len >= 1 since an
-                                               * "empty" line contains a '\n'
-                                               */
+        size_t line_len = strlen(line);
+
+        if (line_len == 0) {
+            continue;
+        }
 
         /* delete newline and any other trailing whitespace */
-        while (last >= line
-               && apr_isspace(*last)) {
-            *last = '\0';
-            --last;
+        while (line_len > 0 && apr_isspace((unsigned char)line[line_len - 1])) {
+            line[--line_len] = '\0';
         }
 
         /* skip leading whitespace */
@@ -1083,15 +1084,8 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
     /* allocate magic structure entry */
     m = (struct magic *) apr_pcalloc(p, sizeof(struct magic));
 
-    /* append to linked list */
+    /* Keep an invalid rule out of the list. */
     m->next = NULL;
-    if (!conf->magic || !conf->last) {
-        conf->magic = conf->last = m;
-    }
-    else {
-        conf->last->next = m;
-        conf->last = m;
-    }
 
     /* set values in magic structure */
     m->flag = 0;
@@ -1109,10 +1103,15 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
     }
 
     /* get offset, then skip over it */
-    m->offset = (int) strtol(l, &t, 0);
-    if (l == t) {
+    errno = 0;
+    {
+        long offset = strtol(l, &t, 0);
+        if (l == t || errno == ERANGE || offset < INT_MIN || offset > INT_MAX) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
                     MODNAME ": offset %s invalid", l);
+            return -1;
+        }
+        m->offset = (int)offset;
     }
     l = t;
 
@@ -1149,9 +1148,13 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
         if (*l == '+' || *l == '-')
             l++;
         if (apr_isdigit((unsigned char) *l)) {
-            m->in.offset = strtol(l, &t, 0);
-            if (*s == '-')
-                m->in.offset = -m->in.offset;
+            errno = 0;
+            m->in.offset = strtol(s, &t, 0);
+            if (errno == ERANGE) {
+                ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
+                            MODNAME ": indirect offset out of range");
+                return -1;
+            }
         }
         else
             t = l;
@@ -1298,6 +1301,14 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
                 MODNAME ": parse line=%d m=%x next=%x cont=%d desc=%s",
                 lineno, m, m->next, m->cont_level, m->desc);
 #endif /* MIME_MAGIC_DEBUG */
+
+    if (!conf->magic || !conf->last) {
+        conf->magic = conf->last = m;
+    }
+    else {
+        conf->last->next = m;
+        conf->last = m;
+    }
 
     return 0;
 }
@@ -1779,20 +1790,42 @@ static int mconvert(request_rec *r, union VALUETYPE *p, struct magic *m)
             *rt = '\0';
         return 1;
     case BESHORT:
-        p->h = (short) ((p->hs[0] << 8) | (p->hs[1]));
+        {
+            apr_uint16_t value = ((apr_uint16_t)(unsigned char)p->hs[0] << 8)
+                                 | (unsigned char)p->hs[1];
+            p->h = (!(m->flag & UNSIGNED) && (value & 0x8000))
+                ? (short)((apr_int32_t)value - 0x10000) : (short)value;
+        }
         return 1;
     case BELONG:
     case BEDATE:
-        p->l = (long)
-            ((p->hl[0] << 24) | (p->hl[1] << 16) | (p->hl[2] << 8) | (p->hl[3]));
+        {
+            apr_uint32_t value = ((apr_uint32_t)(unsigned char)p->hl[0] << 24)
+                               | ((apr_uint32_t)(unsigned char)p->hl[1] << 16)
+                               | ((apr_uint32_t)(unsigned char)p->hl[2] << 8)
+                               | (unsigned char)p->hl[3];
+            p->l = (!(m->flag & UNSIGNED) && (value & 0x80000000U))
+                ? (long)((apr_int64_t)value - 0x100000000LL) : (long)value;
+        }
         return 1;
     case LESHORT:
-        p->h = (short) ((p->hs[1] << 8) | (p->hs[0]));
+        {
+            apr_uint16_t value = ((apr_uint16_t)(unsigned char)p->hs[1] << 8)
+                                 | (unsigned char)p->hs[0];
+            p->h = (!(m->flag & UNSIGNED) && (value & 0x8000))
+                ? (short)((apr_int32_t)value - 0x10000) : (short)value;
+        }
         return 1;
     case LELONG:
     case LEDATE:
-        p->l = (long)
-            ((p->hl[3] << 24) | (p->hl[2] << 16) | (p->hl[1] << 8) | (p->hl[0]));
+        {
+            apr_uint32_t value = ((apr_uint32_t)(unsigned char)p->hl[3] << 24)
+                               | ((apr_uint32_t)(unsigned char)p->hl[2] << 16)
+                               | ((apr_uint32_t)(unsigned char)p->hl[1] << 8)
+                               | (unsigned char)p->hl[0];
+            p->l = (!(m->flag & UNSIGNED) && (value & 0x80000000U))
+                ? (long)((apr_int64_t)value - 0x100000000LL) : (long)value;
+        }
         return 1;
     default:
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,

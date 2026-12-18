@@ -487,9 +487,10 @@ static int status_handler(request_rec *r)
 
 #ifdef HAVE_TIMES
             /* Allow for OS/2 not having CPU stats */
-            if (ts || tu || tcu || tcs)
+            if ((ts || tu || tcu || tcs) && up_time > 0 && tick > 0)
                 ap_rprintf(r, "CPULoad: %g\n",
-                           (tu + ts + tcu + tcs) / tick / up_time * 100.);
+                           ((double)tu + (double)ts + (double)tcu + (double)tcs)
+                           / tick / up_time * 100.);
 #endif
 
             ap_rprintf(r, "Uptime: %ld\n", (long) (up_time));
@@ -515,9 +516,10 @@ static int status_handler(request_rec *r)
             ap_rprintf(r, "<dt>CPU Usage: u%g s%g cu%g cs%g",
                        tu / tick, ts / tick, tcu / tick, tcs / tick);
 
-            if (ts || tu || tcu || tcs)
+            if ((ts || tu || tcu || tcs) && up_time > 0 && tick > 0)
                 ap_rprintf(r, " - %.3g%% CPU load</dt>\n",
-                           (tu + ts + tcu + tcs) / tick / up_time * 100.);
+                           ((double)tu + (double)ts + (double)tcu + (double)tcs)
+                           / tick / up_time * 100.);
 #endif
 
             if (up_time > 0)

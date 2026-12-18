@@ -690,9 +690,22 @@ static char *ssl_var_lookup_ssl_cert_verify(apr_pool_t *p, conn_rec *c)
     else if (vrc == X509_V_OK && vinfo != NULL && strEQ(vinfo, "GENEROUS"))
         /* client verification done in generous way */
         result = "GENEROUS";
-    else
-        /* client verification failed */
-        result = apr_psprintf(p, "FAILED:%s", verr);
+    else {
+        const char *failure = verr;
+
+        /* A verification failure can be reported by OpenSSL without the
+         * optional mod_ssl error string having been populated. */
+        if (failure == NULL && vrc != X509_V_OK) {
+            failure = X509_verify_cert_error_string(vrc);
+        }
+        if (failure == NULL && vinfo != NULL) {
+            failure = vinfo;
+        }
+        if (failure == NULL) {
+            failure = "unknown certificate verification error";
+        }
+        result = apr_pstrcat(p, "FAILED:", failure, NULL);
+    }
 
     if (xs)
         X509_free(xs);

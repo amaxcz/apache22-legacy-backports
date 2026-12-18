@@ -324,6 +324,8 @@ static apr_status_t writev_it_all(apr_socket_t *s,
         bytes_written += n;
         if (rv != APR_SUCCESS)
             return rv;
+        if (n == 0 && bytes_written < len)
+            return APR_EGENERAL;
 
         /* If the write did not complete, adjust the iovecs and issue
          * apr_socket_sendv again
@@ -387,6 +389,9 @@ static apr_status_t sendfile_it_all(core_net_rec *c,
         total_bytes_left -= tmplen;
         if (!total_bytes_left || rv != APR_SUCCESS) {
             return rv;        /* normal case & error exit */
+        }
+        if (tmplen == 0) {
+            return APR_EGENERAL;
         }
 
         AP_DEBUG_ASSERT(total_bytes_left > 0 && tmplen > 0);
@@ -489,11 +494,17 @@ static apr_status_t emulate_sendfile(core_net_rec *c, apr_file_t *fd,
         sendlen = togo > sizeof(buffer) ? sizeof(buffer) : togo;
         o = 0;
         rv = apr_file_read(fd, buffer, &sendlen);
+        if (rv == APR_SUCCESS && sendlen == 0) {
+            return APR_EGENERAL;
+        }
         while (rv == APR_SUCCESS && sendlen) {
             bytes_sent = sendlen;
             rv = apr_socket_send(c->client_socket, &buffer[o], &bytes_sent);
             *nbytes += bytes_sent;
             if (rv == APR_SUCCESS) {
+                if (bytes_sent == 0) {
+                    return APR_EGENERAL;
+                }
                 sendlen -= bytes_sent; /* sendlen != bytes_sent ==> partial write */
                 o += bytes_sent;       /* o is where we are in the buffer */
                 togo -= bytes_sent;    /* track how much of the file we've sent */

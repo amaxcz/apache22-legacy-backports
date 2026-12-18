@@ -300,6 +300,7 @@ static int cache_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
 {
     request_rec *r = f->r;
     cache_request_rec *cache;
+    apr_status_t rv;
 
     cache = (cache_request_rec *) ap_get_module_config(r->request_config,
                                                        &cache_module);
@@ -326,7 +327,14 @@ static int cache_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
     }
 
     /* recall_headers() was called in cache_select() */
-    cache->provider->recall_body(cache->handle, r->pool, bb);
+    rv = cache->provider->recall_body(cache->handle, r->pool, bb);
+    if (rv != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "cache: failed to recall cached response body");
+        apr_brigade_cleanup(bb);
+        ap_remove_output_filter(f);
+        return rv;
+    }
 
     /* This filter is done once it has served up its content */
     ap_remove_output_filter(f);
@@ -405,6 +413,13 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
     for (e = APR_BRIGADE_FIRST(in); e != APR_BRIGADE_SENTINEL(in);
          e = APR_BUCKET_NEXT(e)) {
         if (AP_BUCKET_IS_ERROR(e)) {
+            if (cache->in_checked && cache->handle) {
+                rv = cache->provider->store_body(cache->handle, r, in);
+                if (rv != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_DEBUG, rv, r->server,
+                                 "cache: provider discarded incomplete response");
+                }
+            }
             ap_remove_output_filter(f);
             ap_cache_remove_lock(conf, r, cache->handle ?
                     (char *)cache->handle->cache_obj->key : NULL, NULL);
@@ -657,7 +672,16 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
             APR_BRIGADE_INSERT_TAIL(bb, bkt);
         }
         else {
-            cache->provider->recall_body(cache->handle, r->pool, bb);
+            rv = cache->provider->recall_body(cache->handle, r->pool, bb);
+            if (rv != APR_SUCCESS) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                              "cache: failed to recall revalidated response body");
+                apr_brigade_cleanup(bb);
+                cache->block_response = 1;
+                ap_cache_remove_lock(conf, r, cache->handle ?
+                        (char *)cache->handle->cache_obj->key : NULL, NULL);
+                return rv;
+            }
         }
 
         cache->block_response = 1;
@@ -963,7 +987,16 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
             APR_BRIGADE_INSERT_TAIL(bb, bkt);
         }
         else {
-            cache->provider->recall_body(cache->handle, r->pool, bb);
+            rv = cache->provider->recall_body(cache->handle, r->pool, bb);
+            if (rv != APR_SUCCESS) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                              "cache: failed to recall stale response body");
+                apr_brigade_cleanup(bb);
+                cache->block_response = 1;
+                ap_cache_remove_lock(conf, r, cache->handle ?
+                        (char *)cache->handle->cache_obj->key : NULL, NULL);
+                return rv;
+            }
         }
 
         cache->block_response = 1;

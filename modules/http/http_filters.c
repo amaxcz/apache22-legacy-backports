@@ -306,7 +306,7 @@ static apr_status_t read_chunked_trailers(http_ctx_t *ctx, ap_filter_t *f,
         rv = APR_EINVAL;
     }
 
-    if(!merge) {
+    if (!merge || rv != APR_SUCCESS) {
         r->headers_in = saved_headers_in;
     }
     else {
@@ -543,8 +543,13 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
 
             if (ctx->state == BODY_CHUNK_TRAILER) {
                 /* Treat UNSET as DISABLE - trailers aren't merged by default */
-                return read_chunked_trailers(ctx, f, b,
+                rv = read_chunked_trailers(ctx, f, b,
                             conf->merge_trailers == AP_MERGE_TRAILERS_ENABLE);
+                if (rv != APR_SUCCESS) {
+                    return bail_out_on_error(ctx, f,
+                             f->r->status ? f->r->status : HTTP_BAD_REQUEST);
+                }
+                return rv;
             }
 
             break;

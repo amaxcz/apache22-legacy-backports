@@ -29,6 +29,7 @@
                                             -- Unknown    */
 #include "ssl_private.h"
 #include "apr_date.h"
+#include <limits.h>
 
 /*  _________________________________________________________________
 **
@@ -851,6 +852,13 @@ static apr_status_t ssl_filter_write(ap_filter_t *f,
         return APR_EGENERAL;
     }
 
+    if (len == 0) {
+        return APR_SUCCESS;
+    }
+    if (len > INT_MAX) {
+        return APR_EINVAL;
+    }
+
     outctx = (bio_filter_out_ctx_t *)BIO_get_data(filter_ctx->pbioWrite);
     res = SSL_write(filter_ctx->pssl, (unsigned char *)data, len);
 
@@ -1079,13 +1087,22 @@ static apr_status_t ssl_filter_io_shutdown(ssl_filter_ctx_t *filter_ctx,
 static apr_status_t ssl_io_filter_cleanup(void *data)
 {
     ssl_filter_ctx_t *filter_ctx = data;
+    SSLConnRec *sslconn = NULL;
 
     if (filter_ctx->pssl) {
         conn_rec *c = (conn_rec *)SSL_get_app_data(filter_ctx->pssl);
-        SSLConnRec *sslconn = myConnConfig(c);
+        sslconn = myConnConfig(c);
 
         SSL_free(filter_ctx->pssl);
         sslconn->ssl = filter_ctx->pssl = NULL;
+    }
+
+    /* client_cert owns a reference independent of SSL's peer-certificate
+     * reference.  Abortive connections may bypass ssl_filter_io_shutdown().
+     */
+    if (filter_ctx->config && filter_ctx->config->client_cert) {
+        X509_free(filter_ctx->config->client_cert);
+        filter_ctx->config->client_cert = NULL;
     }
 
     return APR_SUCCESS;
@@ -1602,6 +1619,18 @@ static apr_status_t ssl_io_filter_output(ap_filter_t *f,
                 break;
             }
 
+            /* SSL_write() accepts an int length.  Split large buckets so
+             * each call stays representable and the brigade retains the
+             * unwritten remainder if a later write must be retried.
+             */
+            if (len > INT_MAX) {
+                status = apr_bucket_split(bucket, INT_MAX);
+                if (status != APR_SUCCESS) {
+                    break;
+                }
+                len = INT_MAX;
+            }
+
             status = ssl_filter_write(f, data, len);
             apr_bucket_delete(bucket);
 
@@ -1624,7 +1653,7 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
     conn_rec *c = r->connection;
     struct modssl_buffer_ctx *ctx;
     apr_bucket_brigade *tempb;
-    apr_off_t total = 0; /* total length buffered */
+    apr_size_t total = 0; /* total length buffered */
     int eos = 0; /* non-zero once EOS is seen */
 
     /* Create the context which will be passed to the input filter;
@@ -1649,11 +1678,20 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
          * level, allowing content/resource filters to run later, if
          * necessary. */
 
+        if (r->proto_input_filters == NULL) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "no protocol input filter for SSL buffer");
+            apr_brigade_destroy(tempb);
+            apr_pool_destroy(ctx->pool);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         rv = ap_get_brigade(r->proto_input_filters, tempb, AP_MODE_READBYTES,
                             APR_BLOCK_READ, 8192);
         if (rv) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "could not read request body for SSL buffer");
+            apr_brigade_destroy(tempb);
+            apr_pool_destroy(ctx->pool);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 
@@ -1673,7 +1711,17 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
                 if (rv != APR_SUCCESS) {
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                                   "could not read bucket for SSL buffer");
+                    apr_brigade_destroy(tempb);
+                    apr_pool_destroy(ctx->pool);
                     return HTTP_INTERNAL_SERVER_ERROR;
+                }
+                if (total > maxlen || len > maxlen - total) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "request body exceeds maximum size (%"
+                                  APR_SIZE_T_FMT ") for SSL buffer", maxlen);
+                    apr_brigade_destroy(tempb);
+                    apr_pool_destroy(ctx->pool);
+                    return HTTP_REQUEST_ENTITY_TOO_LARGE;
                 }
                 total += len;
             }
@@ -1682,6 +1730,8 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
             if (rv != APR_SUCCESS) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                               "could not setaside bucket for SSL buffer");
+                apr_brigade_destroy(tempb);
+                apr_pool_destroy(ctx->pool);
                 return HTTP_INTERNAL_SERVER_ERROR;
             }
 
@@ -1690,17 +1740,10 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
         }
 
         ap_log_cerror(APLOG_MARK, APLOG_DEBUG, 0, c,
-                      "total of %" APR_OFF_T_FMT " bytes in buffer, eos=%d",
+                      "total of %" APR_SIZE_T_FMT " bytes in buffer, eos=%d",
                       total, eos);
 
         /* Fail if this exceeds the maximum buffer size. */
-        if (total > maxlen) {
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                          "request body exceeds maximum size (%" APR_SIZE_T_FMT 
-                          ") for SSL buffer", maxlen);
-            return HTTP_REQUEST_ENTITY_TOO_LARGE;
-        }
-
     } while (!eos);
 
     apr_brigade_destroy(tempb);
@@ -1709,7 +1752,8 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
      * filters.  It should strictly only be necessary to remove filters
      * at exactly ftype == AP_FTYPE_PROTOCOL, since this filter will 
      * precede all > AP_FTYPE_PROTOCOL anyway. */
-    while (r->proto_input_filters->frec->ftype < AP_FTYPE_CONNECTION) {
+    while (r->proto_input_filters != NULL
+           && r->proto_input_filters->frec->ftype < AP_FTYPE_CONNECTION) {
         ap_remove_input_filter(r->proto_input_filters);
     }
 

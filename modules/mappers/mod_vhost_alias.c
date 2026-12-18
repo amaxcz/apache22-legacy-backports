@@ -384,7 +384,7 @@ static int vhost_alias_interpolate(request_rec *r, const char *name,
     }
     *dest = '\0';
     /* no double slashes */
-    if (last == '/') {
+    if (last == '/' && *uri == '/') {
         ++uri;
     }
 

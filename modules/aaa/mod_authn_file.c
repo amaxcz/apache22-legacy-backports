@@ -135,6 +135,14 @@ static void authn_secure_zero(void *buffer, apr_size_t length)
     }
 }
 
+static apr_status_t authn_secure_zero_cleanup(void *data)
+{
+    char *secret = data;
+
+    authn_secure_zero(secret, strlen(secret));
+    return APR_SUCCESS;
+}
+
 static authn_status get_realm_hash(request_rec *r, const char *user,
                                    const char *realm, char **rethash)
 {
@@ -185,6 +193,9 @@ static authn_status get_realm_hash(request_rec *r, const char *user,
     }
 
     *rethash = file_hash;
+    apr_pool_cleanup_register(r->pool, file_hash,
+                              authn_secure_zero_cleanup,
+                              apr_pool_cleanup_null);
 
     return AUTH_USER_FOUND;
 }

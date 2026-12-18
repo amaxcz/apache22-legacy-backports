@@ -66,6 +66,15 @@ static int parse_listen_int(const char *arg, int allow_zero, int *value)
 }
 
 /* TODO: make_sock is just begging and screaming for APR abstraction */
+static void close_listener_socket(ap_listen_rec *listener)
+{
+    if (listener->sd) {
+        apr_socket_close(listener->sd);
+        listener->sd = NULL;
+    }
+    listener->active = 0;
+}
+
 static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
 {
     apr_socket_t *s = server->sd;
@@ -85,7 +94,7 @@ static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
         ap_log_perror(APLOG_MARK, APLOG_CRIT, stat, p,
                       "make_sock: for address %pI, apr_socket_opt_set: (SO_REUSEADDR)",
                       server->bind_addr);
-        apr_socket_close(s);
+        close_listener_socket(server);
         return stat;
     }
 #endif
@@ -95,7 +104,7 @@ static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
         ap_log_perror(APLOG_MARK, APLOG_CRIT, stat, p,
                       "make_sock: for address %pI, apr_socket_opt_set: (SO_KEEPALIVE)",
                       server->bind_addr);
-        apr_socket_close(s);
+        close_listener_socket(server);
         return stat;
     }
 
@@ -107,7 +116,7 @@ static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
                           "make_sock: for address %pI, apr_socket_opt_set: "
                           "(IPV6_V6ONLY)",
                           server->bind_addr);
-            apr_socket_close(s);
+            close_listener_socket(server);
             return stat;
         }
     }
@@ -161,7 +170,7 @@ static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
         ap_log_perror(APLOG_MARK, APLOG_STARTUP|APLOG_CRIT, stat, p,
                       "make_sock: could not bind to address %pI",
                       server->bind_addr);
-        apr_socket_close(s);
+        close_listener_socket(server);
         return stat;
     }
 
@@ -170,7 +179,7 @@ static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
                       "make_sock: unable to listen for connections "
                       "on address %pI",
                       server->bind_addr);
-        apr_socket_close(s);
+        close_listener_socket(server);
         return stat;
     }
 
@@ -190,7 +199,7 @@ static apr_status_t make_sock(apr_pool_t *p, ap_listen_rec *server)
         ap_log_perror(APLOG_MARK, APLOG_CRIT, stat, p,
                     "make_sock: for address %pI, apr_socket_opt_set: (SO_REUSEADDR)",
                      server->bind_addr);
-        apr_socket_close(s);
+        close_listener_socket(server);
         return stat;
     }
 #endif
@@ -386,10 +395,7 @@ failed:
         }
         while (cur) {
             ap_listen_rec *next = cur->next;
-            if (cur->sd) {
-                apr_socket_close(cur->sd);
-                cur->sd = NULL;
-            }
+            close_listener_socket(cur);
             cur = next;
         }
     }
@@ -538,8 +544,7 @@ static int open_listeners(apr_pool_t *pool)
 
     /* close the old listeners */
     for (lr = old_listeners; lr; lr = next) {
-        apr_socket_close(lr->sd);
-        lr->active = 0;
+        close_listener_socket(lr);
         next = lr->next;
     }
     old_listeners = NULL;
@@ -642,8 +647,7 @@ AP_DECLARE_NONSTD(void) ap_close_listeners(void)
     ap_listen_rec *lr;
 
     for (lr = ap_listeners; lr; lr = lr->next) {
-        apr_socket_close(lr->sd);
-        lr->active = 0;
+        close_listener_socket(lr);
     }
 }
 

@@ -34,19 +34,27 @@ char * ajp_msg_dump(apr_pool_t *pool, ajp_msg_t *msg, char *err)
     char        *current;
     char        *rv, *p;
     apr_size_t  bl = 8192;
+    apr_size_t  used;
+    int         n;
     apr_byte_t  x;
     apr_size_t  len = msg->len;
 
     /* Display only first 1024 bytes */
     if (len > 1024)
         len = 1024;
+    if (len > msg->max_size)
+        len = msg->max_size;
     rv = apr_palloc(pool, bl);
-    apr_snprintf(rv, bl,
-                 "ajp_msg_dump(): %s pos=%" APR_SIZE_T_FMT
-                 " len=%" APR_SIZE_T_FMT " max=%" APR_SIZE_T_FMT "\n",
-                 err, msg->pos, msg->len, msg->max_size);
-    bl -= strlen(rv);
-    p = rv + strlen(rv);
+    n = apr_snprintf(rv, bl,
+                     "ajp_msg_dump(): %s pos=%" APR_SIZE_T_FMT
+                     " len=%" APR_SIZE_T_FMT " max=%" APR_SIZE_T_FMT "\n",
+                     err, msg->pos, msg->len, msg->max_size);
+    if (n < 0 || (apr_size_t)n >= bl) {
+        rv[bl - 1] = '\0';
+        return rv;
+    }
+    used = (apr_size_t)n;
+    p = rv + used;
     for (i = 0; i < len; i += 16) {
         current = line;
 
@@ -81,11 +89,14 @@ char * ajp_msg_dump(apr_pool_t *pool, ajp_msg_t *msg, char *err)
         }
 
         *current++ = '\0';
-        apr_snprintf(p, bl,
-                     "ajp_msg_dump(): %.4lx    %s\n",
-                     (unsigned long)i, line);
-        bl -= strlen(rv);
-        p = rv + strlen(rv);
+        n = apr_snprintf(p, bl - used,
+                         "ajp_msg_dump(): %.4lx    %s\n",
+                         (unsigned long)i, line);
+        if (n < 0 || (apr_size_t)n >= bl - used) {
+            break;
+        }
+        used += (apr_size_t)n;
+        p = rv + used;
 
     }
 

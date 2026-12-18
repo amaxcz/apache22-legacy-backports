@@ -1320,6 +1320,9 @@ static struct ent *make_parent_entry(apr_int32_t autoindex_opts,
             }
         }
         p->desc = find_desc(d, testpath);
+        if (p->desc) {
+            p->desc = apr_pstrdup(r->pool, p->desc);
+        }
     }
     return p;
 }
@@ -1422,6 +1425,9 @@ static struct ent *make_autoindex_entry(const apr_finfo_t *dirent,
         }
 
         p->desc = find_desc(d, rr->filename);
+        if (p->desc) {
+            p->desc = apr_pstrdup(r->pool, p->desc);
+        }
 
         if ((!p->desc) && (autoindex_opts & SCAN_HTML_TITLES)) {
             p->desc = apr_pstrdup(r->pool, find_title(rr));
@@ -1485,7 +1491,7 @@ static char *terminate_description(autoindex_config_rec *d, char *desc,
             --maxsize;
         }
     }
-    if (!maxsize && desc[x] != '\0') {
+    if (!maxsize && x > 0 && desc[x] != '\0') {
         desc[x - 1] = '>';      /* Grump. */
         desc[x] = '\0';         /* Double Grump! */
     }

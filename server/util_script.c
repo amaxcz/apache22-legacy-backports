@@ -428,6 +428,7 @@ static int set_cookie_doo_doo(void *v, const char *key, const char *val)
 }
 
 #define HTTP_UNSET (-HTTP_OK)
+#define GETSFUNC_LINE_TOO_LONG (-2)
 
 AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
                                        int (*getsfunc) (char *, int, void *),
@@ -471,6 +472,12 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
                           "Script timed out before returning headers: %s",
                           apr_filepath_name_get(r->filename));
             return HTTP_GATEWAY_TIME_OUT;
+        }
+        else if (rv == GETSFUNC_LINE_TOO_LONG) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR|APLOG_TOCLIENT, 0, r,
+                          "Script returned an overlong header line: %s",
+                          apr_filepath_name_get(r->filename));
+            return HTTP_INTERNAL_SERVER_ERROR;
         }
 
         /* Delete terminal (CR?)LF */
@@ -647,7 +654,18 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
 
 static int getsfunc_FILE(char *buf, int len, void *f)
 {
-    return apr_file_gets(buf, len, (apr_file_t *) f) == APR_SUCCESS;
+    apr_status_t rv = apr_file_gets(buf, len, (apr_file_t *) f);
+    apr_size_t used;
+
+    if (rv != APR_SUCCESS) {
+        return 0;
+    }
+    used = strlen(buf);
+    if (len > 1 && used == (apr_size_t)len - 1 &&
+        (used == 0 || buf[used - 1] != '\n')) {
+        return GETSFUNC_LINE_TOO_LONG;
+    }
+    return 1;
 }
 
 AP_DECLARE(int) ap_scan_script_header_err(request_rec *r, apr_file_t *f,
@@ -688,6 +706,11 @@ static int getsfunc_BRIGADE(char *buf, int len, void *arg)
                 *dst++ = *src;
             }
             src++;
+        }
+
+        if (!done && dst == dst_end) {
+            *dst = '\0';
+            return GETSFUNC_LINE_TOO_LONG;
         }
 
         if (src < src_end) {
@@ -732,8 +755,9 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
     else
         p = ap_strchr_c(strs->curpos, '\0');
     remaining = (apr_size_t)(p - strs->curpos);
-    if (remaining > (apr_size_t)len) {
-        remaining = (apr_size_t)len;
+    /* Leave room for the terminating NUL written below. */
+    if (remaining >= (apr_size_t)len) {
+        return GETSFUNC_LINE_TOO_LONG;
     }
     t = (int)remaining;
     memcpy(w, strs->curpos, remaining);

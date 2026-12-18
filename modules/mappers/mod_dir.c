@@ -287,6 +287,7 @@ static int fixup_dir(request_rec *r)
             r->err_headers_out = apr_table_overlay(r->pool, r->err_headers_out,
                                                dir_table_copy(r->pool,
                                                               rr->err_headers_out));
+            ap_destroy_sub_req(rr);
             return error_notfound;
         }
 

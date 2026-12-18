@@ -84,6 +84,7 @@ int ssl_rand_seed(server_rec *s, apr_pool_t *p, ssl_rsctx_t nCtx, char *prefix)
             }
 #ifdef HAVE_SSL_RAND_EGD
             else if (pRandSeed->nSrc == SSL_RSSRC_EGD) {
+                int n;
                 /*
                  * seed in contents provided by the external
                  * Entropy Gathering Daemon (EGD)

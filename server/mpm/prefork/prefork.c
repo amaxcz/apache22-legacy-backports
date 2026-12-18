@@ -504,18 +504,35 @@ static void child_main(int child_num_arg)
     my_child_num = child_num_arg;
     ap_my_pid = getpid();
     requests_this_child = 0;
+    pchild = NULL;
 
     ap_fatal_signal_child_setup(ap_server_conf);
 
     /* Get a sub context for global allocations in this child, so that
      * we can have cleanups occur when the child exits.
      */
-    apr_allocator_create(&allocator);
+    status = apr_allocator_create(&allocator);
+    if (status != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, status, ap_server_conf,
+                     "Couldn't create child allocator");
+        clean_child_exit(APEXIT_CHILDSICK);
+    }
     apr_allocator_max_free_set(allocator, ap_max_mem_free);
-    apr_pool_create_ex(&pchild, pconf, NULL, allocator);
+    status = apr_pool_create_ex(&pchild, pconf, NULL, allocator);
+    if (status != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, status, ap_server_conf,
+                     "Couldn't create child pool");
+        apr_allocator_destroy(allocator);
+        clean_child_exit(APEXIT_CHILDSICK);
+    }
     apr_allocator_owner_set(allocator, pchild);
 
-    apr_pool_create(&ptrans, pchild);
+    status = apr_pool_create(&ptrans, pchild);
+    if (status != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, status, ap_server_conf,
+                     "Couldn't create transaction pool");
+        clean_child_exit(APEXIT_CHILDSICK);
+    }
     apr_pool_tag(ptrans, "transaction");
 
     /* needs to be done before we switch UIDs so we have permissions */
@@ -554,8 +571,12 @@ static void child_main(int child_num_arg)
         pfd.reqevents = APR_POLLIN;
         pfd.client_data = lr;
 
-        /* ### check the status */
-        (void) apr_pollset_add(pollset, &pfd);
+        status = apr_pollset_add(pollset, &pfd);
+        if (status != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_EMERG, status, ap_server_conf,
+                         "Couldn't add listener to child pollset");
+            clean_child_exit(APEXIT_CHILDSICK);
+        }
     }
 
     mpm_state = AP_MPMQ_RUNNING;

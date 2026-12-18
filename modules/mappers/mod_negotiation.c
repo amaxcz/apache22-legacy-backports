@@ -979,7 +979,8 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
             const char *body;
 
             if (body1 == NULL) {
-                return HTTP_INTERNAL_SERVER_ERROR;
+                status = HTTP_INTERNAL_SERVER_ERROR;
+                goto cleanup;
             }
 
             strip_paren_comments(body1);
@@ -1005,7 +1006,8 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
                                   "Parse error in type map, Content-Length: "
                                   "'%s' in %s is invalid.",
                                   body, r->filename);
-                    break;
+                    status = HTTP_INTERNAL_SERVER_ERROR;
+                    goto cleanup;
                 }
                 mime_info.bytes = number;
                 has_content = 1;
@@ -1033,14 +1035,22 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
                 char *tag = apr_pstrdup(neg->pool, body);
                 char *eol = strchr(tag, '\0');
                 apr_size_t len = MAX_STRING_LEN;
-                while (--eol >= tag && apr_isspace(*eol))
-                    *eol = '\0';
+                while (eol > tag && apr_isspace((unsigned char)eol[-1]))
+                    *--eol = '\0';
+                if (eol == tag) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "Syntax error in type map: empty Body tag in %s",
+                                  r->filename);
+                    status = HTTP_INTERNAL_SERVER_ERROR;
+                    goto cleanup;
+                }
                 if ((mime_info.body = get_body(buffer, &len, tag, *map)) < 0) {
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                                   "Syntax error in type map, no end tag '%s'"
                                   "found in %s for Body: content.",
                                   tag, r->filename);
-                     break;
+                    status = HTTP_INTERNAL_SERVER_ERROR;
+                    goto cleanup;
                 }
                 mime_info.bytes = len;
                 mime_info.file_name = apr_pstrdup(neg->pool,
@@ -1059,8 +1069,14 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
         }
     } while (hstate != header_eof);
 
+    status = OK;
+
+  cleanup:
     if (map_)
         apr_file_close(map_);
+
+    if (status != OK)
+        return status;
 
     set_vlist_validator(r, rr);
 

@@ -119,6 +119,14 @@ static void authn_secure_zero(void *buffer, apr_size_t length)
     }
 }
 
+static apr_status_t authn_secure_zero_cleanup(void *data)
+{
+    char *secret = data;
+
+    authn_secure_zero(secret, strlen(secret));
+    return APR_SUCCESS;
+}
+
 static authn_status check_dbm_pw(request_rec *r, const char *user,
                                  const char *password)
 {
@@ -127,6 +135,7 @@ static authn_status check_dbm_pw(request_rec *r, const char *user,
     apr_status_t rv;
     char *dbm_password;
     char *colon_pw;
+    apr_size_t dbm_password_len;
 
     rv = fetch_dbm_value(conf->dbmtype, conf->pwfile, user, &dbm_password,
                          r->pool);
@@ -142,13 +151,14 @@ static authn_status check_dbm_pw(request_rec *r, const char *user,
         return AUTH_USER_NOT_FOUND;
     }
 
+    dbm_password_len = strlen(dbm_password);
     colon_pw = ap_strchr(dbm_password, ':');
     if (colon_pw) {
         *colon_pw = '\0';
     }
 
     rv = apr_password_validate(password, dbm_password);
-    authn_secure_zero(dbm_password, strlen(dbm_password));
+    authn_secure_zero(dbm_password, dbm_password_len);
 
     if (rv != APR_SUCCESS) {
         return AUTH_DENIED;
@@ -187,6 +197,9 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
     }
 
     *rethash = dbm_hash;
+    apr_pool_cleanup_register(r->pool, dbm_hash,
+                              authn_secure_zero_cleanup,
+                              apr_pool_cleanup_null);
 
     return AUTH_USER_FOUND;
 }

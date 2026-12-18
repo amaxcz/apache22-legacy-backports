@@ -345,11 +345,9 @@ int main(int argc, const char * const argv[])
         rv = APR_EGENERAL;
     }
     if (!interrupted && rv == APR_SUCCESS) {
-        if (!interrupted && rv == APR_SUCCESS) {
-            rv = apr_file_rename(temp_path, target, cntxt);
-            if (rv == APR_SUCCESS) {
-                return 0;
-            }
+        rv = apr_file_rename(temp_path, target, cntxt);
+        if (rv == APR_SUCCESS) {
+            return 0;
         }
     }
 

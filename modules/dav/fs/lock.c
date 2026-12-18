@@ -777,13 +777,13 @@ static dav_error * dav_fs_load_locknull_list(apr_pool_t *p, const char *dirpath,
     apr_file_t *file = NULL;
     dav_error *err = NULL;
     apr_size_t amt;
+    apr_status_t rv;
     char *scan;
     const char *scanend;
-    apr_status_t rv;
 
     dav_buffer_init(p, pbuf, dirpath);
 
-    if (pbuf->buf[pbuf->cur_len - 1] == '/')
+    if (pbuf->cur_len && pbuf->buf[pbuf->cur_len - 1] == '/')
         pbuf->buf[--pbuf->cur_len] = '\0';
 
     dav_buffer_place(p, pbuf, "/" DAV_FS_STATE_DIR "/" DAV_FS_LOCK_NULL_FILE);
@@ -805,7 +805,8 @@ static dav_error * dav_fs_load_locknull_list(apr_pool_t *p, const char *dirpath,
         goto loaderror;
     }
 
-    if (finfo.size != (apr_size_t)finfo.size) {
+    if (finfo.size < 0 || finfo.size != (apr_off_t)(apr_size_t)finfo.size
+        || (apr_size_t)finfo.size > APR_SIZE_MAX - DAV_BUFFER_PAD) {
         err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
                             apr_psprintf(p,
                                         "Opened but rejected huge file %s",
@@ -815,8 +816,15 @@ static dav_error * dav_fs_load_locknull_list(apr_pool_t *p, const char *dirpath,
 
     amt = (apr_size_t)finfo.size;
     dav_set_bufsize(p, pbuf, amt);
-    if (apr_file_read(file, pbuf->buf, &amt) != APR_SUCCESS
-        || amt != finfo.size) {
+    if (pbuf->buf == NULL || pbuf->alloc_len < amt || pbuf->cur_len != amt) {
+        err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
+                            apr_psprintf(p,
+                                        "Could not allocate locknull file buffer for %s",
+                                        dirpath));
+        goto loaderror;
+    }
+    if (apr_file_read_full(file, pbuf->buf, amt, &amt) != APR_SUCCESS
+        || amt != (apr_size_t)finfo.size) {
         err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
                             apr_psprintf(p,
                                         "Failure reading locknull file "
@@ -842,7 +850,13 @@ static dav_error * dav_fs_load_locknull_list(apr_pool_t *p, const char *dirpath,
     }
 
   loaderror:
-    apr_file_close(file);
+    rv = apr_file_close(file);
+    if (err == NULL && rv != APR_SUCCESS) {
+        err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, rv,
+                            apr_psprintf(p,
+                                        "Could not close locknull file for %s",
+                                        dirpath));
+    }
     return err;
 }
 
@@ -857,9 +871,15 @@ static dav_error * dav_fs_save_locknull_list(apr_pool_t *p, const char *dirpath,
     apr_file_t *file = NULL;
     dav_error *err = NULL;
     apr_size_t amt;
+    apr_status_t rv;
 
     if (pbuf->buf == NULL)
         return NULL;
+
+    if (dirpath[0] == '\0') {
+        return dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
+                             "Invalid empty directory path for locknull file");
+    }
 
     dav_fs_ensure_state_dir(p, dirpath);
     pathname = apr_pstrcat(p,
@@ -888,7 +908,7 @@ static dav_error * dav_fs_save_locknull_list(apr_pool_t *p, const char *dirpath,
     }
 
     amt = pbuf->cur_len;
-    if (apr_file_write(file, pbuf->buf, &amt) != APR_SUCCESS
+    if (apr_file_write_full(file, pbuf->buf, amt, &amt) != APR_SUCCESS
         || amt != pbuf->cur_len) {
         err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
                             apr_psprintf(p,
@@ -897,7 +917,12 @@ static dav_error * dav_fs_save_locknull_list(apr_pool_t *p, const char *dirpath,
                                         pbuf->cur_len, pathname));
     }
 
-    apr_file_close(file);
+    rv = apr_file_close(file);
+    if (err == NULL && rv != APR_SUCCESS) {
+        err = dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, rv,
+                            apr_psprintf(p,
+                                        "Error closing %s", pathname));
+    }
     return err;
 }
 

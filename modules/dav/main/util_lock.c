@@ -535,6 +535,7 @@ DAV_DECLARE(int) dav_unlock(request_rec *r, const dav_resource *resource,
                                           &lock_resource)) != NULL) {
         /* ### add a higher-level desc? */
         /* ### should return err! */
+        (*hooks->close_lockdb)(lockdb);
         return err->status;
     }
 

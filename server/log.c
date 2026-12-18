@@ -296,16 +296,24 @@ static int log_child(apr_pool_t *p, const char *progname,
         pname = apr_pstrdup(p, args[0]);
         procnew = (apr_proc_t *)apr_pcalloc(p, sizeof(*procnew));
 
-        if ((rc = apr_file_open_stdout(&outfile, p)) == APR_SUCCESS) {
+        rc = apr_file_open_stdout(&outfile, p);
+        if (rc == APR_SUCCESS) {
             rc = apr_procattr_child_out_set(procattr, outfile, NULL);
-            if (dummy_stderr)
-                rc = apr_procattr_child_err_set(procattr, outfile, NULL);
-            else if ((rc = apr_file_open_stderr(&errfile, p)) == APR_SUCCESS)
+        }
+        if (rc == APR_SUCCESS && dummy_stderr) {
+            rc = apr_procattr_child_err_set(procattr, outfile, NULL);
+        }
+        else if (rc == APR_SUCCESS) {
+            rc = apr_file_open_stderr(&errfile, p);
+            if (rc == APR_SUCCESS) {
                 rc = apr_procattr_child_err_set(procattr, errfile, NULL);
+            }
         }
 
-        rc = apr_proc_create(procnew, pname, (const char * const *)args,
-                             NULL, procattr, p);
+        if (rc == APR_SUCCESS) {
+            rc = apr_proc_create(procnew, pname, (const char * const *)args,
+                                 NULL, procattr, p);
+        }
 
         if (rc == APR_SUCCESS) {
             apr_pool_note_subprocess(p, procnew, APR_KILL_AFTER_TIMEOUT);
@@ -920,20 +928,29 @@ static apr_status_t piped_log_spawn(piped_log *pl)
         const char *pname;
         apr_file_t *outfile, *errfile;
 
-        if ((status = apr_file_open_stdout(&outfile, pl->p)) == APR_SUCCESS)
+        status = apr_file_open_stdout(&outfile, pl->p);
+        if (status == APR_SUCCESS) {
             status = apr_procattr_child_out_set(procattr, outfile, NULL);
-        if ((status = apr_file_open_stderr(&errfile, pl->p)) == APR_SUCCESS)
-            status = apr_procattr_child_err_set(procattr, errfile, NULL);
-
-        status = apr_tokenize_to_argv(pl->program, &args, pl->p);
-        if (status == APR_SUCCESS && args[0]) {
-            pname = apr_pstrdup(pl->p, args[0]);
-            procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
-            status = apr_proc_create(procnew, pname, (const char * const *) args,
-                                     NULL, procattr, pl->p);
         }
-        else if (status == APR_SUCCESS) {
-            status = APR_EINVAL;
+        if (status == APR_SUCCESS) {
+            status = apr_file_open_stderr(&errfile, pl->p);
+        }
+        if (status == APR_SUCCESS) {
+            status = apr_procattr_child_err_set(procattr, errfile, NULL);
+        }
+
+        if (status == APR_SUCCESS) {
+            status = apr_tokenize_to_argv(pl->program, &args, pl->p);
+            if (status == APR_SUCCESS && args[0]) {
+                pname = apr_pstrdup(pl->p, args[0]);
+                procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
+                status = apr_proc_create(procnew, pname,
+                                         (const char * const *) args,
+                                         NULL, procattr, pl->p);
+            }
+            else if (status == APR_SUCCESS) {
+                status = APR_EINVAL;
+            }
         }
 
         if (status == APR_SUCCESS) {

@@ -251,6 +251,7 @@ int main (int argc, const char * const argv[])
          */
         if (!bypass_io) {
             do {
+                nRead = sizeof(buf);
                 rv = apr_file_read(f_stdin, buf, &nRead);
             } while (APR_STATUS_IS_EINTR(rv));
             if (rv != APR_SUCCESS) {
