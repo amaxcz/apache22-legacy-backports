@@ -1219,8 +1219,8 @@ static void sig_coredump(int sig)
 {
 #ifndef NO_USE_SIGACTION
     struct sigaction action;
-    if (ap_coredump_dir) {
-        chdir(ap_coredump_dir);
+    if (ap_coredump_dir[0] && chdir(ap_coredump_dir) != 0) {
+        _exit(128 + sig);
     }
     action.sa_handler = SIG_DFL;
     action.sa_flags = 0;
