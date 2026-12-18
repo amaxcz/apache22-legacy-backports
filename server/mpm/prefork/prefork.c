@@ -1041,7 +1041,10 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
                 apr_proc_mutex_name(accept_mutex),
                 apr_proc_mutex_defname());
 #endif
-    restart_pending = shutdown_pending = 0;
+    /* A SIGTERM received while the graceful restart was rebuilding its
+     * configuration must not be discarded here.  The static flag is already
+     * zero on initial startup and remains zero after an ordinary restart. */
+    restart_pending = 0;
 
     mpm_state = AP_MPMQ_RUNNING;
 
