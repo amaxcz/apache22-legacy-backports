@@ -65,10 +65,9 @@ cache_hash_t* cache_hash_make(apr_size_t size);
  * Create a hash table.
  * @param *ht Pointer to the hash table to be freed.
  * @return void
- * @remark The caller should ensure that all objects have been removed
- *         from the cache prior to calling cache_hash_free(). Objects 
- *         not removed from the cache prior to calling cache_hash_free()
- *         will be unaccessable.
+ * @remark Frees hash entries and internal storage. The keys and values are
+ *         borrowed and are not freed; callers remain responsible for their
+ *         lifetime and cleanup.
  */
 void cache_hash_free(cache_hash_t *ht);
 

@@ -680,6 +680,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
     apr_bucket *e;
     char *cur;
     int eos = 0;
+    int cacheable = 1;
 
     if (mobj->type == CACHE_TYPE_FILE) {
         apr_file_t *file = NULL;
@@ -807,7 +808,11 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                         if (cache_insert(sconf->cache_cache, obj) != APR_SUCCESS) {
                             /* Only the current request still owns a reference. */
                             apr_atomic_dec32(&obj->refcount);
+                            cacheable = 0;
                         }
+                    }
+                    else {
+                        cacheable = 0;
                     }
                 }
                 else if (tobj) {
@@ -815,18 +820,27 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                      * here will cause the object refcount to drop to 0 in decrement_refcount
                      * and the object will be cleaned up.
                      */
-
+                    cacheable = 0;
                 } else {
                     /* Object has been ejected from the cache, add it back to the cache */
                     mobj->m_len = obj->count;
                     if (cache_insert(sconf->cache_cache, obj) == APR_SUCCESS) {
                         apr_atomic_inc32(&obj->refcount);
                     }
+                    else {
+                        cacheable = 0;
+                    }
                 }
 
                 if (sconf->lock) {
                     apr_thread_mutex_unlock(sconf->lock);
                 }
+            }
+            if (!cacheable) {
+                ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                             "mem_cache: Failed to update cached object size for %s; discarding it",
+                             obj->key);
+                return APR_EGENERAL;
             }
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,

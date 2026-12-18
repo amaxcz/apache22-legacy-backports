@@ -511,14 +511,26 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
     BIO* bio;
     int n;
 
-    if ((bio = BIO_new(BIO_s_mem())) == NULL)
+    if (tm == NULL || tm->data == NULL ||
+        (bio = BIO_new(BIO_s_mem())) == NULL) {
         return NULL;
-    ASN1_UTCTIME_print(bio, tm);
+    }
+    if (ASN1_UTCTIME_print(bio, tm) != 1) {
+        BIO_free(bio);
+        return NULL;
+    }
     n = BIO_pending(bio);
+    if (n <= 0) {
+        BIO_free(bio);
+        return NULL;
+    }
     result = apr_pcalloc(p, n+1);
     n = BIO_read(bio, result, n);
-    result[n] = NUL;
     BIO_free(bio);
+    if (n <= 0) {
+        return NULL;
+    }
+    result[n] = NUL;
     return result;
 }
 
@@ -535,7 +547,8 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
     /* Fail if the time isn't a valid ASN.1 UTCTIME; RFC3280 mandates
      * that the seconds digits are present even though ASN.1
      * doesn't. */
-    if (tm->length < 11 || !ASN1_UTCTIME_check(tm)) {
+    if (tm == NULL || tm->data == NULL || tm->length < 11 ||
+        !ASN1_UTCTIME_check(tm)) {
         return apr_pstrdup(p, "0");
     }
 
@@ -565,14 +578,24 @@ static char *ssl_var_lookup_ssl_cert_serial(apr_pool_t *p, X509 *xs)
     BIO *bio;
     int n;
 
-    if ((bio = BIO_new(BIO_s_mem())) == NULL)
+    if (xs == NULL || (bio = BIO_new(BIO_s_mem())) == NULL)
         return NULL;
-    i2a_ASN1_INTEGER(bio, X509_get_serialNumber(xs));
+    if (i2a_ASN1_INTEGER(bio, X509_get_serialNumber(xs)) <= 0) {
+        BIO_free(bio);
+        return NULL;
+    }
     n = BIO_pending(bio);
+    if (n <= 0) {
+        BIO_free(bio);
+        return NULL;
+    }
     result = apr_pcalloc(p, n+1);
     n = BIO_read(bio, result, n);
-    result[n] = NUL;
     BIO_free(bio);
+    if (n <= 0) {
+        return NULL;
+    }
+    result[n] = NUL;
     return result;
 }
 

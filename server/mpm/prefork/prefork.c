@@ -337,6 +337,23 @@ static void stop_listening(int sig)
     die_now = 1;
 }
 
+static void set_child_signal(int signum, void (*handler)(int))
+{
+#ifndef NO_USE_SIGACTION
+    struct sigaction sa;
+
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sa.sa_handler = handler;
+    if (sigaction(signum, &sa, NULL) < 0) {
+        ap_log_error(APLOG_MARK, APLOG_WARNING, errno, ap_server_conf,
+                     "sigaction(%d) in child", signum);
+    }
+#else
+    apr_signal(signum, handler);
+#endif
+}
+
 /* volatile just in case */
 static int volatile shutdown_pending;
 static int volatile restart_pending;
@@ -761,12 +778,12 @@ static int make_child(server_rec *s, int slot)
         /* Disable the parent's signal handlers and set up proper handling in
          * the child.
          */
-        apr_signal(SIGHUP, just_die);
-        apr_signal(SIGTERM, just_die);
+        set_child_signal(SIGHUP, just_die);
+        set_child_signal(SIGTERM, just_die);
         /* The child process just closes listeners on AP_SIG_GRACEFUL.
          * The pod is used for signalling the graceful restart.
          */
-        apr_signal(AP_SIG_GRACEFUL, stop_listening);
+        set_child_signal(AP_SIG_GRACEFUL, stop_listening);
         child_main(slot);
     }
 

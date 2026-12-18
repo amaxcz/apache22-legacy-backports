@@ -1328,6 +1328,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
                                                data_port, 0, p)) != APR_SUCCESS) {
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                                   "proxy: FTP: unable to resolve EPSV data address");
+                    apr_socket_close(data_sock);
                     return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY,
                                           "Unable to resolve EPSV data address");
                 }
@@ -1430,6 +1431,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
                 if (rv != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
                                  "proxy: FTP: PASV attempt to connect to %pI failed - Firewall/NAT?", pasv_addr);
+                    apr_socket_close(data_sock);
                     return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, apr_psprintf(r->pool,
                                                                            "PASV attempt to connect to %pI failed - firewall/NAT?", pasv_addr));
                 }
@@ -1518,10 +1520,12 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
             /* 502 Command not implemented. */
             /* 530 Not logged in. */
             if (rc == -1 || rc == 421) {
+                apr_socket_close(local_sock);
                 return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY,
                                       "Error reading from remote server");
             }
             if (rc != 200) {
+                apr_socket_close(local_sock);
                 return ftp_proxyerror(r, backend, HTTP_BAD_GATEWAY, ftpmessage);
             }
 
@@ -1535,6 +1539,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
  *   EPRT |1|132.235.1.2|6275|
  *   EPRT |2|1080::8:800:200C:417A|5282|
  */
+            apr_socket_close(local_sock);
             return ftp_proxyerror(r, backend, HTTP_NOT_IMPLEMENTED,
                                   "Connect to IPV6 ftp server using EPRT not supported. Enable EPSV.");
         }
@@ -1846,11 +1851,15 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
                 continue;
             }
             else if (rv == APR_SUCCESS) {
+                apr_socket_close(local_sock);
+                local_sock = NULL;
                 break;
             }
             else {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                             "proxy: FTP: failed to accept data connection");
+                apr_socket_close(local_sock);
+                local_sock = NULL;
                 proxy_ftp_cleanup(r, backend);
                 return HTTP_BAD_GATEWAY;
             }

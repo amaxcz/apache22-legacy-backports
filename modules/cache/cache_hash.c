@@ -101,6 +101,19 @@ void cache_hash_free(cache_hash_t *ht)
 {
     if (ht) {
         if (ht->array) {
+            int i;
+
+            /* The table owns its collision-chain nodes, but only borrows
+             * each entry's key and value. */
+            for (i = 0; i <= ht->max; i++) {
+                cache_hash_entry_t *he = ht->array[i];
+
+                while (he) {
+                    cache_hash_entry_t *next = he->next;
+                    free(he);
+                    he = next;
+                }
+            }
             free (ht->array);
         }
         free (ht);
