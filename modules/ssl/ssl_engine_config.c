@@ -54,10 +54,10 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
      * allocate an own subpool which survives server restarts
      */
     mc = (SSLModConfigRec *)apr_palloc(pool, sizeof(*mc));
-    /* The ASN.1 key/certificate cache is process-lifetime state.  Do not
-     * attach its cleanup to pconf: that pool is cleared on graceful restart,
-     * which would discard encrypted-key reuse, and callbacks in this DSO may
-     * not outlive mod_ssl's unload.  The OS reclaims these blocks at exit.
+    /* The ASN.1 key/certificate cache is process-lifetime state.  Its data
+     * belongs to this process pool, not pconf: the latter is cleared on
+     * graceful restart, while process-pool teardown reclaims the cache without
+     * registering a cleanup callback in this unloadable DSO.
      */
     mc->pPool = pool;
     mc->bFixed = FALSE;

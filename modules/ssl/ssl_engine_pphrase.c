@@ -250,7 +250,8 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
             ucp = NULL;
             length = i2d_X509(pX509Cert, &ucp);
-            asn1 = ssl_asn1_table_set(mc->tPublicCert, cp, ucp, length);
+            asn1 = ssl_asn1_table_set(mc->pPool, mc->tPublicCert,
+                                      cp, ucp, length);
             OPENSSL_free(ucp);
             if (!asn1) {
                 X509_free(pX509Cert);
@@ -527,7 +528,8 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
             cp = asn1_table_vhost_key(mc, p, cpVHostID, an);
             ucp = NULL;
             length = i2d_PrivateKey(pPrivateKey, &ucp);
-            asn1 = ssl_asn1_table_set(mc->tPrivateKey, cp, ucp, length);
+            asn1 = ssl_asn1_table_set(mc->pPool, mc->tPrivateKey,
+                                      cp, ucp, length);
             if (ucp && length > 0) {
                 OPENSSL_cleanse(ucp, length);
             }

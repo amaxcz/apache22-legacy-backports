@@ -702,14 +702,14 @@ EC_GROUP    *ssl_ec_GetParamFromFile(const char *);
 int          ssl_dh_InitParams(server_rec *);
 void         ssl_dh_FreeParams(void);
 
-ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
+                               const char *key,
                                const unsigned char *data, long length);
 
 ssl_asn1_t *ssl_asn1_table_get(apr_hash_t *table,
                                const char *key);
 
-void ssl_asn1_table_unset(apr_hash_t *table,
-                          const char *key);
+void ssl_asn1_table_unset(apr_hash_t *table, const char *key);
 
 const char *ssl_asn1_keystr(int keytype);
 

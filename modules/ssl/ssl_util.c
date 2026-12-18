@@ -193,13 +193,11 @@ char *ssl_util_algotypestr(ssl_algo_t t)
 }
 
 /*
- * certain key and cert data needs to survive restarts,
- * which are stored in the user data table of s->process->pool.
- * to prevent "leaking" of this data, we use malloc/free
- * rather than apr_palloc and these wrappers to help make sure
- * we do not leak the malloc-ed data.
+ * Key and certificate data must survive graceful restarts, so both the
+ * hash entries and their contents are allocated from the server process pool.
  */
-ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
+ssl_asn1_t *ssl_asn1_table_set(apr_pool_t *pool, apr_hash_t *table,
+                               const char *key,
                                const unsigned char *data, long length)
 {
     apr_ssize_t klen = strlen(key);
@@ -214,22 +212,20 @@ ssl_asn1_t *ssl_asn1_table_set(apr_hash_t *table, const char *key,
         return asn1;
     }
 
-    copy = malloc(length);
+    copy = apr_palloc(pool, (apr_size_t)length);
     if (!copy) {
         return NULL;
     }
     memcpy(copy, data, length);
     if (!asn1) {
-        asn1 = calloc(1, sizeof(*asn1));
+        asn1 = apr_pcalloc(pool, sizeof(*asn1));
         if (!asn1) {
             OPENSSL_cleanse(copy, length);
-            free(copy);
             return NULL;
         }
     }
     else {
         OPENSSL_cleanse(asn1->cpData, asn1->nData);
-        free(asn1->cpData);
     }
     asn1->nData = length;
     asn1->cpData = copy;
@@ -243,8 +239,7 @@ ssl_asn1_t *ssl_asn1_table_get(apr_hash_t *table,
     return (ssl_asn1_t *)apr_hash_get(table, key, APR_HASH_KEY_STRING);
 }
 
-void ssl_asn1_table_unset(apr_hash_t *table,
-                          const char *key)
+void ssl_asn1_table_unset(apr_hash_t *table, const char *key)
 {
     apr_ssize_t klen = strlen(key);
     ssl_asn1_t *asn1 = apr_hash_get(table, key, klen);
@@ -255,9 +250,7 @@ void ssl_asn1_table_unset(apr_hash_t *table,
 
     if (asn1->cpData) {
         OPENSSL_cleanse(asn1->cpData, asn1->nData);
-        free(asn1->cpData);
     }
-    free(asn1);
 
     apr_hash_set(table, key, klen, NULL);
 }
