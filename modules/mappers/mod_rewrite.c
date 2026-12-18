@@ -2363,12 +2363,13 @@ static char *do_expand(char *input, rewrite_ctx *ctx, rewriterule_entry *entry,
                     p += 2;
                 }
                 else {
-                    char *map, *dflt;
+                    char *map, *dflt, *map_end;
 
                     map = apr_pstrmemdup(pool, p+2, endp-p-2);
+                    map_end = map + (endp-p-2);
                     key = map + (key-p-2);
                     *key++ = '\0';
-                    dflt = find_char_in_curlies(key, endp, '|');
+                    dflt = find_char_in_curlies(key, map_end, '|');
                     if (dflt) {
                         *dflt++ = '\0';
                     }
