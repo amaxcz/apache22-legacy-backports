@@ -272,6 +272,12 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
             return APR_EGENERAL;
         }
         /* Note: we don't store \0-terminators on our dbm data */
+        if (!val.dptr) {
+            apr_dbm_freedatum(htdbm->dbm, key);
+            fprintf(stderr, "Missing data for a DBM key in %s\n",
+                    htdbm->filename);
+            return APR_EGENERAL;
+        }
         fprintf(stderr, "    %-32.*s", (int)key.dsize, key.dptr);
         cmnt = memchr(val.dptr, ':', val.dsize);
         if (cmnt)
@@ -279,10 +285,16 @@ static apr_status_t htdbm_list(htdbm_t *htdbm)
         fprintf(stderr, "\n");
         apr_dbm_freedatum(htdbm->dbm, val);
         prevkey = key;
+        key.dptr = NULL;
+        key.dsize = 0;
         rv = apr_dbm_nextkey(htdbm->dbm, &key);
         apr_dbm_freedatum(htdbm->dbm, prevkey);
-        if (rv != APR_SUCCESS)
+        if (rv != APR_SUCCESS) {
+            if (key.dptr)
+                apr_dbm_freedatum(htdbm->dbm, key);
             fprintf(stderr, "Failed getting NextKey\n");
+            return APR_EGENERAL;
+        }
         ++i;
     }
 

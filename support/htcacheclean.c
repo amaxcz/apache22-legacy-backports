@@ -515,9 +515,11 @@ static int process_dir(char *path, apr_pool_t *pool, int depth)
                          * so kill the orphaned .data file
                          */
                         apr_file_close(fd);
-                        apr_file_remove(apr_pstrcat(p, path, "/", d->basename,
-                                                    CACHE_DATA_SUFFIX, NULL),
-                                        p);
+                        if (!dryrun) {
+                            apr_file_remove(apr_pstrcat(p, path, "/", d->basename,
+                                                        CACHE_DATA_SUFFIX, NULL),
+                                            p);
+                        }
                     }
                     else {
                         apr_file_close(fd);
@@ -932,7 +934,7 @@ int main(int argc, const char * const argv[])
     apr_pool_t *pool, *instance;
     apr_getopt_t *o;
     apr_finfo_t info;
-    apr_file_t *pidfile;
+    apr_file_t *pidfile = NULL;
     int retries, isdaemon, limit_found, intelligent, dowork;
     char opt;
     const char *arg;
@@ -1150,12 +1152,6 @@ int main(int argc, const char * const argv[])
          usage("Option -l must be greater than zero");
     }
 
-    if (apr_filepath_get(&path, 0, pool) != APR_SUCCESS) {
-        usage(apr_psprintf(pool, "Could not get the filepath: %s",
-                           apr_strerror(status, errmsg, sizeof errmsg)));
-    }
-    baselen = strlen(path);
-
     if (pidfilename) {
         log_pid(pool, pidfilename, &pidfile); /* before daemonizing, so we
                                                * can report errors
@@ -1168,6 +1164,7 @@ int main(int argc, const char * const argv[])
         errfile = NULL;
         if (pidfile) {
             apr_file_close(pidfile); /* release the parent's PID file handle */
+            pidfile = NULL;
         }
         apr_proc_detach(APR_PROC_DETACH_DAEMONIZE);
         if (pidfilename) {
@@ -1187,6 +1184,12 @@ int main(int argc, const char * const argv[])
         usage(apr_psprintf(pool, "Could not set filepath to '%s': %s",
                            proxypath, apr_strerror(status, errmsg, sizeof errmsg)));
     }
+
+    if ((status = apr_filepath_get(&path, 0, pool)) != APR_SUCCESS) {
+        usage(apr_psprintf(pool, "Could not get the filepath: %s",
+                           apr_strerror(status, errmsg, sizeof errmsg)));
+    }
+    baselen = strlen(path);
 
     do {
         if (apr_pool_create(&instance, pool) != APR_SUCCESS) {

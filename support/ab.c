@@ -539,7 +539,7 @@ static void ssl_proceed_handshake(struct connection *c)
 
     while (do_next) {
         int ret, ecode;
-        apr_pollfd_t new_pollfd;
+        apr_pollfd_t new_pollfd = { 0 };
 
         ret = SSL_do_handshake(c->ssl);
         ecode = SSL_get_error(c->ssl, ret);
@@ -652,12 +652,23 @@ static void write_request(struct connection * c)
             if (e_ssl <= 0) {
                 int ssl_error = SSL_get_error(c->ssl, e_ssl);
                 if (ssl_error == SSL_ERROR_WANT_WRITE) {
-                    apr_pollfd_t pollfd;
+                    apr_pollfd_t pollfd = { 0 };
                     pollfd.desc_type = APR_POLL_SOCKET;
                     pollfd.reqevents = APR_POLLOUT;
                     pollfd.desc.s = c->aprsock;
                     pollfd.client_data = c;
-                    apr_pollset_add(readbits, &pollfd);
+                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
+                        close_connection(c);
+                    return;
+                }
+                if (ssl_error == SSL_ERROR_WANT_READ) {
+                    apr_pollfd_t pollfd = { 0 };
+                    pollfd.desc_type = APR_POLL_SOCKET;
+                    pollfd.reqevents = APR_POLLIN;
+                    pollfd.desc.s = c->aprsock;
+                    pollfd.client_data = c;
+                    if (apr_pollset_add(readbits, &pollfd) != APR_SUCCESS)
+                        close_connection(c);
                     return;
                 }
                 BIO_printf(bio_err, "SSL write failed - closing connection\n");
@@ -686,13 +697,13 @@ static void write_request(struct connection * c)
     c->state = STATE_READ;
     c->endwrite = lasttime = apr_time_now();
     {
-        apr_pollfd_t remove_pollfd;
+        apr_pollfd_t remove_pollfd = { 0 };
         remove_pollfd.desc_type = APR_POLL_SOCKET;
         remove_pollfd.desc.s = c->aprsock;
         apr_pollset_remove(readbits, &remove_pollfd);
     }
     {
-        apr_pollfd_t new_pollfd;
+        apr_pollfd_t new_pollfd = { 0 };
         new_pollfd.desc_type = APR_POLL_SOCKET;
         new_pollfd.reqevents = APR_POLLIN;
         new_pollfd.desc.s = c->aprsock;
@@ -1235,7 +1246,7 @@ static void start_connect(struct connection * c)
 #endif
     if ((rv = apr_socket_connect(c->aprsock, destsa)) != APR_SUCCESS) {
         if (APR_STATUS_IS_EINPROGRESS(rv)) {
-            apr_pollfd_t new_pollfd;
+            apr_pollfd_t new_pollfd = { 0 };
             c->state = STATE_CONNECTING;
             c->rwrite = 0;
             new_pollfd.desc_type = APR_POLL_SOCKET;
@@ -1246,7 +1257,7 @@ static void start_connect(struct connection * c)
             return;
         }
         else {
-            apr_pollfd_t remove_pollfd;
+            apr_pollfd_t remove_pollfd = { 0 };
             remove_pollfd.desc_type = APR_POLL_SOCKET;
             remove_pollfd.desc.s = c->aprsock;
             apr_pollset_remove(readbits, &remove_pollfd);
@@ -1319,7 +1330,7 @@ static void close_connection(struct connection * c)
     }
 
     {
-        apr_pollfd_t remove_pollfd;
+        apr_pollfd_t remove_pollfd = { 0 };
         remove_pollfd.desc_type = APR_POLL_SOCKET;
         remove_pollfd.desc.s = c->aprsock;
         apr_pollset_remove(readbits, &remove_pollfd);
@@ -1450,7 +1461,7 @@ static void read_connection(struct connection * c)
             }
             else {
             /* header is in invalid or too big - close connection */
-                apr_pollfd_t remove_pollfd;
+                apr_pollfd_t remove_pollfd = { 0 };
                 remove_pollfd.desc_type = APR_POLL_SOCKET;
                 remove_pollfd.desc.s = c->aprsock;
                 apr_pollset_remove(readbits, &remove_pollfd);
@@ -1821,7 +1832,7 @@ static void test(void)
             }
             if (rv & APR_POLLOUT) {
                 if (c->state == STATE_CONNECTING) {
-                    apr_pollfd_t remove_pollfd;
+                    apr_pollfd_t remove_pollfd = { 0 };
                     rv = apr_socket_connect(c->aprsock, destsa);
                     remove_pollfd.desc_type = APR_POLL_SOCKET;
                     remove_pollfd.desc.s = c->aprsock;
@@ -1867,7 +1878,7 @@ static void test(void)
              * socket back in as APR_POLLIN.
              */
                 if (c->state == STATE_READ) {
-                    apr_pollfd_t new_pollfd;
+                    apr_pollfd_t new_pollfd = { 0 };
                     new_pollfd.desc_type = APR_POLL_SOCKET;
                     new_pollfd.reqevents = APR_POLLIN;
                     new_pollfd.desc.s = c->aprsock;
