@@ -858,6 +858,19 @@ static int cgi_handler(request_rec *r)
         if (rv != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "Error reading request entity data");
+            if (script_out) {
+                apr_file_close(script_out);
+                script_out = NULL;
+            }
+            if (script_in) {
+                apr_file_close(script_in);
+                script_in = NULL;
+            }
+            if (script_err) {
+                apr_file_close(script_err);
+                script_err = NULL;
+            }
+            apr_brigade_cleanup(bb);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 

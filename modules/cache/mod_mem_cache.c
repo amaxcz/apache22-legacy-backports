@@ -373,7 +373,14 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
     mobj->pool = pool;
 
     if (threaded_mpm) {
-        apr_thread_mutex_create(&mobj->lock, APR_THREAD_MUTEX_DEFAULT, pool);
+        rv = apr_thread_mutex_create(&mobj->lock, APR_THREAD_MUTEX_DEFAULT,
+                                     pool);
+        if (rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_WARNING, rv, r->server,
+                         "mem_cache: Failed to create object mutex.");
+            apr_pool_destroy(pool);
+            return DECLINED;
+        }
     }
 
     /* Finish initing the cache object */
@@ -601,7 +608,10 @@ static apr_status_t recall_body(cache_handle_t *h, apr_pool_t *p, apr_bucket_bri
     if (mobj->type == CACHE_TYPE_FILE) {
         /* CACHE_TYPE_FILE */
         apr_file_t *file;
-        apr_os_file_put(&file, &mobj->fd, mobj->flags, p);
+        apr_status_t rv = apr_os_file_put(&file, &mobj->fd, mobj->flags, p);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
         b = apr_bucket_file_create(file, 0, mobj->m_len, p, bb->bucket_alloc);
     }
     else {
@@ -956,7 +966,13 @@ static int mem_cache_post_config(apr_pool_t *p, apr_pool_t *plog,
     }
     ap_mpm_query(AP_MPMQ_IS_THREADED, &threaded_mpm);
     if (threaded_mpm) {
-        apr_thread_mutex_create(&sconf->lock, APR_THREAD_MUTEX_DEFAULT, p);
+        apr_status_t rv = apr_thread_mutex_create(&sconf->lock,
+                                                  APR_THREAD_MUTEX_DEFAULT, p);
+        if (rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                         "Failed to create memory cache mutex.");
+            return DONE;
+        }
     }
 
     sconf->cache_cache = cache_init(sconf->max_object_cnt,

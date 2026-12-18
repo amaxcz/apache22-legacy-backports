@@ -462,8 +462,8 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
 {
     server_rec *s = r->server;
     SSLModConfigRec *mc = myModConfig(s);
-    void *shm_segment = apr_shm_baseaddr_get(mc->pSessionCacheDataMM);
-    SHMCBHeader *header = shm_segment;
+    void *shm_segment;
+    SHMCBHeader *header;
     unsigned int loop, total = 0, cache_total = 0, non_empty_subcaches = 0;
     time_t idx_expiry, min_expiry = 0, max_expiry = 0, average_expiry = 0;
     time_t now = time(NULL);
@@ -475,6 +475,17 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
      * pointer arithmetic. The rest of our logic uses read-only header data so
      * doesn't need the lock. */
     if (!ssl_mutex_on(s)) {
+        return;
+    }
+    if (!mc->pSessionCacheDataMM ||
+        !(shm_segment = apr_shm_baseaddr_get(mc->pSessionCacheDataMM))) {
+        ssl_mutex_off(s);
+        return;
+    }
+    header = shm_segment;
+    if (!header->index_num || !header->subcache_num ||
+        !header->subcache_data_size) {
+        ssl_mutex_off(s);
         return;
     }
     /* Iterate over the subcaches */
@@ -496,9 +507,9 @@ void ssl_scache_shmcb_status(request_rec *r, int flags, apr_pool_t *p)
         }
     }
     ssl_mutex_off(s);
-    index_pct = (100 * total) / (header->index_num *
+    index_pct = ((apr_uint64_t)100 * total) / ((apr_uint64_t)header->index_num *
                                  header->subcache_num);
-    cache_pct = (100 * cache_total) / (header->subcache_data_size *
+    cache_pct = ((apr_uint64_t)100 * cache_total) / ((apr_uint64_t)header->subcache_data_size *
                                        header->subcache_num);
     /* Generate HTML */
     ap_rprintf(r, "cache type: <b>SHMCB</b>, shared memory: <b>%d</b> "

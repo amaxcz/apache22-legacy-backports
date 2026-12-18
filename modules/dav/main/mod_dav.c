@@ -941,6 +941,8 @@ static int dav_method_put(request_rec *r)
     apr_off_t range_start;
     apr_off_t range_end;
 
+    memset(&av_info, 0, sizeof(av_info));
+
     /* Ask repository module to resolve the resource */
     err = dav_get_resource(r, 0 /* label_allowed */, 0 /* use_checked_in */,
                            &resource);
@@ -2288,6 +2290,8 @@ static int dav_method_proppatch(request_rec *r)
     apr_array_header_t *ctx_list;
     dav_prop_ctx *ctx;
     dav_auto_version_info av_info;
+
+    memset(&av_info, 0, sizeof(av_info));
 
     /* Ask repository module to resolve the resource */
     err = dav_get_resource(r, 0 /* label_allowed */, 0 /* use_checked_in */,

@@ -593,7 +593,8 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
 
     /* Protect the shared busy counter after the potentially waiting worker
      * selection has completed. */
-    if (apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+    if (!manager_mutex ||
+        apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
         return HTTP_SERVICE_UNAVAILABLE;
     }
 
@@ -732,6 +733,10 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
         return OK;
     }
 
+    apr_pool_userdata_get(&data, "mod_proxy_balancer_manager_mutex",
+                          s->process->pool);
+    manager_mutex = data;
+
     if (!manager_mutex) {
         rv = apr_global_mutex_create(&manager_mutex, NULL, APR_LOCK_DEFAULT,
                                      s->process->pool);
@@ -745,6 +750,9 @@ static int balancer_init(apr_pool_t *p, apr_pool_t *plog,
                          "proxy: could not initialize balancer-manager mutex");
             return HTTP_INTERNAL_SERVER_ERROR;
         }
+        apr_pool_userdata_setn(manager_mutex,
+                               "mod_proxy_balancer_manager_mutex",
+                               apr_pool_cleanup_null, s->process->pool);
     }
 
     rv = apr_generate_random_bytes(uuid.data, sizeof(uuid.data));

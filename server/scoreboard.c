@@ -499,8 +499,10 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
         }
         if (r) {
             conn_rec *c = r->connection;
-            apr_cpystrn(ws->client, ap_get_remote_host(c, r->per_dir_config,
-                        REMOTE_NOLOOKUP, NULL), sizeof(ws->client));
+            const char *client = ap_get_remote_host(c, r->per_dir_config,
+                                                    REMOTE_NOLOOKUP, NULL);
+            apr_cpystrn(ws->client, client ? client : c->remote_ip,
+                        sizeof(ws->client));
             copy_request(ws->request, sizeof(ws->request), r);
             apr_cpystrn(ws->vhost, r->server->server_hostname,
                         sizeof(ws->vhost));

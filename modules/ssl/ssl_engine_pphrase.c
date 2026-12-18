@@ -352,7 +352,11 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                         ssl_asn1_t *asn1 =
                             ssl_asn1_table_get(mc->tPrivateKey, key_id);
 
-                        if (asn1 && (asn1->source_mtime == pkey_mtime)) {
+                        if (asn1 &&
+                            (asn1->source_mtime == pkey_mtime) &&
+                            asn1->source_path &&
+                            strcmp(asn1->source_path, szPath) == 0 &&
+                            strcmp(ssl_asn1_keystr(i), an) == 0) {
                             ap_log_error(APLOG_MARK, APLOG_INFO,
                                          0, pServ,
                                          "%s reusing existing "
@@ -542,6 +546,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                 ssl_pphrase_die(aPassPhrase);
             }
             asn1->source_mtime = nPassPhraseDialogCur ? pkey_mtime : 0;
+            asn1->source_path = apr_pstrdup(mc->pPool, szPath);
 
             /*
              * Free the private key structure

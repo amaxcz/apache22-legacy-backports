@@ -273,8 +273,8 @@ static int pass_brigade(apr_bucket_alloc_t *bucket_alloc,
         apr_bucket *e = apr_bucket_flush_create(bucket_alloc);
         APR_BRIGADE_INSERT_TAIL(bb, e);
     }
-    apr_brigade_length(bb, 0, &transferred);
-    if (transferred != -1)
+    status = apr_brigade_length(bb, 0, &transferred);
+    if (status == APR_SUCCESS && transferred >= 0)
         PROXY_SHARED_ADD(conn->worker->s->transferred, transferred);
     status = ap_pass_brigade(origin->output_filters, bb);
     /* Cleanup the brigade now to avoid buckets lifetime
@@ -336,7 +336,10 @@ static int stream_reqbody_chunked(apr_pool_t *p,
         }
 
         status = apr_brigade_length(input_brigade, 1, &bytes);
-        if (status != APR_SUCCESS) {
+        if (status != APR_SUCCESS || bytes < 0) {
+            if (status == APR_SUCCESS) {
+                status = APR_EGENERAL;
+            }
             ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                          "proxy: failed to determine request body length");
             return HTTP_INTERNAL_SERVER_ERROR;
@@ -477,7 +480,11 @@ static int stream_reqbody_cl(apr_pool_t *p,
     while (!APR_BUCKET_IS_EOS(APR_BRIGADE_FIRST(input_brigade)))
     {
         status = apr_brigade_length(input_brigade, 1, &bytes);
-        if (status != APR_SUCCESS) {
+        if (status != APR_SUCCESS || bytes < 0 || bytes_streamed < 0 ||
+            bytes > APR_INT64_MAX - bytes_streamed) {
+            if (status == APR_SUCCESS) {
+                status = APR_EGENERAL;
+            }
             ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                          "proxy: failed to determine request body length");
             return HTTP_INTERNAL_SERVER_ERROR;
@@ -1842,6 +1849,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                 do {
                     apr_off_t readbytes;
                     apr_status_t rv;
+                    apr_status_t status;
 
                     rv = ap_get_brigade(rp->input_filters, bb,
                                         AP_MODE_READBYTES, mode,
@@ -1888,8 +1896,18 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                         apr_table_clear(rp->trailers_in);
                     }
 
-                    apr_brigade_length(bb, 0, &readbytes);
-                    PROXY_SHARED_ADD(backend->worker->s->read, readbytes);
+                    status = apr_brigade_length(bb, 0, &readbytes);
+                    if (status != APR_SUCCESS) {
+                        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
+                                      "proxy: failed to determine response body length");
+                        backend->close = 1;
+                        ap_proxy_backend_broke(r, bb);
+                        finish = TRUE;
+                        break;
+                    }
+                    if (readbytes >= 0) {
+                        PROXY_SHARED_ADD(backend->worker->s->read, readbytes);
+                    }
 #if DEBUGGING
                     {
                     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0,
@@ -1904,7 +1922,14 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                     }
 
                     /* Switch the allocator lifetime of the buckets */
-                    ap_proxy_buckets_lifetime_transform(r, bb, pass_bb);
+                    status = ap_proxy_buckets_lifetime_transform(r, bb, pass_bb);
+                    if (status != APR_SUCCESS) {
+                        backend->close = 1;
+                        ap_proxy_backend_broke(r, bb);
+                        ap_pass_brigade(r->output_filters, bb);
+                        finish = TRUE;
+                        break;
+                    }
 
                     /* found the last brigade? */
                     if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {

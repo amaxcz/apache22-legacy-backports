@@ -1077,7 +1077,8 @@ static void check_serverpath(request_rec *r)
         }
         last_s = s;
 
-        if (s->path && !strncmp(r->uri, s->path, s->pathlen) &&
+        if (s->path && s->pathlen > 0 &&
+            !strncmp(r->uri, s->path, s->pathlen) &&
             (s->path[s->pathlen - 1] == '/' ||
              r->uri[s->pathlen] == '/' ||
              r->uri[s->pathlen] == '\0')) {

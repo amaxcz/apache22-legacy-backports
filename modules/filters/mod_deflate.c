@@ -1105,6 +1105,35 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             if (zRC == Z_STREAM_END) {
                 apr_bucket *tmp_heap, *eos;
 
+                len = c->bufferSize - ctx->stream.avail_out;
+                if (ctx->inflate_total < 0 ||
+                    (apr_uint64_t)len > (apr_uint64_t)APR_INT64_MAX -
+                                        (apr_uint64_t)ctx->inflate_total) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "Inflated content length exceeds the "
+                                  "representable limit");
+                    return APR_ENOSPC;
+                }
+                ctx->inflate_total += len;
+                if (inflate_limit && ctx->inflate_total > inflate_limit) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "Inflated content length of %" APR_OFF_T_FMT
+                                  " is larger than the configured limit"
+                                  " of %" APR_OFF_T_FMT,
+                                  ctx->inflate_total, inflate_limit);
+                    return APR_ENOSPC;
+                }
+                if (!check_ratio(r, ctx, dc)) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                                  "Inflated content ratio is larger than the "
+                                  "configured limit %i by %i time(s)",
+                                  dc->ratio_limit, dc->ratio_burst);
+                    return APR_EINVAL;
+                }
+
                 ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                               "Zlib: Inflated %ld to %ld : URL %s",
                               ctx->stream.total_in, ctx->stream.total_out,

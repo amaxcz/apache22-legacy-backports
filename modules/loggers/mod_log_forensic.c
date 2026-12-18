@@ -114,6 +114,9 @@ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
     server_rec *server;
     apr_status_t rv;
 
+    apr_pool_userdata_get((void **)&forensic_mutex,
+                          "mod_log_forensic_mutex", s->process->pool);
+
     for (server = s; server; server = server->next) {
         fcfg *cfg = ap_get_module_config(server->module_config,
                                         &log_forensic_module);
@@ -133,6 +136,8 @@ static int log_init(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt,
                              "could not initialize forensic log mutex");
                 return HTTP_INTERNAL_SERVER_ERROR;
             }
+            apr_pool_userdata_setn(forensic_mutex, "mod_log_forensic_mutex",
+                                   apr_pool_cleanup_null, s->process->pool);
         }
     }
 

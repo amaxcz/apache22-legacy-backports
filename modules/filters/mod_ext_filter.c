@@ -218,7 +218,7 @@ static const char *parse_cmd(apr_pool_t *p, const char **args, ef_filter_t *filt
         filter->args[0] = ap_getword_white(p, args);
         filter->args[1] = NULL; /* end of args */
     }
-    if (!filter->args[0]) {
+    if (!filter->args[0] || !*filter->args[0]) {
         return "Invalid cmd= parameter";
     }
     filter->command = filter->args[0];
@@ -236,7 +236,7 @@ static const char *define_filter(cmd_parms *cmd, void *dummy, const char *args)
     ef_filter_t *filter;
 
     name = ap_getword_white(cmd->pool, &args);
-    if (!name) {
+    if (!name || !*name) {
         return "Filter name not found";
     }
 

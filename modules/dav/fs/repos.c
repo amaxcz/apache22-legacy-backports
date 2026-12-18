@@ -428,8 +428,16 @@ static dav_error * dav_fs_copymove_file(
         }
     }
 
+    status = apr_file_close(outf);
     apr_file_close(inf);
-    apr_file_close(outf);
+    if (status != APR_SUCCESS) {
+        if (is_move) {
+            /* Keep the source in place unless the destination was closed. */
+            apr_file_remove(dst, p);
+        }
+        return dav_new_error(p, MAP_IO2HTTP(status), 0,
+                             "Could not close output file");
+    }
 
     if (is_move && (status = apr_file_remove(src, p)) != APR_SUCCESS) {
         dav_error *err;

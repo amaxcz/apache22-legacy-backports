@@ -556,8 +556,10 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
     if ((err = dav_dbm_fetch(lockdb->info->db, key, &val)) != NULL)
         return err;
 
-    if (!val.dsize)
+    if (!val.dsize) {
+        dav_dbm_freedatum(lockdb->info->db, val);
         return NULL;
+    }
 
     if (!val.dptr) {
         goto corrupt_record;
@@ -669,7 +671,7 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
     ** ### shouldn't do this if we've been opened READONLY. elide the
     ** ### timed-out locks from the response, but don't save that info back
     */
-    if (need_save == DAV_TRUE) {
+    if (need_save == DAV_TRUE && !lockdb->ro) {
         return dav_fs_save_lock_record(lockdb, key, *direct, *indirect);
     }
 

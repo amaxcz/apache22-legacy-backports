@@ -1917,6 +1917,9 @@ static const char *dirsection(cmd_parms *cmd, void *mconfig, const char *arg)
     }
 
     cmd->path = ap_getword_conf(cmd->pool, &arg);
+    if (!cmd->path || !*cmd->path) {
+        return missing_container_arg(cmd);
+    }
     cmd->override = OR_ALL|ACCESS_CONF;
 
     if (!strcmp(cmd->path, "~")) {
@@ -2014,6 +2017,9 @@ static const char *urlsection(cmd_parms *cmd, void *mconfig, const char *arg)
     }
 
     cmd->path = ap_getword_conf(cmd->pool, &arg);
+    if (!cmd->path || !*cmd->path) {
+        return missing_container_arg(cmd);
+    }
     cmd->override = OR_ALL|ACCESS_CONF;
 
     if (thiscmd->cmd_data) { /* <LocationMatch> */
@@ -2573,6 +2579,10 @@ static const char *set_serverpath(cmd_parms *cmd, void *dummy,
 
     if (err != NULL) {
         return err;
+    }
+
+    if (!arg || !*arg) {
+        return "ServerPath must not be empty";
     }
 
     cmd->server->path = arg;
@@ -3726,7 +3736,7 @@ AP_DECLARE_NONSTD(int) ap_core_translate(request_rec *r)
         return HTTP_BAD_REQUEST;
     }
 
-    if (r->server->path
+    if (r->server->path && r->server->pathlen > 0
         && !strncmp(r->uri, r->server->path, r->server->pathlen)
         && (r->server->path[r->server->pathlen - 1] == '/'
             || r->uri[r->server->pathlen] == '/'

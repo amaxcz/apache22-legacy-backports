@@ -247,6 +247,11 @@ static int file_cache_recall_mydata(apr_file_t *fd, cache_info *info,
         return rv;
     }
 
+    if (disk_info.name_len == 0 || disk_info.name_len > MAX_STRING_LEN ||
+        !dobj->name) {
+        return APR_EGENERAL;
+    }
+
     /* Store it away so we can get it later. */
     dobj->disk_info = disk_info;
 
@@ -566,6 +571,9 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
     disk_cache_object_t *dobj;
 
     /* Get disk cache object from cache handle */
+    if (!h || !h->cache_obj) {
+        return DECLINED;
+    }
     dobj = (disk_cache_object_t *) h->cache_obj->vobj;
     if (!dobj) {
         return DECLINED;
@@ -617,6 +625,9 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
 
             /* remove filename */
             slash = strrchr(dir, '/');
+            if (!slash) {
+                return DECLINED;
+            }
             *slash = '\0';
 
             /*
@@ -638,7 +649,10 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
                  if (rc != APR_SUCCESS && !APR_STATUS_IS_ENOENT(rc)) {
                     break;
                  }
-                 slash = strrchr(q, '/');
+                slash = strrchr(q, '/');
+                if (!slash) {
+                    break;
+                }
                  *slash = '\0';
             }
         }

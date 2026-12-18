@@ -783,9 +783,23 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
                  * create a new transaction pool */
                 apr_allocator_t *allocator;
 
-                apr_allocator_create(&allocator);
+                rv = apr_allocator_create(&allocator);
+                if (rv != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                                 "Failed to create transaction allocator");
+                    signal_threads(ST_GRACEFUL);
+                    break;
+                }
                 apr_allocator_max_free_set(allocator, ap_max_mem_free);
-                apr_pool_create_ex(&ptrans, pconf, NULL, allocator);
+                rv = apr_pool_create_ex(&ptrans, pconf, NULL, allocator);
+                if (rv != APR_SUCCESS || ptrans == NULL) {
+                    apr_allocator_destroy(allocator);
+                    ptrans = NULL;
+                    ap_log_error(APLOG_MARK, APLOG_CRIT, rv, ap_server_conf,
+                                 "Failed to create transaction pool");
+                    signal_threads(ST_GRACEFUL);
+                    break;
+                }
                 apr_allocator_owner_set(allocator, ptrans);
             }
             apr_pool_tag(ptrans, "transaction");

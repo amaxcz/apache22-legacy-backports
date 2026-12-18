@@ -126,7 +126,8 @@ static int subst_regex_fits(const char *replacement, const ap_regmatch_t *match,
         }
 
         if (n >= 0) {
-            len = n < AP_MAX_REG_MATCH && match[n].rm_so < match[n].rm_eo
+            len = n < AP_MAX_REG_MATCH && match[n].rm_so >= 0 &&
+                  match[n].rm_eo >= match[n].rm_so
                   ? (apr_size_t)(match[n].rm_eo - match[n].rm_so) : 0;
         }
         if (len > available) {

@@ -191,6 +191,16 @@ static apr_time_t     *otn_counter;     /* one-time-nonce counter */
 static apr_global_mutex_t *client_lock = NULL;
 static apr_global_mutex_t *opaque_lock = NULL;
 
+typedef struct {
+    apr_shm_t *client_shm;
+    apr_rmm_t *client_rmm;
+    struct hash_table *client_list;
+    unsigned long *opaque_cntr;
+    apr_time_t *otn_counter;
+    apr_global_mutex_t *client_lock;
+    apr_global_mutex_t *opaque_lock;
+} digest_process_state;
+
 #define DEF_SHMEM_SIZE  65536L           /* ~ 12 entries */
 #define DEF_NUM_BUCKETS 15L
 #define HASH_DEPTH      5
@@ -403,6 +413,7 @@ static int initialize_module(apr_pool_t *p, apr_pool_t *plog,
                              apr_pool_t *ptemp, server_rec *s)
 {
     void *data;
+    digest_process_state *state;
     const char *userdata_key = "auth_digest_init";
 
     /* initialize_module() will be called twice, and if it's a DSO
@@ -413,6 +424,18 @@ static int initialize_module(apr_pool_t *p, apr_pool_t *plog,
         apr_pool_userdata_set((const void *)1, userdata_key,
                                apr_pool_cleanup_null, s->process->pool);
         return OK;
+    }
+
+    apr_pool_userdata_get((void **)&state, "auth_digest_process_state",
+                          s->process->pool);
+    if (state) {
+        client_shm = state->client_shm;
+        client_rmm = state->client_rmm;
+        client_list = state->client_list;
+        opaque_cntr = state->opaque_cntr;
+        otn_counter = state->otn_counter;
+        client_lock = state->client_lock;
+        opaque_lock = state->opaque_lock;
     }
     /*
      * If we haven't initialized the secret yet, we need to do it now in case
@@ -436,8 +459,16 @@ static int initialize_module(apr_pool_t *p, apr_pool_t *plog,
     if (!client_shm) {
         initialize_tables(s, s->process->pool);
         if (client_shm) {
-            apr_pool_cleanup_register(s->process->pool, NULL, cleanup_tables,
-                                      apr_pool_cleanup_null);
+            state = apr_palloc(s->process->pool, sizeof(*state));
+            state->client_shm = client_shm;
+            state->client_rmm = client_rmm;
+            state->client_list = client_list;
+            state->opaque_cntr = opaque_cntr;
+            state->otn_counter = otn_counter;
+            state->client_lock = client_lock;
+            state->opaque_lock = opaque_lock;
+            apr_pool_userdata_setn(state, "auth_digest_process_state",
+                                   apr_pool_cleanup_null, s->process->pool);
         }
     }
 #endif  /* APR_HAS_SHARED_MEMORY */

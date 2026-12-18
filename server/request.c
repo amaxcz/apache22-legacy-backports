@@ -298,7 +298,9 @@ static walk_cache_t *prep_walk_cache(apr_size_t t, request_rec *r)
      */
     note = ap_get_request_note(r, t);
     if (!note) {
-        return NULL;
+        cache = apr_pcalloc(r->pool, sizeof(*cache));
+        cache->walked = apr_array_make(r->pool, 4, sizeof(walk_walked_t));
+        return cache;
     }
 
     if (!(cache = *note)) {

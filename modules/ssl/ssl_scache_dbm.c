@@ -99,8 +99,13 @@ void ssl_scache_dbm_kill(server_rec *s)
     SSLModConfigRec *mc = myModConfig(s);
     apr_pool_t *p;
 
-    apr_pool_create_ex(&p, NULL, NULL, NULL);
-    if (p != NULL) {
+    if (!mc->szSessionCacheDataFile ||
+        apr_pool_create_ex(&p, NULL, NULL, NULL) != APR_SUCCESS || !p) {
+        ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s,
+                     "Cannot allocate temporary pool to remove SSLSessionCache DBM files");
+        return;
+    }
+    {
         /* the correct way */
         unlink(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_DIR, NULL));
         unlink(apr_pstrcat(p, mc->szSessionCacheDataFile, SSL_DBM_FILE_SUFFIX_PAG, NULL));
