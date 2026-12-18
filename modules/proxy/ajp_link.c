@@ -65,10 +65,12 @@ static apr_status_t ilink_read(apr_socket_t *sock, apr_byte_t *buf,
         if (status == APR_EOF)
             return status;          /* socket closed. */
         else if (APR_STATUS_IS_EAGAIN(status))
-            continue;
+            return status;
         else if (status != APR_SUCCESS)
             return status;          /* any error. */
 
+        if (length == 0)
+            return APR_EOF;
         rdlen += length;
         length = len - rdlen;
     }
@@ -112,14 +114,14 @@ apr_status_t ajp_ilink_receive(apr_socket_t *sock, ajp_msg_t *msg)
         ap_log_error(APLOG_MARK, APLOG_ERR, status, NULL,
                      "ajp_ilink_receive() error while receiving message body "
                      "of length %" APR_SIZE_T_FMT,
-                     hlen);
+                     blen);
         return AJP_EBAD_MESSAGE;
     }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, NULL,
                  "ajp_ilink_receive() received packet len=%" APR_SIZE_T_FMT
                  "type=%d",
-                  blen, (int)msg->buf[hlen]);
+                  blen, blen ? (int)msg->buf[hlen] : -1);
 
     return APR_SUCCESS;
 }

@@ -795,6 +795,7 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
 
     if (conf->preserve_host == 0) {
         if (!uri->hostname) {
+            r->headers_in = saved_headers_in;
             return HTTP_BAD_REQUEST;
         }
         if (ap_strchr_c(uri->hostname, ':')) { /* if literal IPv6 address */

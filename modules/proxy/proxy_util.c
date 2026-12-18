@@ -600,7 +600,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
             return 0;       /* no digit at start of quad */
         }
 
-        ip_addr[quads] = strtol(addr, &tmp, 0);
+        ip_addr[quads] = strtol(addr, &tmp, 10);
 
         if (tmp == addr) {  /* expected a digit, found something else */
             return 0;
@@ -627,7 +627,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
 
         ++addr;
 
-        bits = strtol(addr, &tmp, 0);
+        bits = strtol(addr, &tmp, 10);
 
         if (tmp == addr) {   /* expected a digit, found something else */
             return 0;
@@ -665,7 +665,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
         }
     }
 
-    This->mask.s_addr = htonl(APR_INADDR_NONE << (32 - bits));
+    This->mask.s_addr = bits ? htonl(APR_INADDR_NONE << (32 - bits)) : 0;
 
     if (*addr == '\0' && (This->addr.s_addr & ~This->mask.s_addr) != 0) {
         ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,

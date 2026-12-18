@@ -247,7 +247,7 @@ static int send_headers(request_rec *r, proxy_conn_rec *conn)
     const apr_array_header_t *env_table;
     const apr_table_entry_t *env;
     int j;
-    apr_size_t len, bodylen_size;
+    apr_size_t len, bodylen_size, keylen, vallen;
     apr_size_t headerlen =   sizeof(CONTENT_LENGTH)
                            + sizeof(SCGI_MAGIC)
                            + sizeof(SCGI_PROTOCOL_VERSION);
@@ -267,19 +267,31 @@ static int send_headers(request_rec *r, proxy_conn_rec *conn)
     env_table = apr_table_elts(r->subprocess_env);
     env = (apr_table_entry_t *)env_table->elts;
     for (j=0; j<env_table->nelts; ++j) {
+        if (!env[j].key || !env[j].val)
+            continue;
         if (   (!strcmp(env[j].key, GATEWAY_INTERFACE))
             || (!strcmp(env[j].key, CONTENT_LENGTH))
             || (!strcmp(env[j].key, SCGI_MAGIC))) {
             continue;
         }
-        headerlen += strlen(env[j].key) + strlen(env[j].val) + 2;
+        keylen = strlen(env[j].key);
+        vallen = strlen(env[j].val);
+        if (vallen > APR_SIZE_MAX - 2 ||
+            keylen > APR_SIZE_MAX - vallen - 2 ||
+            headerlen > APR_SIZE_MAX - keylen - vallen - 2)
+            return HTTP_INTERNAL_SERVER_ERROR;
+        headerlen += keylen + vallen + 2;
     }
     bodylen = apr_psprintf(r->pool, "%" APR_OFF_T_FMT, r->remaining);
     bodylen_size = strlen(bodylen) + 1;
+    if (headerlen > APR_SIZE_MAX - bodylen_size)
+        return HTTP_INTERNAL_SERVER_ERROR;
     headerlen += bodylen_size;
 
     ns_len = apr_psprintf(r->pool, "%" APR_SIZE_T_FMT ":", headerlen);
     len = strlen(ns_len);
+    if (headerlen > APR_SIZE_MAX - len - 1)
+        return HTTP_INTERNAL_SERVER_ERROR;
     headerlen += len + 1; /* 1 == , */
     cp = buf = apr_palloc(r->pool, headerlen);
     memcpy(cp, ns_len, len);
@@ -295,6 +307,8 @@ static int send_headers(request_rec *r, proxy_conn_rec *conn)
     cp += sizeof(SCGI_PROTOCOL_VERSION);
 
     for (j=0; j<env_table->nelts; ++j) {
+        if (!env[j].key || !env[j].val)
+            continue;
         if (   (!strcmp(env[j].key, GATEWAY_INTERFACE))
             || (!strcmp(env[j].key, CONTENT_LENGTH))
             || (!strcmp(env[j].key, SCGI_MAGIC))) {

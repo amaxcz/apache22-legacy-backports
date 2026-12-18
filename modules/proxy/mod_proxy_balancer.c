@@ -649,7 +649,7 @@ static int proxy_balancer_post_request(proxy_worker *worker,
 
     /* This counter is shared across child processes.  Release it before
      * taking optional balancer locks, so a lock failure cannot leak busy. */
-    if (worker) {
+    if (worker && worker->s) {
         apr_size_t busy;
         do {
             busy = PROXY_SHARED_READ(worker->s->busy);
@@ -670,7 +670,7 @@ static int proxy_balancer_post_request(proxy_worker *worker,
         int i;
         for (i = 0; i < balancer->errstatuses->nelts; i++) {
             int val = ((int *)balancer->errstatuses->elts)[i];
-            if (r->status == val) {
+            if (r->status == val && worker && worker->s) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
                              "proxy: BALANCER: (%s).  Forcing recovery for worker (%s), failonstatus %d",
                              balancer->name, worker->name, val);
