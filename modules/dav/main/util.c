@@ -87,7 +87,9 @@ DAV_DECLARE(void) dav_check_bufsize(apr_pool_t * p, dav_buffer *pbuf,
 
         pbuf->alloc_len += extra_needed + DAV_BUFFER_PAD;
         newbuf = apr_palloc(p, pbuf->alloc_len);
-        memcpy(newbuf, pbuf->buf, pbuf->cur_len);
+        if (pbuf->buf != NULL && pbuf->cur_len > 0) {
+            memcpy(newbuf, pbuf->buf, pbuf->cur_len);
+        }
         pbuf->buf = newbuf;
     }
 }

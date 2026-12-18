@@ -308,7 +308,7 @@ struct dav_namespace_map {
 */
 static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
 {
-    char nsbuf[20];
+    char nsbuf[32];
     apr_size_t l_ns, l_name = strlen(name->name);
     apr_datum_t key = { 0 };
 
@@ -331,7 +331,7 @@ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
             return key;         /* zeroed */
         }
 
-        l_ns = sprintf(nsbuf, "%ld", ns_id - 1);
+        l_ns = apr_snprintf(nsbuf, sizeof(nsbuf), "%ld", ns_id - 1);
     }
 
     /* assemble: #:name */
@@ -449,13 +449,18 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
     else {
         dav_propdb_metadata m;
         long ns;
-        const char *uri;
+        const char *uri, *end;
+
+        if (value.dsize < sizeof(m)) {
+            goto invalid_namespaces;
+        }
 
         dav_set_bufsize(pool, &db->ns_table, value.dsize);
         memcpy(db->ns_table.buf, value.dptr, value.dsize);
 
         memcpy(&m, value.dptr, sizeof(m));
         if (m.major != DAV_DBVSN_MAJOR) {
+            dav_dbm_freedatum(db, value);
             dav_dbm_close(db);
 
             return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
@@ -465,31 +470,35 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
         }
         db->version = m.minor;
         db->ns_count = ntohs(m.ns_count);
-        if (db->ns_count < 0) {
-            dav_dbm_close(db);
-
-            return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
-                                 DAV_ERR_PROP_OPENING,
-                                 "Prop database namespace table is "
-                                 "invalid and cannot be used.");
+        if (db->ns_count > DAV_PROPDB_NS_MAX) {
+            goto invalid_namespaces;
         }
 
-        dav_dbm_freedatum(db, value);
-
-        /* create db->uri_index */
-        for (ns = 0, uri = db->ns_table.buf + sizeof(dav_propdb_metadata);
-             ns++ < db->ns_count;
-             uri += strlen(uri) + 1) {
-
-            /* we must copy the key, in case ns_table.buf moves */
+        end = db->ns_table.buf + value.dsize;
+        uri = db->ns_table.buf + sizeof(m);
+        for (ns = 1; ns <= db->ns_count; ++ns) {
+            const char *nul = memchr(uri, '\0', end - uri);
+            if (!nul) {
+                goto invalid_namespaces;
+            }
+            /* Copy the key, in case the namespace table moves. */
             apr_hash_set(db->uri_index,
-                         apr_pstrdup(pool, uri), APR_HASH_KEY_STRING,
-                         (void *)ns);
+                         apr_pstrmemdup(pool, uri, nul - uri),
+                         APR_HASH_KEY_STRING, (void *)ns);
+            uri = nul + 1;
         }
+        dav_dbm_freedatum(db, value);
     }
 
     *pdb = db;
     return NULL;
+
+invalid_namespaces:
+    dav_dbm_freedatum(db, value);
+    dav_dbm_close(db);
+    return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
+                         DAV_ERR_PROP_OPENING,
+                         "Invalid property database namespace table.");
 }
 
 static void dav_propdb_close(dav_db *db)
@@ -523,23 +532,33 @@ static void dav_propdb_close(dav_db *db)
 static dav_error * dav_propdb_define_namespaces(dav_db *db, dav_xmlns_info *xi)
 {
     int ns;
-    const char *uri = db->ns_table.buf + sizeof(dav_propdb_metadata);
+    const char *uri, *end;
 
-    /* within the prop values, we use "ns%d" for prefixes... register them */
-    for (ns = 0; ns < db->ns_count; ++ns, uri += strlen(uri) + 1) {
+    if (!db->ns_table.buf ||
+        db->ns_table.cur_len <= sizeof(dav_propdb_metadata)) {
+        return NULL;
+    }
+    uri = db->ns_table.buf + sizeof(dav_propdb_metadata);
+    end = db->ns_table.buf + db->ns_table.cur_len;
+
+    /* Within the prop values, we use "ns%d" for prefixes. */
+    for (ns = 0; ns < db->ns_count && uri < end; ++ns) {
+        const char *nul = memchr(uri, '\0', (apr_size_t)(end - uri));
+
+        if (!nul) {
+            break;
+        }
 
         /* Empty URIs signify the empty namespace. These do not get a
            namespace prefix. when we generate the value, we will simply
            leave off the prefix, which is defined by mod_dav to be the
            empty namespace. */
-        if (*uri == '\0')
-            continue;
-
-        /* ns_table.buf can move, so copy its value (we want the values to
-           last as long as the provided dav_xmlns_info). */
-        dav_xmlns_add(xi,
-                      apr_psprintf(xi->pool, "ns%d", ns),
-                      apr_pstrdup(xi->pool, uri));
+        if (uri != nul) {
+            /* The namespace table may move before the prefix is used. */
+            dav_xmlns_add(xi, apr_psprintf(xi->pool, "ns%d", ns),
+                          apr_pstrdup(xi->pool, uri));
+        }
+        uri = nul + 1;
     }
 
     return NULL;
@@ -561,6 +580,18 @@ static dav_error * dav_propdb_output_value(dav_db *db,
         *found = 0;
         return NULL;
     }
+    {
+        const char *end = value.dptr + value.dsize;
+        const char *lang_end = memchr(value.dptr, '\0', value.dsize);
+        if (!lang_end || lang_end + 1 == end ||
+            !memchr(lang_end + 1, '\0', end - (lang_end + 1))) {
+            dav_dbm_freedatum(db, value);
+            return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
+                                 DAV_ERR_PROP_OPENING,
+                                 "Invalid value in property database.");
+        }
+    }
+
     *found = 1;
 
     dav_append_prop(db->pool, key.dptr, value.dptr, phdr);
@@ -663,76 +694,102 @@ static int dav_propdb_exists(dav_db *db, const dav_prop_name *name)
 
 static const char *dav_get_ns_table_uri(dav_db *db, int ns_id)
 {
-    const char *p = db->ns_table.buf + sizeof(dav_propdb_metadata);
+    const char *p, *end;
 
     /* An id outside the table denotes no namespace, as for the ":name"
      * key form handled by the caller. */
-    if (ns_id < 0 || ns_id >= db->ns_count)
+    if (ns_id < 0 || ns_id >= db->ns_count || !db->ns_table.buf ||
+        db->ns_table.cur_len <= sizeof(dav_propdb_metadata)) {
         return "";
+    }
+    p = db->ns_table.buf + sizeof(dav_propdb_metadata);
+    end = db->ns_table.buf + db->ns_table.cur_len;
 
-    while (ns_id--)
-        p += strlen(p) + 1;
+    while (ns_id--) {
+        const char *nul = memchr(p, '\0', (apr_size_t)(end - p));
+        if (!nul || nul + 1 >= end)
+            return "";
+        p = nul + 1;
+    }
 
-    return p;
+    return memchr(p, '\0', (apr_size_t)(end - p)) ? p : "";
 }
 
-static void dav_set_name(dav_db *db, dav_prop_name *pname)
+static dav_error *dav_set_name(dav_db *db, dav_prop_name *pname)
 {
-    const char *s = db->iter.dptr;
+    const char *start = db->iter.dptr;
+    const char *end, *sep, *p;
+    int id = 0;
 
-    if (s == NULL) {
-        pname->ns = pname->name = NULL;
+    pname->ns = pname->name = NULL;
+    if (!start) {
+        return NULL;
     }
-    else if (*s == ':') {
-        pname->ns = "";
-        pname->name = s + 1;
-    }
-    else {
-        int id = atoi(s);
 
-        pname->ns = dav_get_ns_table_uri(db, id);
-        if (s[1] == ':') {
-            pname->name = s + 2;
-        }
-        else {
-            pname->name = ap_strchr_c(s + 2, ':') + 1;
+    end = memchr(start, '\0', db->iter.dsize);
+    if (end) {
+        sep = memchr(start, ':', end - start);
+        if (sep && sep + 1 < end) {
+            if (sep == start) {
+                pname->ns = "";
+                pname->name = sep + 1;
+                return NULL;
+            }
+            for (p = start; p < sep; ++p) {
+                if (*p < '0' || *p > '9') {
+                    break;
+                }
+                id = 10 * id + (*p - '0');
+                if (id >= db->ns_count) {
+                    break;
+                }
+            }
+            if (p == sep) {
+                pname->ns = dav_get_ns_table_uri(db, id);
+                pname->name = sep + 1;
+                return NULL;
+            }
         }
     }
+
+    return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
+                         DAV_ERR_PROP_OPENING, "Invalid property database key.");
+}
+
+static int dav_metadata_key(apr_datum_t key)
+{
+    return key.dptr && key.dsize == DAV_GDBM_NS_KEY_LEN &&
+           memcmp(key.dptr, DAV_GDBM_NS_KEY, DAV_GDBM_NS_KEY_LEN) == 0;
 }
 
 static dav_error * dav_propdb_next_name(dav_db *db, dav_prop_name *pname)
 {
     dav_error *err;
 
-    /* free the previous key. note: if the loop is aborted, then the DBM
-       will toss the key (via pool cleanup) */
-    if (db->iter.dptr != NULL)
-        dav_dbm_freedatum(db, db->iter);
+    do {
+        if (db->iter.dptr != NULL) {
+            dav_dbm_freedatum(db, db->iter);
+        }
+        if ((err = dav_dbm_nextkey(db, &db->iter)) != NULL) {
+            return err;
+        }
+    } while (dav_metadata_key(db->iter));
 
-    if ((err = dav_dbm_nextkey(db, &db->iter)) != NULL)
-        return err;
-
-    /* skip past the METADATA key */
-    if (db->iter.dptr != NULL && *db->iter.dptr == 'M')
-        return dav_propdb_next_name(db, pname);
-
-    dav_set_name(db, pname);
-    return NULL;
+    return dav_set_name(db, pname);
 }
 
 static dav_error * dav_propdb_first_name(dav_db *db, dav_prop_name *pname)
 {
     dav_error *err;
 
-    if ((err = dav_dbm_firstkey(db, &db->iter)) != NULL)
+    if ((err = dav_dbm_firstkey(db, &db->iter)) != NULL) {
         return err;
-
-    /* skip past the METADATA key */
-    if (db->iter.dptr != NULL && *db->iter.dptr == 'M')
+    }
+    if (dav_metadata_key(db->iter)) {
         return dav_propdb_next_name(db, pname);
+    }
 
-    dav_set_name(db, pname);
-    return NULL;
+    return dav_set_name(db, pname);
 }
 
 static dav_error * dav_propdb_get_rollback(dav_db *db,

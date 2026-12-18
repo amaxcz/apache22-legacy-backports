@@ -225,6 +225,7 @@ static void cleanup_cache_object(cache_object_t *obj)
 static apr_status_t decrement_refcount(void *arg)
 {
     cache_object_t *obj = (cache_object_t *) arg;
+    cache_object_t *tobj = NULL;
 
     /* If obj->complete is not set, the cache update failed and the
      * object needs to be removed from the cache then cleaned up.
@@ -232,19 +233,18 @@ static apr_status_t decrement_refcount(void *arg)
      * cache already, so make sure it is really still in the cache
      * before attempting to remove it.
      */
+    if (sconf->lock) {
+        apr_thread_mutex_lock(sconf->lock);
+    }
     if (!obj->complete) {
-        cache_object_t *tobj = NULL;
-        if (sconf->lock) {
-            apr_thread_mutex_lock(sconf->lock);
-        }
         tobj = cache_find(sconf->cache_cache, obj->key);
         if (tobj == obj) {
             cache_remove(sconf->cache_cache, obj);
             apr_atomic_dec32(&obj->refcount);
         }
-        if (sconf->lock) {
-            apr_thread_mutex_unlock(sconf->lock);
-        }
+    }
+    if (sconf->lock) {
+        apr_thread_mutex_unlock(sconf->lock);
     }
 
     /* If the refcount drops to 0, cleanup the cache object */
@@ -310,6 +310,7 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
 {
     apr_status_t rv;
     apr_pool_t *pool;
+    int inserted;
     cache_object_t *obj, *tmp_obj;
     mem_cache_object_t *mobj;
 
@@ -398,9 +399,10 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
         apr_thread_mutex_lock(sconf->lock);
     }
     tmp_obj = (cache_object_t *) cache_find(sconf->cache_cache, key);
+    inserted = !tmp_obj &&
+               cache_insert(sconf->cache_cache, obj) == APR_SUCCESS;
 
-    if (!tmp_obj) {
-        cache_insert(sconf->cache_cache, obj);
+    if (inserted) {
         /* Add a refcount to account for the reference by the
          * hashtable in the cache. Refcount should be 2 now, one
          * for this thread, and one for the cache.
@@ -411,11 +413,7 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
         apr_thread_mutex_unlock(sconf->lock);
     }
 
-    if (tmp_obj) {
-        /* This thread collided with another thread loading the same object
-         * into the cache at the same time. Defer to the other thread which
-         * is further along.
-         */
+    if (!inserted) {
         cleanup_cache_object(obj);
         return DECLINED;
     }
@@ -530,6 +528,7 @@ static int remove_entity(cache_handle_t *h)
 static int remove_url(cache_handle_t *h, apr_pool_t *p)
 {
     cache_object_t *obj;
+    cache_object_t *tobj;
     int cleanup = 0;
 
     if (sconf->lock) {
@@ -538,9 +537,12 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
 
     obj = h->cache_obj;
     if (obj) {
-        cache_remove(sconf->cache_cache, obj);
-        /* For performance, cleanup cache object after releasing the lock */
-        cleanup = !apr_atomic_dec32(&obj->refcount);
+        tobj = cache_find(sconf->cache_cache, obj->key);
+        if (tobj == obj &&
+            cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
+            /* For performance, cleanup after releasing the lock. */
+            cleanup = !apr_atomic_dec32(&obj->refcount);
+        }
     }
     if (sconf->lock) {
         apr_thread_mutex_unlock(sconf->lock);
@@ -723,7 +725,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
+            if (sconf->lock) {
+                apr_thread_mutex_lock(sconf->lock);
+            }
             obj->complete = 1;
+            if (sconf->lock) {
+                apr_thread_mutex_unlock(sconf->lock);
+            }
             return APR_SUCCESS;
         }
 
@@ -787,18 +795,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                     /* Object is still in the cache, remove it, update the len field then
                      * replace it under protection of sconf->lock.
                      */
-                    cache_remove(sconf->cache_cache, obj);
-                    /* For illustration, cache no longer has reference to the object
-                     * so decrement the refcount
-                     * apr_atomic_dec32(&obj->refcount);
-                     */
-                    mobj->m_len = obj->count;
-
-                    cache_insert(sconf->cache_cache, obj);
-                    /* For illustration, cache now has reference to the object, so
-                     * increment the refcount
-                     * apr_atomic_inc32(&obj->refcount);
-                     */
+                    if (cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
+                        mobj->m_len = obj->count;
+                        if (cache_insert(sconf->cache_cache, obj) != APR_SUCCESS) {
+                            /* Only the current request still owns a reference. */
+                            apr_atomic_dec32(&obj->refcount);
+                        }
+                    }
                 }
                 else if (tobj) {
                     /* Different object with the same key found in the cache. Doing nothing
@@ -809,8 +812,9 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                 } else {
                     /* Object has been ejected from the cache, add it back to the cache */
                     mobj->m_len = obj->count;
-                    cache_insert(sconf->cache_cache, obj);
-                    apr_atomic_inc32(&obj->refcount);
+                    if (cache_insert(sconf->cache_cache, obj) == APR_SUCCESS) {
+                        apr_atomic_inc32(&obj->refcount);
+                    }
                 }
 
                 if (sconf->lock) {
@@ -820,7 +824,13 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached url: %s", obj->key);
+            if (sconf->lock) {
+                apr_thread_mutex_lock(sconf->lock);
+            }
             obj->complete = 1;
+            if (sconf->lock) {
+                apr_thread_mutex_unlock(sconf->lock);
+            }
             break;
         }
         rv = apr_bucket_read(e, &s, &len, eblock);
@@ -829,7 +839,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
         }
         if (len) {
             /* Check for buffer (max_streaming_buffer_size) overflow  */
-           if ((obj->count + len) > mobj->m_len) {
+           if (obj->count > mobj->m_len || len > mobj->m_len - obj->count) {
                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                             "mem_cache: URL %s exceeds the MCacheMaxStreamingBuffer (%" APR_SIZE_T_FMT ") limit and will not be cached.", 
                             obj->key, mobj->m_len);
@@ -906,13 +916,39 @@ static int mem_cache_post_config(apr_pool_t *p, apr_pool_t *plog,
 
 }
 
+static int parse_cache_size(const char *arg, apr_size_t *size)
+{
+    apr_size_t value = 0;
+
+    if (!*arg) {
+        return 0;
+    }
+    for (; *arg; ++arg) {
+        unsigned int digit;
+
+        if (*arg < '0' || *arg > '9') {
+            return 0;
+        }
+        digit = *arg - '0';
+        if (value > (APR_SIZE_MAX - digit) / 10) {
+            return 0;
+        }
+        value = value * 10 + digit;
+    }
+    *size = value;
+    return 1;
+}
+
 static const char
 *set_max_cache_size(cmd_parms *parms, void *in_struct_ptr, const char *arg)
 {
     apr_size_t val;
 
-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
+    if (!parse_cache_size(arg, &val)) {
         return "MCacheSize argument must be an integer representing the max cache size in KBytes.";
+    }
+    if (val > APR_SIZE_MAX / 1024) {
+        return "MCacheSize value is too large.";
     }
     sconf->max_cache_size = val*1024;
     return NULL;
@@ -922,7 +958,7 @@ static const char
 {
     apr_size_t val;
 
-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
+    if (!parse_cache_size(arg, &val)) {
         return "MCacheMinObjectSize value must be an positive integer (bytes)";
     }
     if (val > 0)
@@ -936,7 +972,7 @@ static const char
 {
     apr_size_t val;
 
-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
+    if (!parse_cache_size(arg, &val)) {
         return "MCacheMaxObjectSize value must be an integer (bytes)";
     }
     sconf->max_cache_object_size = val;
@@ -947,8 +983,11 @@ static const char
 {
     apr_size_t val;
 
-    if (sscanf(arg, "%" APR_SIZE_T_FMT, &val) != 1) {
+    if (!parse_cache_size(arg, &val)) {
         return "MCacheMaxObjectCount value must be an integer";
+    }
+    if (val == 0 || val > INT_MAX) {
+        return "MCacheMaxObjectCount value is out of range";
     }
     sconf->max_object_cnt = val;
     return NULL;

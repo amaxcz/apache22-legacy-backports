@@ -878,24 +878,31 @@ static apr_status_t tmpfile_cleanup(void *data) {
         return APR_SUCCESS;
 }
 
-/* custom mktemp that creates the file with APR_OS_DEFAULT permissions */
+/* Keep APR_OS_DEFAULT permissions for the final file created by PUT. */
 static apr_status_t dav_fs_mktemp(apr_file_t **fp, char *templ, apr_pool_t *p)
 {
+    unsigned char random[3];
     apr_status_t rv;
-    int num = ((getpid() << 7) + (int)((apr_uintptr_t)templ % (1 << 16)) ) % ( 1 << 23 ) ;
-    char *numstr = templ + strlen(templ) - 6;
+    int attempt;
+    char *suffix = templ + strlen(templ) - 6;
 
-    ap_assert(numstr >= templ);
-
-    do {
-        num = (num + 1) % ( 1 << 23 );
-        snprintf(numstr, 7, "%06x", num);
+    for (attempt = 0; attempt < 128; ++attempt) {
+        rv = apr_generate_random_bytes(random, sizeof(random));
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+        apr_snprintf(suffix, 7, "%02x%02x%02x",
+                     (unsigned int)random[0], (unsigned int)random[1],
+                     (unsigned int)random[2]);
         rv = apr_file_open(fp, templ,
                            APR_WRITE | APR_CREATE | APR_BINARY | APR_EXCL,
                            APR_OS_DEFAULT, p);
-    } while (APR_STATUS_IS_EEXIST(rv));
-        
-    return rv;
+        if (!APR_STATUS_IS_EEXIST(rv)) {
+            return rv;
+        }
+    }
+
+    return APR_EEXIST;
 }
 
 static dav_error * dav_fs_open_stream(const dav_resource *resource,
@@ -929,8 +936,10 @@ static dav_error * dav_fs_open_stream(const dav_resource *resource,
         ds->temppath = apr_pstrcat(p, ap_make_dirstr_parent(p, ds->pathname),
                                    DAV_FS_TMP_PREFIX "XXXXXX", NULL);
         rv = dav_fs_mktemp(&ds->f, ds->temppath, ds->p);
-        apr_pool_cleanup_register(p, ds, tmpfile_cleanup,
-                                  apr_pool_cleanup_null);
+        if (rv == APR_SUCCESS) {
+            apr_pool_cleanup_register(p, ds, tmpfile_cleanup,
+                                      apr_pool_cleanup_null);
+        }
     }
     else if (mode == DAV_MODE_WRITE_SEEKABLE) {
         rv = apr_file_open(&ds->f, ds->pathname, flags | APR_FOPEN_EXCL,
@@ -961,11 +970,9 @@ static dav_error * dav_fs_open_stream(const dav_resource *resource,
 
 static dav_error * dav_fs_close_stream(dav_stream *stream, int commit)
 {
-    apr_status_t rv;
+    apr_status_t rv = apr_file_close(stream->f);
 
-    apr_file_close(stream->f);
-
-    if (!commit) {
+    if (!commit || rv != APR_SUCCESS) {
         if (stream->temppath) {
             apr_pool_cleanup_run(stream->p, stream, tmpfile_cleanup);
         }
@@ -989,6 +996,10 @@ static dav_error * dav_fs_close_stream(dav_stream *stream, int commit)
         apr_pool_cleanup_kill(stream->p, stream, tmpfile_cleanup);
     }
 
+    if (rv != APR_SUCCESS) {
+        return dav_new_error(stream->p, MAP_IO2HTTP(rv), rv,
+                             "An error occurred while closing a resource.");
+    }
     return NULL;
 }
 

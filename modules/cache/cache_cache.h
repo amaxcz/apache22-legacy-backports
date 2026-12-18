@@ -90,7 +90,7 @@ void cache_update(cache_cache_t* c, void *entry);
  * @param c the cache
  * @param entry the entry
  */
-void cache_insert(cache_cache_t* c, void *entry);
+apr_status_t cache_insert(cache_cache_t* c, void *entry);
 /**
  * pop the lowest priority item off
  * @param c the cache

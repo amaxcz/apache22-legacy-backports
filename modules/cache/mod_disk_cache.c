@@ -157,7 +157,12 @@ static apr_status_t file_cache_el_final(disk_cache_object_t *dobj,
     if (dobj->tfd) {
         apr_status_t rv;
 
-        apr_file_close(dobj->tfd);
+        rv = apr_file_close(dobj->tfd);
+        dobj->tfd = NULL;
+        if (rv != APR_SUCCESS) {
+            apr_file_remove(dobj->tempfile, r->pool);
+            return rv;
+        }
 
         /* This assumes that the tempfile is on the same file system
          * as the cache_root. If not, then we need a file copy/move
@@ -169,12 +174,22 @@ static apr_status_t file_cache_el_final(disk_cache_object_t *dobj,
                          "disk_cache: rename tempfile to datafile failed:"
                          " %s -> %s", dobj->tempfile, dobj->datafile);
             apr_file_remove(dobj->tempfile, r->pool);
+            return rv;
         }
-
-        dobj->tfd = NULL;
     }
 
     return APR_SUCCESS;
+}
+
+static void file_cache_temp_errorcleanup(apr_file_t **fd,
+                                         disk_cache_object_t *dobj,
+                                         request_rec *r)
+{
+    if (*fd) {
+        apr_file_close(*fd);
+        *fd = NULL;
+    }
+    apr_file_remove(dobj->tempfile, r->pool);
 }
 
 static apr_status_t file_cache_errorcleanup(disk_cache_object_t *dobj, request_rec *r)
@@ -358,7 +373,7 @@ static int create_entity(cache_handle_t *h, request_rec *r, const char *key, apr
 
 static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
 {
-    apr_uint32_t format;
+    apr_uint32_t format = 0;
     apr_size_t len;
     const char *nkey;
     apr_status_t rc;
@@ -409,14 +424,22 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
 
     /* read the format from the cache file */
     len = sizeof(format);
-    apr_file_read_full(dobj->hfd, &format, len, &len);
+    rc = apr_file_read_full(dobj->hfd, &format, len, &len);
+    if (rc != APR_SUCCESS || len != sizeof(format)) {
+        apr_file_close(dobj->hfd);
+        return DECLINED;
+    }
 
     if (format == VARY_FORMAT_VERSION) {
         apr_array_header_t* varray;
-        apr_time_t expire;
+        apr_time_t expire = 0;
 
         len = sizeof(expire);
-        apr_file_read_full(dobj->hfd, &expire, len, &len);
+        rc = apr_file_read_full(dobj->hfd, &expire, len, &len);
+        if (rc != APR_SUCCESS || len != sizeof(expire)) {
+            apr_file_close(dobj->hfd);
+            return DECLINED;
+        }
 
         varray = apr_array_make(r->pool, 5, sizeof(char*));
         rc = read_array(r, varray, dobj->hfd);
@@ -641,8 +664,8 @@ static apr_status_t store_array(apr_file_t *fd, apr_array_header_t* arr)
         iov[1].iov_base = CRLF;
         iov[1].iov_len = sizeof(CRLF) - 1;
 
-        rv = apr_file_writev(fd, (const struct iovec *) &iov, 2,
-                             &amt);
+        rv = apr_file_writev_full(fd, (const struct iovec *) &iov, 2,
+                                  &amt);
         if (rv != APR_SUCCESS) {
             return rv;
         }
@@ -651,8 +674,8 @@ static apr_status_t store_array(apr_file_t *fd, apr_array_header_t* arr)
     iov[0].iov_base = CRLF;
     iov[0].iov_len = sizeof(CRLF) - 1;
 
-    return apr_file_writev(fd, (const struct iovec *) &iov, 1,
-                         &amt);
+    return apr_file_writev_full(fd, (const struct iovec *) &iov, 1,
+                              &amt);
 }
 
 static apr_status_t read_table(cache_handle_t *handle, request_rec *r,
@@ -747,6 +770,7 @@ static apr_status_t read_table(cache_handle_t *handle, request_rec *r,
 static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
 {
     disk_cache_object_t *dobj = (disk_cache_object_t *) h->cache_obj->vobj;
+    apr_status_t rv;
 
     /* This case should not happen... */
     if (!dobj->hfd) {
@@ -758,10 +782,16 @@ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
     h->resp_hdrs = apr_table_make(r->pool, 20);
 
     /* Call routine to read the header lines/status line */
-    read_table(h, r, h->resp_hdrs, dobj->hfd);
-    read_table(h, r, h->req_hdrs, dobj->hfd);
+    rv = read_table(h, r, h->resp_hdrs, dobj->hfd);
+    if (rv == APR_SUCCESS) {
+        rv = read_table(h, r, h->req_hdrs, dobj->hfd);
+    }
 
     apr_file_close(dobj->hfd);
+    dobj->hfd = NULL;
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "disk_cache: Recalled headers for URL %s",  dobj->name);
@@ -802,8 +832,8 @@ static apr_status_t store_table(apr_file_t *fd, apr_table_t *table)
             iov[3].iov_base = CRLF;
             iov[3].iov_len = sizeof(CRLF) - 1;
 
-            rv = apr_file_writev(fd, (const struct iovec *) &iov, 4,
-                                 &amt);
+            rv = apr_file_writev_full(fd, (const struct iovec *) &iov, 4,
+                                      &amt);
             if (rv != APR_SUCCESS) {
                 return rv;
             }
@@ -811,8 +841,8 @@ static apr_status_t store_table(apr_file_t *fd, apr_table_t *table)
     }
     iov[0].iov_base = CRLF;
     iov[0].iov_len = sizeof(CRLF) - 1;
-    rv = apr_file_writev(fd, (const struct iovec *) &iov, 1,
-                         &amt);
+    rv = apr_file_writev_full(fd, (const struct iovec *) &iov, 1,
+                              &amt);
     return rv;
 }
 
@@ -859,19 +889,26 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
             }
 
             amt = sizeof(format);
-            apr_file_write(dobj->tfd, &format, &amt);
+            rv = apr_file_write_full(dobj->tfd, &format, amt, NULL);
+            if (rv == APR_SUCCESS) {
+                amt = sizeof(info->expire);
+                rv = apr_file_write_full(dobj->tfd, &info->expire, amt, NULL);
+            }
 
-            amt = sizeof(info->expire);
-            apr_file_write(dobj->tfd, &info->expire, &amt);
+            if (rv == APR_SUCCESS) {
+                varray = apr_array_make(r->pool, 6, sizeof(char*));
+                tokens_to_array(r->pool, tmp, varray);
+                rv = store_array(dobj->tfd, varray);
+            }
 
-            varray = apr_array_make(r->pool, 6, sizeof(char*));
-            tokens_to_array(r->pool, tmp, varray);
-
-            store_array(dobj->tfd, varray);
-
-            apr_file_close(dobj->tfd);
-
-            dobj->tfd = NULL;
+            if (rv == APR_SUCCESS) {
+                rv = apr_file_close(dobj->tfd);
+                dobj->tfd = NULL;
+            }
+            if (rv != APR_SUCCESS) {
+                file_cache_temp_errorcleanup(&dobj->tfd, dobj, r);
+                return rv;
+            }
 
             rv = safe_file_rename(conf, dobj->tempfile, dobj->hdrsfile,
                                   r->pool);
@@ -916,8 +953,9 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
     iov[1].iov_base = (void*)dobj->name;
     iov[1].iov_len = disk_info.name_len;
 
-    rv = apr_file_writev(dobj->hfd, (const struct iovec *) &iov, 2, &amt);
+    rv = apr_file_writev_full(dobj->hfd, (const struct iovec *) &iov, 2, &amt);
     if (rv != APR_SUCCESS) {
+        file_cache_temp_errorcleanup(&dobj->hfd, dobj, r);
         return rv;
     }
 
@@ -943,6 +981,7 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
 
         rv = store_table(dobj->hfd, headers_out);
         if (rv != APR_SUCCESS) {
+            file_cache_temp_errorcleanup(&dobj->hfd, dobj, r);
             return rv;
         }
     }
@@ -956,21 +995,20 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
                                                  r->server);
         rv = store_table(dobj->hfd, headers_in);
         if (rv != APR_SUCCESS) {
+            file_cache_temp_errorcleanup(&dobj->hfd, dobj, r);
             return rv;
         }
     }
 
-    apr_file_close(dobj->hfd); /* flush and close */
-
-    /* Remove old file with the same name. If remove fails, then
-     * perhaps we need to create the directory tree where we are
-     * about to write the new headers file.
-     */
-    rv = apr_file_remove(dobj->hdrsfile, r->pool);
+    rv = apr_file_close(dobj->hfd); /* flush and close */
+    dobj->hfd = NULL;
     if (rv != APR_SUCCESS) {
-        mkdir_structure(conf, dobj->hdrsfile, r->pool);
+        apr_file_remove(dobj->tempfile, r->pool);
+        return rv;
     }
 
+    /* Rename over the previous complete header file. On the supported
+     * Unix targets this is atomic, so readers see either generation. */
     rv = safe_file_rename(conf, dobj->tempfile, dobj->hdrsfile, r->pool);
     if (rv != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_WARNING, rv, r->server,
@@ -1033,16 +1071,17 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
             file_cache_errorcleanup(dobj, r);
             return rv;
         }
-        dobj->file_size += written;
-        if (dobj->file_size > conf->maxfs) {
+        if (dobj->file_size > conf->maxfs
+            || written > (apr_size_t)(conf->maxfs - dobj->file_size)) {
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                          "cache_disk: URL %s failed the size check "
-                         "(%" APR_OFF_T_FMT " > %" APR_OFF_T_FMT ")",
-                         h->cache_obj->key, dobj->file_size, conf->maxfs);
+                         "(%" APR_OFF_T_FMT " + %" APR_SIZE_T_FMT " > %" APR_OFF_T_FMT ")",
+                         h->cache_obj->key, dobj->file_size, written, conf->maxfs);
             /* Remove the intermediate cache file and return non-APR_SUCCESS */
             file_cache_errorcleanup(dobj, r);
             return APR_EGENERAL;
         }
+        dobj->file_size += (apr_off_t)written;
     }
 
     /* Was this the final bucket? If yes, close the temp file and perform
@@ -1083,7 +1122,11 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
 
         /* All checks were fine. Move tempfile to final destination */
         /* Link to the perm file, and close the descriptor */
-        file_cache_el_final(dobj, r);
+        rv = file_cache_el_final(dobj, r);
+        if (rv != APR_SUCCESS) {
+            file_cache_errorcleanup(dobj, r);
+            return rv;
+        }
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                      "disk_cache: Body for URL %s cached.",  dobj->name);
     }

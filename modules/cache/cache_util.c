@@ -872,7 +872,7 @@ static void cache_hash(const char *it, char *val, int ndepth, int nlength)
     char tmp[22];
     int i, k, d;
     unsigned int x;
-    static const char enc_table[64] =
+    static const char enc_table[65] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@";
 
     apr_md5_init(&context);

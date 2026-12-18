@@ -149,7 +149,7 @@ typedef struct dav_lock_indirect
 /* Stored indirect lock info - lock token and apr_datum_t */
 #define dav_size_indirect(a) (1 + sizeof(apr_uuid_t) \
                                 + sizeof(time_t) \
-                                + sizeof(int) + (a)->key.dsize)
+                                + sizeof((a)->key.dsize) + (a)->key.dsize)
 
 /*
  * The lockdb structure.
@@ -564,6 +564,9 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
     apr_datum_t val = { 0 };
     dav_lock_discovery *dp;
     dav_lock_indirect *ip;
+    dav_lock_discovery *parsed_direct;
+    dav_lock_indirect *parsed_indirect;
+    const char *end;
 
     if (add_method != DAV_APPEND_LIST) {
         *direct = NULL;
@@ -591,11 +594,21 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
         return NULL;
     }
 
+    if (!val.dptr) {
+        goto corrupt_record;
+    }
+    end = val.dptr + val.dsize;
+    parsed_direct = *direct;
+    parsed_indirect = *indirect;
+
     while (offset < val.dsize) {
         switch (*(val.dptr + offset++)) {
-        case DAV_LOCK_DIRECT:
-            /* Create and fill a dav_lock_discovery structure */
+        case DAV_LOCK_DIRECT: {
+            const char *start, *nul;
 
+            if (val.dsize - offset < sizeof(dp->f) + sizeof(*dp->locktoken)) {
+                goto corrupt_record;
+            }
             dp = apr_pcalloc(p, sizeof(*dp));
 
             /* Copy the dav_lock_discovery_fixed portion */
@@ -605,52 +618,59 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
             /* Copy the lock token. */
             dp->locktoken = apr_pmemdup(p, val.dptr + offset, sizeof(*dp->locktoken));
             offset += sizeof(*dp->locktoken);
-
-            /* Do we have an owner field? */
-            if (*(val.dptr + offset) == '\0') {
-                ++offset;
+            start = val.dptr + offset;
+            nul = memchr(start, '\0', end - start);
+            if (!nul) {
+                goto corrupt_record;
             }
-            else {
-                apr_size_t len = strlen(val.dptr + offset);
-                dp->owner = apr_pstrmemdup(p, val.dptr + offset, len);
-                offset += len + 1;
+            if (nul != start) {
+                dp->owner = apr_pstrmemdup(p, start, nul - start);
             }
 
-            if (*(val.dptr + offset) == '\0') {
-                ++offset;
+            start = nul + 1;
+            nul = memchr(start, '\0', end - start);
+            if (!nul) {
+                goto corrupt_record;
             }
-            else {
-                apr_size_t len = strlen(val.dptr + offset);
-                dp->auth_user = apr_pstrmemdup(p, val.dptr + offset, len);
-                offset += len + 1;
+            if (nul != start) {
+                dp->auth_user = apr_pstrmemdup(p, start, nul - start);
             }
+            offset = nul + 1 - val.dptr;
 
             if (!dav_generic_lock_expired(dp->f.timeout)) {
-                dp->next = *direct;
-                *direct = dp;
+                dp->next = parsed_direct;
+                parsed_direct = dp;
             }
             else {
                 need_save = DAV_TRUE;
             }
             break;
+        }
 
         case DAV_LOCK_INDIRECT:
-            /* Create and fill a dav_lock_indirect structure */
-
+            if (val.dsize - offset < sizeof(*ip->locktoken) + sizeof(ip->timeout)
+                                      + sizeof(ip->key.dsize)) {
+                goto corrupt_record;
+            }
             ip = apr_pcalloc(p, sizeof(*ip));
             ip->locktoken = apr_pmemdup(p, val.dptr + offset, sizeof(*ip->locktoken));
             offset += sizeof(*ip->locktoken);
             memcpy(&ip->timeout, val.dptr + offset, sizeof(ip->timeout));
             offset += sizeof(ip->timeout);
             /* length of datum */
-            ip->key.dsize = *((int *) (val.dptr + offset));
+            memcpy(&ip->key.dsize, val.dptr + offset, sizeof(ip->key.dsize));
             offset += sizeof(ip->key.dsize);
+            if (ip->key.dsize < 2 || ip->key.dsize > val.dsize - offset ||
+                val.dptr[offset] != DAV_TYPE_FNAME ||
+                val.dptr[offset + ip->key.dsize - 1] != '\0') {
+                goto corrupt_record;
+            }
             ip->key.dptr = apr_pmemdup(p, val.dptr + offset, ip->key.dsize);
             offset += ip->key.dsize;
 
             if (!dav_generic_lock_expired(ip->timeout)) {
-                ip->next = *indirect;
-                *indirect = ip;
+                ip->next = parsed_indirect;
+                parsed_indirect = ip;
             }
             else {
                 need_save = DAV_TRUE;
@@ -659,22 +679,13 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
             break;
 
         default:
-            apr_dbm_freedatum(lockdb->info->db, val);
-
-            /* ### should use a computed_desc and insert corrupt token data */
-            --offset;
-            return dav_new_error(p,
-                                 HTTP_INTERNAL_SERVER_ERROR,
-                                 DAV_ERR_LOCK_CORRUPT_DB,
-                                 apr_psprintf(p,
-                                             "The lock database was found to "
-                                             "be corrupt. offset %"
-                                             APR_SIZE_T_FMT ", c=%02x",
-                                             offset, val.dptr[offset]));
+            goto corrupt_record;
         }
     }
 
     apr_dbm_freedatum(lockdb->info->db, val);
+    *direct = parsed_direct;
+    *indirect = parsed_indirect;
 
     /* Clean up this record if we found expired locks */
     /*
@@ -686,6 +697,14 @@ static dav_error * dav_generic_load_lock_record(dav_lockdb *lockdb,
     }
 
     return NULL;
+
+corrupt_record:
+    if (val.dptr) {
+        apr_dbm_freedatum(lockdb->info->db, val);
+    }
+    return dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, DAV_ERR_LOCK_CORRUPT_DB,
+                         apr_psprintf(p, "Corrupt lock record at offset %"
+                                      APR_SIZE_T_FMT, offset));
 }
 
 /* resolve <indirect>, returning <*direct> */
