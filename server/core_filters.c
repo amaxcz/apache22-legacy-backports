@@ -644,6 +644,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                             /* woah! too many. buffer them up, for use later. */
                             apr_bucket *temp, *next;
                             apr_bucket_brigade *temp_brig;
+                            apr_size_t merged_nbytes = 0;
 
                             if (nbytes >= AP_MIN_BYTES_TO_WRITE) {
                                 /* We have enough data in the iovec
@@ -679,9 +680,15 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                                 apr_bucket *d;
                                 rv = apr_bucket_read(temp, &str, &n, APR_BLOCK_READ);
                                 if (rv != APR_SUCCESS) {
+                                    apr_brigade_destroy(temp_brig);
                                     return rv;
                                 }
-                                apr_brigade_write(temp_brig, NULL, NULL, str, n);
+                                rv = apr_brigade_write(temp_brig, NULL, NULL,
+                                                       str, n);
+                                if (rv != APR_SUCCESS) {
+                                    apr_brigade_destroy(temp_brig);
+                                    return rv;
+                                }
                                 d = temp;
                                 temp = APR_BUCKET_NEXT(temp);
                                 apr_bucket_delete(d);
@@ -692,10 +699,15 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                             temp = APR_BRIGADE_FIRST(temp_brig);
                             APR_BUCKET_REMOVE(temp);
                             APR_BRIGADE_INSERT_HEAD(b, temp);
-                            apr_bucket_read(temp, &str, &n, APR_BLOCK_READ);
+                            rv = apr_bucket_read(temp, &str, &n, APR_BLOCK_READ);
+                            if (rv != APR_SUCCESS) {
+                                apr_brigade_destroy(temp_brig);
+                                return rv;
+                            }
                             vec[nvec].iov_base = (char*) str;
                             vec[nvec].iov_len = n;
                             nvec++;
+                            merged_nbytes += n;
 
                             /* Just in case the temporary brigade has
                              * multiple buckets, recover the rest of
@@ -708,12 +720,19 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                                 APR_BUCKET_REMOVE(next);
                                 APR_BUCKET_INSERT_AFTER(temp, next);
                                 temp = next;
-                                apr_bucket_read(next, &str, &n,
-                                                APR_BLOCK_READ);
+                                rv = apr_bucket_read(next, &str, &n,
+                                                     APR_BLOCK_READ);
+                                if (rv != APR_SUCCESS) {
+                                    apr_brigade_destroy(temp_brig);
+                                    return rv;
+                                }
                                 vec[nvec].iov_base = (char*) str;
                                 vec[nvec].iov_len = n;
                                 nvec++;
+                                merged_nbytes += n;
                             }
+
+                            nbytes = merged_nbytes - n;
 
                             apr_brigade_destroy(temp_brig);
 

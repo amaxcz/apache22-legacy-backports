@@ -731,6 +731,7 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
             ap_push_pool(worker_queue_info, p);
             return 0;
         }
+        apr_thread_mutex_unlock(timeout_mutex);
     }
     return 1;
 }
