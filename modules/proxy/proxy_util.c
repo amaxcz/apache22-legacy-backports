@@ -2057,6 +2057,8 @@ PROXY_DECLARE(int) ap_proxy_release_connection(const char *proxy_function,
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "proxy: %s: has released connection for (%s)",
                  proxy_function, conn->worker->hostname);
+    /* forward_info belongs to the request pool and must not survive it. */
+    conn->forward = NULL;
     connection_cleanup(conn);
 
     return OK;
@@ -2089,6 +2091,10 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
     int server_port;
     apr_status_t err = APR_SUCCESS;
     apr_status_t uerr = APR_SUCCESS;
+
+    /* A proxy connection is reused across requests; never retain metadata
+     * allocated from the previous request pool. */
+    conn->forward = NULL;
 
     /*
      * Break up the URL to determine the host to connect to
@@ -2147,25 +2153,6 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
              * sending our actual HTTPS requests.
              * Save our real backend data for using it later during HTTP CONNECT.
              */
-            if (conn->is_ssl) {
-                const char *proxy_auth;
-
-                forward_info *forward = apr_pcalloc(r->pool, sizeof(forward_info));
-                conn->forward = forward;
-                forward->use_http_connect = 1;
-                forward->target_host = apr_pstrdup(r->pool, uri->hostname);
-                forward->target_port = uri->port;
-                proxy_auth = apr_table_get(r->headers_in, "Proxy-Authorization");
-                if (proxy_auth != NULL &&
-                    proxy_auth[0] != '\0' &&
-                    r->user == NULL && /* we haven't yet authenticated */
-                    apr_table_get(r->subprocess_env, "Proxy-Chain-Auth")) {
-                    forward->proxy_auth = apr_pstrdup(r->pool, proxy_auth);
-                    apr_pool_cleanup_register(r->pool, (void *)forward->proxy_auth,
-                                              proxy_forward_auth_cleanup,
-                                              apr_pool_cleanup_null);
-                }
-            }
         }
         else {
             conn->hostname = apr_pstrdup(conn->pool, uri->hostname);
@@ -2213,6 +2200,27 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
         return ap_proxyerror(r, HTTP_BAD_GATEWAY,
                              apr_pstrcat(p, "DNS lookup failure for: ",
                                          conn->hostname, NULL));
+    }
+
+    /* Rebuild this on every request, including the same-proxy/same-host fast
+     * path. A reconnect uses it during this request, while the pool is alive. */
+    if (proxyname && conn->is_ssl) {
+        const char *proxy_auth;
+        forward_info *forward = apr_pcalloc(r->pool, sizeof(*forward));
+
+        conn->forward = forward;
+        forward->use_http_connect = 1;
+        forward->target_host = apr_pstrdup(r->pool, uri->hostname);
+        forward->target_port = uri->port;
+        proxy_auth = apr_table_get(r->headers_in, "Proxy-Authorization");
+        if (proxy_auth != NULL && proxy_auth[0] != '\0' &&
+            r->user == NULL &&
+            apr_table_get(r->subprocess_env, "Proxy-Chain-Auth")) {
+            forward->proxy_auth = apr_pstrdup(r->pool, proxy_auth);
+            apr_pool_cleanup_register(r->pool, (void *)forward->proxy_auth,
+                                      proxy_forward_auth_cleanup,
+                                      apr_pool_cleanup_null);
+        }
     }
 
     /* Get the server port for the Via headers */
