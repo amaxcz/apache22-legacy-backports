@@ -32,6 +32,9 @@
 #include "util_ldap_cache.h"
 
 #include <apr_strings.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 
 #if APR_HAVE_UNISTD_H
 #include <unistd.h>
@@ -898,11 +901,16 @@ start_over:
     if ((LDAP_COMPARE_TRUE == result) ||
         (LDAP_COMPARE_FALSE == result) ||
         (LDAP_NO_SUCH_ATTRIBUTE == result)) {
-        if (curl) {
+        {
             /* compare completed; caching result */
             LDAP_CACHE_LOCK();
-            the_compare_node.lastcompare = curtime;
-            the_compare_node.result = result;
+            /* The URL node may have been evicted while ldap_compare_s ran.
+             * Re-fetch it under the cache lock before touching its child cache.
+             */
+            curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+            if (curl) {
+                the_compare_node.lastcompare = curtime;
+                the_compare_node.result = result;
 
             /* If the node doesn't exist then insert it, otherwise just update
              * it with the last results
@@ -916,9 +924,10 @@ start_over:
             {
                 util_ald_cache_insert(curl->compare_cache, &the_compare_node);
             }
-            else {
-                compare_nodep->lastcompare = curtime;
-                compare_nodep->result = result;
+                else {
+                    compare_nodep->lastcompare = curtime;
+                    compare_nodep->result = result;
+                }
             }
             LDAP_CACHE_UNLOCK();
         }
@@ -1429,6 +1438,21 @@ static int uldap_ssl_supported(request_rec *r)
 /* ---------------------------------------- */
 /* config directives */
 
+static const char *ldap_parse_long(cmd_parms *cmd, const char *arg,
+                                   const char *directive, long *value)
+{
+    char *end;
+    long parsed;
+    errno = 0;
+    parsed = strtol(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end != '\0') {
+        return apr_psprintf(cmd->pool, "Invalid %s value: %s",
+                            directive, arg);
+    }
+    *value = parsed;
+    return NULL;
+}
+
 
 static const char *util_ldap_set_cache_bytes(cmd_parms *cmd, void *dummy,
                                              const char *bytes)
@@ -1442,7 +1466,14 @@ static const char *util_ldap_set_cache_bytes(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    st->cache_bytes = atol(bytes);
+    {
+        long value;
+        const char *parse_err = ldap_parse_long(cmd, bytes,
+                                                 "LDAPSharedCacheSize", &value);
+        if (parse_err) return parse_err;
+        if (value < 0) return "LDAPSharedCacheSize must not be negative";
+        st->cache_bytes = (apr_size_t)value;
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, cmd->server,
                  "[%" APR_PID_T_FMT "] ldap cache: Setting shared memory "
@@ -1490,7 +1521,15 @@ static const char *util_ldap_set_cache_ttl(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    st->search_cache_ttl = atol(ttl) * 1000000;
+    {
+        long value;
+        const char *parse_err = ldap_parse_long(cmd, ttl,
+                                                 "LDAPCacheTTL", &value);
+        if (parse_err) return parse_err;
+        if (value > LONG_MAX / 1000000L || value < LONG_MIN / 1000000L)
+            return "LDAPCacheTTL is out of range";
+        st->search_cache_ttl = value * 1000000L;
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, cmd->server,
                  "[%" APR_PID_T_FMT "] ldap cache: Setting cache TTL to %ld microseconds.",
@@ -1511,7 +1550,12 @@ static const char *util_ldap_set_cache_entries(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    st->search_cache_size = atol(size);
+    {
+        const char *parse_err = ldap_parse_long(cmd, size,
+                                                 "LDAPCacheEntries",
+                                                 &st->search_cache_size);
+        if (parse_err) return parse_err;
+    }
     if (st->search_cache_size < 0) {
         st->search_cache_size = 0;
     }
@@ -1535,7 +1579,15 @@ static const char *util_ldap_set_opcache_ttl(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    st->compare_cache_ttl = atol(ttl) * 1000000;
+    {
+        long value;
+        const char *parse_err = ldap_parse_long(cmd, ttl,
+                                                 "LDAPOpCacheTTL", &value);
+        if (parse_err) return parse_err;
+        if (value > LONG_MAX / 1000000L || value < LONG_MIN / 1000000L)
+            return "LDAPOpCacheTTL is out of range";
+        st->compare_cache_ttl = value * 1000000L;
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, cmd->server,
                  "[%" APR_PID_T_FMT "] ldap cache: Setting operation cache TTL to %ld microseconds.",
@@ -1556,7 +1608,12 @@ static const char *util_ldap_set_opcache_entries(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    st->compare_cache_size = atol(size);
+    {
+        const char *parse_err = ldap_parse_long(cmd, size,
+                                                 "LDAPOpCacheEntries",
+                                                 &st->compare_cache_size);
+        if (parse_err) return parse_err;
+    }
     if (st->compare_cache_size < 0) {
         st->compare_cache_size = 0;
     }
@@ -1883,7 +1940,12 @@ static const char *util_ldap_set_connection_timeout(cmd_parms *cmd,
     }
 
 #ifdef LDAP_OPT_NETWORK_TIMEOUT
-    st->connectionTimeout = atol(ttl);
+    {
+        const char *parse_err = ldap_parse_long(cmd, ttl,
+                                                 "LDAPConnectionTimeout",
+                                                 &st->connectionTimeout);
+        if (parse_err) return parse_err;
+    }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, cmd->server,
                  "[%" APR_PID_T_FMT "] ldap connection: Setting connection timeout to "
