@@ -236,6 +236,7 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
     char *mb = msgbuf, *me = &msgbuf[msglen];
     apr_status_t rv;
     int eos;
+    int continuation_lines = 0;
 
     if (APR_SUCCESS != (rv = ap_proxy_string_read(ftp_ctrl, bb, response, sizeof(response), &eos))) {
         return -1;
@@ -262,6 +263,10 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
         memcpy(buff, response, 3);
         buff[3] = ' ';
         do {
+            if (++continuation_lines > 1024) {
+                *mb = '\0';
+                return -1;
+            }
             if (APR_SUCCESS != (rv = ap_proxy_string_read(ftp_ctrl, bb, response, sizeof(response), &eos))) {
                 return -1;
             }

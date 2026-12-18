@@ -1181,6 +1181,9 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
     if (r->proxyreq != PROXYREQ_REVERSE) {
         return str;
     }
+    if (conf->interpolate_env == 1 && rconf == NULL) {
+        return str;
+    }
 
    /*
     * Find the match and replacement, but save replacing until we've done

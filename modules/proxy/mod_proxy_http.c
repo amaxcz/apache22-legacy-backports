@@ -335,7 +335,25 @@ static int stream_reqbody_chunked(apr_pool_t *p,
             apr_bucket_delete(e);
         }
 
-        apr_brigade_length(input_brigade, 1, &bytes);
+        status = apr_brigade_length(input_brigade, 1, &bytes);
+        if (status != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                         "proxy: failed to determine request body length");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
+        if (bytes == 0) {
+            apr_brigade_cleanup(input_brigade);
+            if (seen_eos) {
+                break;
+            }
+            status = ap_get_brigade(r->input_filters, input_brigade,
+                                    AP_MODE_READBYTES, APR_BLOCK_READ,
+                                    HUGE_STRING_LEN);
+            if (status != APR_SUCCESS) {
+                return HTTP_BAD_REQUEST;
+            }
+            continue;
+        }
 
         hdr_len = apr_snprintf(chunk_hdr, sizeof(chunk_hdr),
                                "%" APR_UINT64_T_HEX_FMT CRLF,
@@ -458,7 +476,12 @@ static int stream_reqbody_cl(apr_pool_t *p,
 
     while (!APR_BUCKET_IS_EOS(APR_BRIGADE_FIRST(input_brigade)))
     {
-        apr_brigade_length(input_brigade, 1, &bytes);
+        status = apr_brigade_length(input_brigade, 1, &bytes);
+        if (status != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                         "proxy: failed to determine request body length");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         bytes_streamed += bytes;
 
         /* If this brigade contains EOS, either stop or remove it. */
@@ -579,7 +602,12 @@ static int spool_reqbody_cl(apr_pool_t *p,
             apr_bucket_delete(e);
         }
 
-        apr_brigade_length(input_brigade, 1, &bytes);
+        status = apr_brigade_length(input_brigade, 1, &bytes);
+        if (status != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                         "proxy: failed to determine request body length");
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         if (bytes_spooled + bytes > MAX_MEM_SPOOL) {
             /* can't spool any more in memory; write latest brigade to disk */
@@ -593,9 +621,14 @@ static int spool_reqbody_cl(apr_pool_t *p,
                                  "proxy: search for temporary directory failed");
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
-                apr_filepath_merge(&template, temp_dir,
-                                   "modproxy.tmp.XXXXXX",
-                                   APR_FILEPATH_NATIVE, p);
+                status = apr_filepath_merge(&template, temp_dir,
+                                            "modproxy.tmp.XXXXXX",
+                                            APR_FILEPATH_NATIVE, p);
+                if (status != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                 "proxy: failed to create temporary file path");
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
                 status = apr_file_mktemp(&tmpfile, template, 0, p);
                 if (status != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,

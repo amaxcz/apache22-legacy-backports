@@ -452,6 +452,10 @@ static int alias_match(const char *uri, const char *alias_fakename)
     const char *aliasp = alias_fakename, *urip = uri;
     const char *end_uri = uri + strlen(uri);
 
+    if (!*alias_fakename) {
+        return 0;
+    }
+
     while (aliasp < end_fakename && urip < end_uri) {
         if (*aliasp == '/') {
             /* any number of '/' in the alias matches any number in
