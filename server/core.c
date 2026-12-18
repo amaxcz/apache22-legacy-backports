@@ -51,6 +51,31 @@
 
 #include "mod_so.h" /* for ap_find_loaded_module_symbol */
 
+#include <limits.h>
+
+static int parse_nonnegative_int(const char *value, int *result)
+{
+    unsigned int number = 0;
+    const unsigned char *p = (const unsigned char *)value;
+
+    if (!p || !*p) {
+        return 0;
+    }
+    for (; *p; ++p) {
+        unsigned int digit;
+        if (*p < '0' || *p > '9') {
+            return 0;
+        }
+        digit = *p - '0';
+        if (number > ((unsigned int)INT_MAX - digit) / 10) {
+            return 0;
+        }
+        number = number * 10 + digit;
+    }
+    *result = (int)number;
+    return 1;
+}
+
 /* LimitRequestBody handling */
 #define AP_LIMIT_REQ_BODY_UNSET         ((apr_off_t) -1)
 #define AP_DEFAULT_LIMIT_REQ_BODY       ((apr_off_t) 0)
@@ -1278,7 +1303,11 @@ static const char *set_error_document(cmd_parms *cmd, void *conf_,
     /* 1st parameter should be a 3 digit number, which we recognize;
      * convert it into an array index
      */
-    error_number = atoi(errno_str);
+    if (strlen(errno_str) != 3 || !parse_nonnegative_int(errno_str,
+                                                          &error_number)) {
+        return apr_pstrcat(cmd->pool, "Invalid HTTP response code ",
+                           errno_str, NULL);
+    }
     idx500 = ap_index_of_response(HTTP_INTERNAL_SERVER_ERROR);
 
     if (error_number == HTTP_INTERNAL_SERVER_ERROR) {
@@ -2404,8 +2433,8 @@ static const char *server_hostname_port(cmd_parms *cmd, void *dummy, const char 
         cmd->server->server_hostname = apr_pstrmemdup(cmd->pool, part,
                                                       portstr - part);
         portstr++;
-        port = atoi(portstr);
-        if (port <= 0 || port >= 65536) { /* 65536 == 1<<16 */
+        if (!parse_nonnegative_int(portstr, &port)
+            || port <= 0 || port >= 65536) { /* 65536 == 1<<16 */
             return apr_pstrcat(cmd->temp_pool, "The port number \"", arg,
                           "\" is outside the appropriate range "
                           "(i.e., 1..65535).", NULL);
@@ -2472,7 +2501,13 @@ static const char *set_timeout(cmd_parms *cmd, void *dummy, const char *arg)
         return err;
     }
 
-    cmd->server->timeout = apr_time_from_sec(atoi(arg));
+    {
+        int timeout;
+        if (!parse_nonnegative_int(arg, &timeout)) {
+            return "Timeout must be a non-negative integer";
+        }
+        cmd->server->timeout = apr_time_from_sec(timeout);
+    }
     return NULL;
 }
 
@@ -2925,7 +2960,10 @@ static const char *set_limit_req_line(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    lim = atoi(arg);
+    if (!parse_nonnegative_int(arg, &lim)) {
+        return apr_pstrcat(cmd->temp_pool, "LimitRequestLine \"", arg,
+                           "\" must be a non-negative integer", NULL);
+    }
     if (lim < 0) {
         return apr_pstrcat(cmd->temp_pool, "LimitRequestLine \"", arg,
                            "\" must be a non-negative integer", NULL);
@@ -2946,7 +2984,10 @@ static const char *set_limit_req_fieldsize(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    lim = atoi(arg);
+    if (!parse_nonnegative_int(arg, &lim)) {
+        return apr_pstrcat(cmd->temp_pool, "LimitRequestFieldsize \"", arg,
+                           "\" must be a non-negative integer", NULL);
+    }
     if (lim < 0) {
         return apr_pstrcat(cmd->temp_pool, "LimitRequestFieldsize \"", arg,
                           "\" must be a non-negative integer",
@@ -2968,7 +3009,11 @@ static const char *set_limit_req_fields(cmd_parms *cmd, void *dummy,
         return err;
     }
 
-    lim = atoi(arg);
+    if (!parse_nonnegative_int(arg, &lim)) {
+        return apr_pstrcat(cmd->temp_pool, "LimitRequestFields \"", arg,
+                           "\" must be a non-negative integer (0 = no limit)",
+                           NULL);
+    }
     if (lim < 0) {
         return apr_pstrcat(cmd->temp_pool, "LimitRequestFields \"", arg,
                            "\" must be a non-negative integer (0 = no limit)",
@@ -3032,7 +3077,10 @@ static const char *set_max_ranges(cmd_parms *cmd, void *conf_, const char *arg)
         val = AP_MAXRANGES_UNLIMITED;
     }
     else { 
-        val = atoi(arg);
+        if (!parse_nonnegative_int(arg, &val)) {
+            return "MaxRanges requires 'none', 'default', 'unlimited' or "
+                   "a positive integer";
+        }
         if (val <= 0)
             return "MaxRanges requires 'none', 'default', 'unlimited' or " 
                    "a positive integer";
@@ -3109,7 +3157,11 @@ static const char *set_recursion_limit(cmd_parms *cmd, void *dummy,
 {
     core_server_config *conf = ap_get_module_config(cmd->server->module_config,
                                                     &core_module);
-    int limit = atoi(arg1);
+    int limit;
+
+    if (!parse_nonnegative_int(arg1, &limit)) {
+        return "The recursion limit must be a positive integer.";
+    }
 
     if (limit <= 0) {
         return "The recursion limit must be greater than zero.";
@@ -3123,7 +3175,9 @@ static const char *set_recursion_limit(cmd_parms *cmd, void *dummy,
     conf->redirect_limit = limit;
 
     if (arg2) {
-        limit = atoi(arg2);
+        if (!parse_nonnegative_int(arg2, &limit)) {
+            return "The recursion limit must be a positive integer.";
+        }
 
         if (limit <= 0) {
             return "The recursion limit must be greater than zero.";
