@@ -836,8 +836,13 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
 
             errno = 0;
             x = apr_atoi64(max_age_val);
-            if (errno) {
+            if (errno || x < 0) {
                 x = conf->defex;
+            }
+            else if (x > conf->maxex / MSEC_ONE_SEC) {
+                /* max-age is untrusted response data. Clamp before the
+                 * seconds-to-microseconds multiplication can overflow. */
+                x = conf->maxex;
             }
             else {
                 x = x * MSEC_ONE_SEC;
