@@ -332,6 +332,8 @@ typedef struct {
     apr_hash_t *entries;
 } cachedmap;
 
+#define REWRITE_MAP_CACHE_MAX_ENTRIES 4096
+
 /* the regex structure for the
  * substitution of backreferences
  */
@@ -1061,6 +1063,11 @@ static void set_cache_value(const char *name, apr_time_t t, char *key,
             map->mtime = t;
         }
 
+        if (apr_hash_count(map->entries) >= REWRITE_MAP_CACHE_MAX_ENTRIES) {
+            apr_pool_clear(map->pool);
+            map->entries = apr_hash_make(map->pool);
+        }
+
         /* Now we should have a valid map->entries hash, where we
          * can store our value.
          *
@@ -1428,6 +1435,7 @@ static char *lookup_map_dbmfile(request_rec *r, const char *file,
 
     if (apr_dbm_fetch(dbmfp, dbmkey, &dbmval) == APR_SUCCESS && dbmval.dptr) {
         value = apr_pstrmemdup(r->pool, dbmval.dptr, dbmval.dsize);
+        apr_dbm_freedatum(dbmfp, dbmval);
     }
     else {
         value = NULL;
@@ -5008,7 +5016,8 @@ static int hook_fixup(request_rec *r)
 
     if (r->filename == NULL) {
         r->filename = apr_pstrdup(r->pool, r->uri);
-        rewritelog((r, 2, "init rewrite engine with requested uri %s",
+        rewritelog((r, 2, dconf->directory,
+                    "init rewrite engine with requested uri %s",
                     r->filename));
     }
 
