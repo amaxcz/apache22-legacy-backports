@@ -818,6 +818,7 @@ static dav_error * dav_propdb_get_rollback(dav_db *db,
     if (value.dptr != NULL) {
         rb->value.dptr = apr_pmemdup(db->pool, value.dptr, value.dsize);
         rb->value.dsize = value.dsize;
+        dav_dbm_freedatum(db, value);
     }
 
     *prollback = rb;

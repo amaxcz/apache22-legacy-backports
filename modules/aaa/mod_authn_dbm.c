@@ -103,6 +103,7 @@ static apr_status_t fetch_dbm_value(const char *dbmtype, const char *dbmfile,
 
     if (apr_dbm_fetch(f, key, &val) == APR_SUCCESS && val.dptr) {
         *value = apr_pstrmemdup(pool, val.dptr, val.dsize);
+        apr_dbm_freedatum(f, val);
     }
 
     apr_dbm_close(f);

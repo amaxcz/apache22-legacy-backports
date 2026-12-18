@@ -557,6 +557,10 @@ DAV_DECLARE(void) dav_close_propdb(dav_propdb *propdb)
     if (propdb->db != NULL) {
         (*propdb->db_hooks->close)(propdb->db);
     }
+    if (propdb->subreq != NULL) {
+        ap_destroy_sub_req(propdb->subreq);
+        propdb->subreq = NULL;
+    }
 
     /* Currently, mod_dav's pool usage doesn't allow clearing this pool. */
 #if 0

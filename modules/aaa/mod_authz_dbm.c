@@ -50,7 +50,9 @@ static char *get_dbm_entry_as_str(apr_pool_t *pool, apr_dbm_t *f, char *key)
 #endif
 
     if (apr_dbm_fetch(f, q, &d) == APR_SUCCESS && d.dptr) {
-        return apr_pstrmemdup(pool, d.dptr, d.dsize);
+        char *value = apr_pstrmemdup(pool, d.dptr, d.dsize);
+        apr_dbm_freedatum(f, d);
+        return value;
     }
 
     return NULL;

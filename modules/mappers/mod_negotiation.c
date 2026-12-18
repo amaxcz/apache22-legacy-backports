@@ -2966,6 +2966,19 @@ static int do_negotiation(request_rec *r, negotiation_state *neg,
     return OK;
 }
 
+static void destroy_map_file_subrequests(negotiation_state *neg)
+{
+    var_rec *variants = (var_rec *)neg->avail_vars->elts;
+    int i;
+
+    for (i = 0; i < neg->avail_vars->nelts; ++i) {
+        if (variants[i].sub_req) {
+            ap_destroy_sub_req(variants[i].sub_req);
+            variants[i].sub_req = NULL;
+        }
+    }
+}
+
 static int handle_map_file(request_rec *r)
 {
     negotiation_state *neg;
@@ -2984,6 +2997,7 @@ static int handle_map_file(request_rec *r)
     }
 
     res = do_negotiation(r, neg, &best, 0);
+    destroy_map_file_subrequests(neg);
     if (res != 0) return res;
 
     if (best->body)

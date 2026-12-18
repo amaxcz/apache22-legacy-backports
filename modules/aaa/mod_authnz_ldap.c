@@ -422,7 +422,9 @@ start_over:
         size_t secret_len = strlen(utfpassword);
         while (secret_len--) *secret++ = 0;
     }
-    util_ldap_connection_close(ldc);
+    {
+        const char *reason = ldc->reason ? apr_pstrdup(r->pool, ldc->reason) : "";
+        util_ldap_connection_close(ldc);
 
     /* sanity check - if server is down, retry it up to 5 times */
     if (AP_LDAP_IS_SERVER_DOWN(result)) {
@@ -437,14 +439,14 @@ start_over:
            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                       "[%" APR_PID_T_FMT "] auth_ldap authenticate: "
                       "user %s authentication failed; URI %s [%s][%s] (not authoritative)",
-                      getpid(), user, r->uri, ldc->reason, ldap_err2string(result));
+                      getpid(), user, r->uri, reason, ldap_err2string(result));
            return AUTH_USER_NOT_FOUND;
         }
 
         ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
                       "[%" APR_PID_T_FMT "] auth_ldap authenticate: "
                       "user %s authentication failed; URI %s [%s][%s]",
-                      getpid(), user, r->uri, ldc->reason, ldap_err2string(result));
+                      getpid(), user, r->uri, reason, ldap_err2string(result));
 
         return (LDAP_NO_SUCH_OBJECT == result) ? AUTH_USER_NOT_FOUND
 #ifdef LDAP_SECURITY_ERROR
@@ -466,6 +468,7 @@ start_over:
                  : (LDAP_CONSTRAINT_VIOLATION == result) ? AUTH_DENIED
 #endif
                  : AUTH_GENERAL_ERROR;
+    }
     }
 
     /* mark the user and DN */
@@ -938,11 +941,8 @@ static const char *mod_auth_ldap_parse_url(cmd_parms *cmd,
 
     /* Set all the values, or at least some sane defaults */
     if (sec->host) {
-        char *p = apr_palloc(cmd->pool, strlen(sec->host) + strlen(urld->lud_host) + 2);
-        strcpy(p, urld->lud_host);
-        strcat(p, " ");
-        strcat(p, sec->host);
-        sec->host = p;
+        const char *host = urld->lud_host ? urld->lud_host : "localhost";
+        sec->host = apr_pstrcat(cmd->pool, host, " ", sec->host, NULL);
     }
     else {
         sec->host = urld->lud_host? apr_pstrdup(cmd->pool, urld->lud_host) : "localhost";
