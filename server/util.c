@@ -370,7 +370,7 @@ AP_DECLARE(char *) ap_pregsub(apr_pool_t *p, const char *input,
     size_t no;
     apr_size_t len;
 
-    if (!input || !source)
+    if (!input || !source || (nmatch && !pmatch))
         return NULL;
     if (!nmatch)
         return apr_pstrdup(p, src);
