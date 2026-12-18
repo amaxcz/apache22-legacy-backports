@@ -140,7 +140,10 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
         }
         else {
             time_t now = time(NULL);
-            sprintf(tmp, "Second-%lu", (long unsigned int)(lock->timeout - now));
+            unsigned long remaining = lock->timeout > now
+                                          ? (unsigned long)(lock->timeout - now)
+                                          : 0UL;
+            apr_snprintf(tmp, sizeof(tmp), "Second-%lu", remaining);
             dav_buffer_append(p, pbuf, tmp);
         }
 

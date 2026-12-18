@@ -421,6 +421,8 @@ DAV_DECLARE(void) dav_buffer_init(apr_pool_t *p, dav_buffer *pbuf,
 /* check that the buffer can accomodate <extra_needed> more bytes */
 DAV_DECLARE(void) dav_check_bufsize(apr_pool_t *p, dav_buffer *pbuf, 
                                     apr_size_t extra_needed);
+DAV_DECLARE(int) dav_check_bufsize_safe(apr_pool_t *p, dav_buffer *pbuf,
+                                        apr_size_t extra_needed);
 
 /* append a string to the end of the buffer, adjust length */
 DAV_DECLARE(void) dav_buffer_append(apr_pool_t *p, dav_buffer *pbuf, 

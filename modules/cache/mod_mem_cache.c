@@ -68,6 +68,7 @@ typedef struct mem_cache_object {
     apr_size_t m_len;
     void *m;
     apr_os_file_t fd;
+    int fd_open;
     apr_int32_t flags;  /* File open flags */
     long priority;      /**< the priority of this entry */
     long total_refs;          /**< total number of references this entry has had */
@@ -213,7 +214,7 @@ static void cleanup_cache_object(cache_object_t *obj)
         if (mobj->m) {
             free(mobj->m);
         }
-        if (mobj->type == CACHE_TYPE_FILE && mobj->fd) {
+        if (mobj->type == CACHE_TYPE_FILE && mobj->fd_open) {
 #ifdef WIN32
             CloseHandle(mobj->fd);
 #else
@@ -499,6 +500,7 @@ static int remove_entity(cache_handle_t *h)
 {
     cache_object_t *obj = h->cache_obj;
     cache_object_t *tobj = NULL;
+    int cleanup = 0;
 
     if (sconf->lock) {
         apr_thread_mutex_lock(sconf->lock);
@@ -512,11 +514,14 @@ static int remove_entity(cache_handle_t *h)
     tobj = cache_find(sconf->cache_cache, obj->key);
     if (tobj == obj &&
         cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
-        apr_atomic_dec32(&obj->refcount);
+        cleanup = !apr_atomic_dec32(&obj->refcount);
     }
 
     if (sconf->lock) {
         apr_thread_mutex_unlock(sconf->lock);
+    }
+    if (cleanup) {
+        cleanup_cache_object(obj);
     }
 
     return OK;
@@ -616,6 +621,10 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
     cache_object_t *obj = h->cache_obj;
     mem_cache_object_t *mobj = (mem_cache_object_t*) obj->vobj;
     apr_table_t *headers_out;
+    apr_pool_t *new_header_pool = NULL;
+    apr_pool_t *old_header_pool;
+    apr_table_t *new_req_hdrs;
+    apr_table_t *new_header_out;
 
     /*
      * The cache needs to keep track of the following information:
@@ -627,17 +636,13 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
     if (mobj->lock) {
         apr_thread_mutex_lock(mobj->lock);
     }
-    if (mobj->header_pool) {
-        apr_pool_destroy(mobj->header_pool);
-        mobj->header_pool = NULL;
-    }
-    if (apr_pool_create(&mobj->header_pool, mobj->pool) != APR_SUCCESS) {
+    if (apr_pool_create(&new_header_pool, mobj->pool) != APR_SUCCESS) {
         if (mobj->lock) {
             apr_thread_mutex_unlock(mobj->lock);
         }
         return APR_ENOMEM;
     }
-    mobj->req_hdrs = deep_table_copy(mobj->header_pool, r->headers_in);
+    new_req_hdrs = deep_table_copy(new_header_pool, r->headers_in);
 
     /* Precompute how much storage we need to hold the headers */
     headers_out = apr_table_overlay(r->pool, r->headers_out,
@@ -658,7 +663,16 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
                        r->content_encoding);
     }
 
-    mobj->header_out = deep_table_copy(mobj->header_pool, headers_out);
+    new_header_out = deep_table_copy(new_header_pool, headers_out);
+
+    /* Publish a complete replacement before releasing the previous pool. */
+    old_header_pool = mobj->header_pool;
+    mobj->header_pool = new_header_pool;
+    mobj->req_hdrs = new_req_hdrs;
+    mobj->header_out = new_header_out;
+    if (old_header_pool) {
+        apr_pool_destroy(old_header_pool);
+    }
 
     /* Init the info struct while readers are excluded by the object lock. */
     obj->info.status = info->status;
@@ -732,7 +746,12 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                 return rv;
             }
             apr_file_inherit_unset(tmpfile);
-            apr_os_file_get(&(mobj->fd), tmpfile);
+            rv = apr_os_file_get(&(mobj->fd), tmpfile);
+            if (rv != APR_SUCCESS) {
+                apr_file_close(tmpfile);
+                return rv;
+            }
+            mobj->fd_open = 1;
 
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
@@ -776,9 +795,18 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             const char *cl_header = apr_table_get(r->headers_out, "Content-Length");
             if (cl_header) {
                 apr_int64_t cl;
+                const unsigned char *pcl = (const unsigned char *)cl_header;
+                if (*pcl == '\0') {
+                    return APR_EGENERAL;
+                }
+                for (; *pcl; ++pcl) {
+                    if (!apr_isdigit(*pcl)) {
+                        return APR_EGENERAL;
+                    }
+                }
                 errno = 0;
                 cl = apr_atoi64(cl_header);
-                if ((errno == 0) && (obj->count != cl)) {
+                if (errno != 0 || cl < 0 || obj->count != cl) {
                     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                                  "mem_cache: URL %s didn't receive complete response, not caching",
                                  h->cache_obj->key);

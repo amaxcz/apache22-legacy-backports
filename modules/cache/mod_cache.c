@@ -872,7 +872,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
             if (x > conf->maxex) {
                 x = conf->maxex;
             }
-            exp = date + x;
+            exp = (x > 0 && date > APR_INT64_MAX - x)
+                      ? APR_INT64_MAX : date + x;
         }
         else if ((lastmod != APR_DATE_BAD) && (lastmod < date)) {
             /* if lastmod == date then you get 0*conf->factor which results in
@@ -891,10 +892,13 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
             else {
                 x = (apr_time_t)(age * conf->factor);
             }
-            exp = date + x;
+            exp = (x > 0 && date > APR_INT64_MAX - x)
+                      ? APR_INT64_MAX : date + x;
         }
         else {
-            exp = date + conf->defex;
+            exp = (conf->defex > 0
+                   && date > APR_INT64_MAX - conf->defex)
+                      ? APR_INT64_MAX : date + conf->defex;
         }
     }
     info->expire = exp;

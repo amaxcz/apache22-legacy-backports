@@ -44,6 +44,7 @@
 #define DEBUG_GET_HANDLER       0
 
 #define DAV_FS_COPY_BLOCKSIZE   16384   /* copy 16k at a time */
+#define DAV_TIMEBUF_SIZE        64
 
 /* context needed to identify a resource */
 struct dav_resource_private {
@@ -291,32 +292,37 @@ dav_error * dav_fs_dir_file_name(
 
 /* Note: picked up from ap_gm_timestr_822() */
 /* NOTE: buf must be at least DAV_TIMEBUF_SIZE chars in size */
-static void dav_format_time(int style, apr_time_t sec, char *buf)
+static int dav_format_time(int style, apr_time_t sec, char *buf)
 {
     apr_time_exp_t tms;
+    int n;
 
-    /* ### what to do if fails? */
-    (void) apr_time_exp_gmt(&tms, sec);
+    if (apr_time_exp_gmt(&tms, sec) != APR_SUCCESS
+        || tms.tm_mon < 0 || tms.tm_mon >= 12
+        || tms.tm_wday < 0 || tms.tm_wday >= 7) {
+        return 0;
+    }
 
     if (style == DAV_STYLE_ISO8601) {
         /* ### should we use "-00:00" instead of "Z" ?? */
 
         /* 20 chars plus null term */
-        sprintf(buf, "%.4d-%.2d-%.2dT%.2d:%.2d:%.2dZ",
+        n = apr_snprintf(buf, DAV_TIMEBUF_SIZE, "%.4d-%.2d-%.2dT%.2d:%.2d:%.2dZ",
                tms.tm_year + 1900, tms.tm_mon + 1, tms.tm_mday,
                tms.tm_hour, tms.tm_min, tms.tm_sec);
-        return;
+        return n > 0 && n < DAV_TIMEBUF_SIZE;
     }
 
     /* RFC 822 date format; as strftime '%a, %d %b %Y %T GMT' */
 
     /* 29 chars plus null term */
-    sprintf(buf,
+    n = apr_snprintf(buf, DAV_TIMEBUF_SIZE,
             "%s, %.2d %s %d %.2d:%.2d:%.2d GMT",
            apr_day_snames[tms.tm_wday],
            tms.tm_mday, apr_month_snames[tms.tm_mon],
            tms.tm_year + 1900,
            tms.tm_hour, tms.tm_min, tms.tm_sec);
+    return n > 0 && n < DAV_TIMEBUF_SIZE;
 }
 
 /* Copy or move src to dst; src_finfo is used to propagate permissions
@@ -1546,13 +1552,19 @@ static dav_error * dav_fs_walker(dav_fs_walker_context *fsctx, int depth)
 
     /* put a trailing slash onto the directory, in preparation for appending
      * files to it as we discovery them within the directory */
-    dav_check_bufsize(pool, &fsctx->path1, DAV_BUFFER_PAD);
+    if (!dav_check_bufsize_safe(pool, &fsctx->path1, DAV_BUFFER_PAD)) {
+        return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR, 0,
+                             "DAV path buffer size overflow.");
+    }
     fsctx->path1.buf[fsctx->path1.cur_len++] = '/';
     fsctx->path1.buf[fsctx->path1.cur_len] = '\0';        /* in pad area */
 
     /* if a secondary path is present, then do that, too */
     if (fsctx->path2.buf != NULL) {
-        dav_check_bufsize(pool, &fsctx->path2, DAV_BUFFER_PAD);
+        if (!dav_check_bufsize_safe(pool, &fsctx->path2, DAV_BUFFER_PAD)) {
+            return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR, 0,
+                                 "DAV path buffer size overflow.");
+        }
         fsctx->path2.buf[fsctx->path2.cur_len++] = '/';
         fsctx->path2.buf[fsctx->path2.cur_len] = '\0';        /* in pad area */
     }
@@ -1970,9 +1982,10 @@ static dav_prop_insert dav_fs_insert_prop(const dav_resource *resource,
         ** perform the operations that would modify ctime (after we
         ** create the file), then we should be pretty safe here.
         */
-        dav_format_time(DAV_STYLE_ISO8601,
+        if (!dav_format_time(DAV_STYLE_ISO8601,
                         resource->info->finfo.ctime,
-                        buf);
+                        buf))
+            return DAV_PROP_INSERT_NOTDEF;
         value = buf;
         break;
 
@@ -1981,7 +1994,9 @@ static dav_prop_insert dav_fs_insert_prop(const dav_resource *resource,
         if (resource->collection)
             return DAV_PROP_INSERT_NOTDEF;
 
-        (void) sprintf(buf, "%" APR_OFF_T_FMT, resource->info->finfo.size);
+        if (apr_snprintf(buf, sizeof(buf), "%" APR_OFF_T_FMT,
+                         resource->info->finfo.size) >= sizeof(buf))
+            return DAV_PROP_INSERT_NOTDEF;
         value = buf;
         break;
 
@@ -1990,9 +2005,10 @@ static dav_prop_insert dav_fs_insert_prop(const dav_resource *resource,
         break;
 
     case DAV_PROPID_getlastmodified:
-        dav_format_time(DAV_STYLE_RFC822,
+        if (!dav_format_time(DAV_STYLE_RFC822,
                         resource->info->finfo.mtime,
-                        buf);
+                        buf))
+            return DAV_PROP_INSERT_NOTDEF;
         value = buf;
         break;
 

@@ -641,7 +641,10 @@ static dav_error * dav_propdb_map_namespaces(
                                      "property database.");
             }
 
-            dav_check_bufsize(db->pool, &db->ns_table, uri_len + 1);
+            if (!dav_check_bufsize_safe(db->pool, &db->ns_table, uri_len + 1)) {
+                return dav_new_error(db->pool, HTTP_REQUEST_ENTITY_TOO_LARGE,
+                                     0, "DAV namespace URI is too large.");
+            }
             memcpy(db->ns_table.buf + db->ns_table.cur_len, uri, uri_len + 1);
             db->ns_table.cur_len += uri_len + 1;
 

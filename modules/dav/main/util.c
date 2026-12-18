@@ -78,20 +78,46 @@ DAV_DECLARE(dav_error*) dav_push_error(apr_pool_t *p, int status,
     return err;
 }
 
-DAV_DECLARE(void) dav_check_bufsize(apr_pool_t * p, dav_buffer *pbuf,
+static int dav_check_bufsize_checked(apr_pool_t *p, dav_buffer *pbuf,
+                                     apr_size_t extra_needed)
+{
+    apr_size_t needed, new_len;
+    char *newbuf;
+
+    if (pbuf == NULL || extra_needed > APR_SIZE_MAX - pbuf->cur_len) {
+        return 0;
+    }
+    needed = pbuf->cur_len + extra_needed;
+    if (needed <= pbuf->alloc_len) {
+        return 1;
+    }
+    if (extra_needed > APR_SIZE_MAX - DAV_BUFFER_PAD
+        || pbuf->alloc_len > APR_SIZE_MAX - extra_needed - DAV_BUFFER_PAD) {
+        return 0;
+    }
+    new_len = pbuf->alloc_len + extra_needed + DAV_BUFFER_PAD;
+    if (new_len < needed) {
+        new_len = needed;
+    }
+    newbuf = apr_palloc(p, new_len);
+    if (pbuf->buf != NULL && pbuf->cur_len > 0) {
+        memcpy(newbuf, pbuf->buf, pbuf->cur_len);
+    }
+    pbuf->buf = newbuf;
+    pbuf->alloc_len = new_len;
+    return 1;
+}
+
+DAV_DECLARE(int) dav_check_bufsize_safe(apr_pool_t *p, dav_buffer *pbuf,
+                                        apr_size_t extra_needed)
+{
+    return dav_check_bufsize_checked(p, pbuf, extra_needed);
+}
+
+DAV_DECLARE(void) dav_check_bufsize(apr_pool_t *p, dav_buffer *pbuf,
                                     apr_size_t extra_needed)
 {
-    /* grow the buffer if necessary */
-    if (pbuf->cur_len + extra_needed > pbuf->alloc_len) {
-        char *newbuf;
-
-        pbuf->alloc_len += extra_needed + DAV_BUFFER_PAD;
-        newbuf = apr_palloc(p, pbuf->alloc_len);
-        if (pbuf->buf != NULL && pbuf->cur_len > 0) {
-            memcpy(newbuf, pbuf->buf, pbuf->cur_len);
-        }
-        pbuf->buf = newbuf;
-    }
+    (void)dav_check_bufsize_safe(p, pbuf, extra_needed);
 }
 
 DAV_DECLARE(void) dav_set_bufsize(apr_pool_t * p, dav_buffer *pbuf,
@@ -103,6 +129,9 @@ DAV_DECLARE(void) dav_set_bufsize(apr_pool_t * p, dav_buffer *pbuf,
        the PAD will be larger than alloc_len (0) for zeroed structures */
 
     /* grow if we don't have enough for the requested size plus padding */
+    if (size > APR_SIZE_MAX - DAV_BUFFER_PAD) {
+        return;
+    }
     if (size + DAV_BUFFER_PAD > pbuf->alloc_len) {
         /* set the new length; min of MINSIZE */
         pbuf->alloc_len = size + DAV_BUFFER_PAD;
@@ -119,7 +148,11 @@ DAV_DECLARE(void) dav_set_bufsize(apr_pool_t * p, dav_buffer *pbuf,
 DAV_DECLARE(void) dav_buffer_init(apr_pool_t *p, dav_buffer *pbuf,
                                   const char *str)
 {
-    dav_set_bufsize(p, pbuf, strlen(str));
+    apr_size_t len = strlen(str);
+    dav_set_bufsize(p, pbuf, len);
+    if (pbuf->buf == NULL || pbuf->cur_len != len) {
+        return;
+    }
     memcpy(pbuf->buf, str, pbuf->cur_len + 1);
 }
 
@@ -132,7 +165,9 @@ DAV_DECLARE(void) dav_buffer_append(apr_pool_t *p, dav_buffer *pbuf,
     if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
         return;
     }
-    dav_check_bufsize(p, pbuf, len + 1);
+    if (!dav_check_bufsize_checked(p, pbuf, len + 1)) {
+        return;
+    }
     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
     pbuf->cur_len += len;
 }
@@ -146,7 +181,9 @@ DAV_DECLARE(void) dav_buffer_place(apr_pool_t *p, dav_buffer *pbuf,
     if (len >= APR_SIZE_MAX || pbuf->cur_len > APR_SIZE_MAX - len - 1) {
         return;
     }
-    dav_check_bufsize(p, pbuf, len + 1);
+    if (!dav_check_bufsize_checked(p, pbuf, len + 1)) {
+        return;
+    }
     memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
 }
 
@@ -159,7 +196,9 @@ DAV_DECLARE(void) dav_buffer_place_mem(apr_pool_t *p, dav_buffer *pbuf,
         pbuf->cur_len > APR_SIZE_MAX - (amt + pad)) {
         return;
     }
-    dav_check_bufsize(p, pbuf, amt + pad);
+    if (!dav_check_bufsize_checked(p, pbuf, amt + pad)) {
+        return;
+    }
     memcpy(pbuf->buf + pbuf->cur_len, mem, amt);
 }
 
