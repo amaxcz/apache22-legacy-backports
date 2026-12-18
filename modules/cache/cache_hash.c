@@ -15,6 +15,7 @@
  */
 
 #include "apr_general.h"
+#include <limits.h>
 
 #include "mod_cache.h"
 #include "cache_hash.h"
@@ -83,6 +84,8 @@ static cache_hash_entry_t **alloc_array(cache_hash_t *ht, int max)
 cache_hash_t* cache_hash_make(apr_size_t size)
 {
     cache_hash_t *ht;
+    if (size == 0 || size >= INT_MAX)
+        return NULL;
     ht = malloc(sizeof(cache_hash_t));
     if (!ht) {
         return NULL;

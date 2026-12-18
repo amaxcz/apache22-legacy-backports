@@ -20,8 +20,23 @@
 #include <errno.h>
 #include <float.h>
 #include <stdlib.h>
+#include <string.h>
 
 module AP_MODULE_DECLARE_DATA cache_module;
+
+static APR_OPTIONAL_FN_TYPE(ap_mem_cache_recall_info) *mem_cache_recall_info;
+
+static void cache_recall_info(cache_request_rec *cache, cache_handle_t *h,
+                              cache_info *info)
+{
+    if ((!cache->provider_name ||
+         (strcmp(cache->provider_name, "mem") &&
+          strcmp(cache->provider_name, "fd"))) ||
+        !mem_cache_recall_info ||
+        mem_cache_recall_info(h, info) != APR_SUCCESS) {
+        *info = h->cache_obj->info;
+    }
+}
 APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
 
 /* -------------------------------------------------------------- */
@@ -304,7 +319,11 @@ static int cache_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
     /* restore status of cached response */
     /* XXX: This exposes a bug in mem_cache, since it does not
      * restore the status into it's handle. */
-    r->status = cache->handle->cache_obj->info.status;
+    {
+        cache_info info;
+        cache_recall_info(cache, cache->handle, &info);
+        r->status = info.status;
+    }
 
     /* recall_headers() was called in cache_select() */
     cache->provider->recall_body(cache->handle, r->pool, bb);
@@ -349,6 +368,7 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
     apr_time_t exp, date, lastmod, now;
     apr_off_t size;
     cache_info *info = NULL;
+    cache_info cached_info;
     char *reason;
     apr_pool_t *p;
     apr_bucket *e;
@@ -619,7 +639,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
         int status;
 
         cache->handle = cache->stale_handle;
-        info = &cache->handle->cache_obj->info;
+        cache_recall_info(cache, cache->handle, &cached_info);
+        info = &cached_info;
 
         /* Load in the saved status and clear the status line. */
         r->status = info->status;
@@ -730,7 +751,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
         if (r->status == HTTP_NOT_MODIFIED) {
             /* Oh, hey.  It isn't that stale!  Yay! */
             cache->handle = cache->stale_handle;
-            info = &cache->handle->cache_obj->info;
+            cache_recall_info(cache, cache->handle, &cached_info);
+            info = &cached_info;
             rv = OK;
         }
         else if (!r->header_only) {
@@ -1445,6 +1467,7 @@ static int cache_post_config(apr_pool_t *p, apr_pool_t *plog,
      * means to run a given command (e.g. shebang/registry parsing on Win32)
      */
     cache_generate_key = APR_RETRIEVE_OPTIONAL_FN(ap_cache_generate_key);
+    mem_cache_recall_info = APR_RETRIEVE_OPTIONAL_FN(ap_mem_cache_recall_info);
     if (!cache_generate_key) {
         cache_generate_key = cache_generate_key_default;
     }

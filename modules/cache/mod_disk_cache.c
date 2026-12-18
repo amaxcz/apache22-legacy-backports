@@ -15,6 +15,7 @@
  */
 
 #include "apr_file_io.h"
+#include "apr_atomic.h"
 #include "apr_strings.h"
 #include "mod_cache.h"
 #include "mod_disk_cache.h"
@@ -395,7 +396,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
     apr_size_t len;
     const char *nkey;
     apr_status_t rc;
-    static int error_logged = 0;
+    static volatile apr_uint32_t error_logged = 0;
     disk_cache_conf *conf = ap_get_module_config(r->server->module_config,
                                                  &disk_cache_module);
 #ifdef APR_SENDFILE_ENABLED
@@ -412,8 +413,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
 
     /* Look up entity keyed to 'url' */
     if (conf->cache_root == NULL) {
-        if (!error_logged) {
-            error_logged = 1;
+        if (!apr_atomic_xchg32(&error_logged, 1)) {
             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                          "disk_cache: Cannot cache files to disk without a CacheRoot specified.");
         }
@@ -486,6 +486,8 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                      "cache_disk: File '%s' has a version mismatch. File had version: %d.",
                      dobj->hdrsfile, format);
+        apr_file_close(dobj->hfd);
+        dobj->hfd = NULL;
         return DECLINED;
     }
     else {
@@ -524,6 +526,8 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
     rc = apr_file_open(&dobj->fd, dobj->datafile, flags, 0, r->pool);
     if (rc != APR_SUCCESS) {
         /* XXX: Log message */
+        apr_file_close(dobj->hfd);
+        dobj->hfd = NULL;
         return DECLINED;
     }
 
@@ -536,6 +540,10 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
     rc = file_cache_recall_mydata(dobj->hfd, info, dobj, r);
     if (rc != APR_SUCCESS) {
         /* XXX log message */
+        apr_file_close(dobj->hfd);
+        dobj->hfd = NULL;
+        apr_file_close(dobj->fd);
+        dobj->fd = NULL;
         return DECLINED;
     }
 

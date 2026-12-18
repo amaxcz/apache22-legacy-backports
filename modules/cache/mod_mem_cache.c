@@ -60,6 +60,7 @@ typedef enum {
 
 typedef struct mem_cache_object {
     apr_pool_t *pool;
+    apr_pool_t *header_pool;
     apr_thread_mutex_t *lock;  /* pools aren't thread-safe; use this lock when accessing this pool */
     cache_type_e type;
     apr_table_t *header_out;
@@ -509,8 +510,8 @@ static int remove_entity(cache_handle_t *h)
      * trigger the cleanup.
      */
     tobj = cache_find(sconf->cache_cache, obj->key);
-    if (tobj == obj) {
-        cache_remove(sconf->cache_cache, obj);
+    if (tobj == obj &&
+        cache_remove(sconf->cache_cache, obj) == APR_SUCCESS) {
         apr_atomic_dec32(&obj->refcount);
     }
 
@@ -575,8 +576,14 @@ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
 {
     mem_cache_object_t *mobj = (mem_cache_object_t*) h->cache_obj->vobj;
 
+    if (mobj->lock) {
+        apr_thread_mutex_lock(mobj->lock);
+    }
     h->req_hdrs = deep_table_copy(r->pool, mobj->req_hdrs);
     h->resp_hdrs = deep_table_copy(r->pool, mobj->header_out);
+    if (mobj->lock) {
+        apr_thread_mutex_unlock(mobj->lock);
+    }
 
     return OK;
 }
@@ -620,10 +627,17 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
     if (mobj->lock) {
         apr_thread_mutex_lock(mobj->lock);
     }
-    mobj->req_hdrs = deep_table_copy(mobj->pool, r->headers_in);
-    if (mobj->lock) {
-        apr_thread_mutex_unlock(mobj->lock);
+    if (mobj->header_pool) {
+        apr_pool_destroy(mobj->header_pool);
+        mobj->header_pool = NULL;
     }
+    if (apr_pool_create(&mobj->header_pool, mobj->pool) != APR_SUCCESS) {
+        if (mobj->lock) {
+            apr_thread_mutex_unlock(mobj->lock);
+        }
+        return APR_ENOMEM;
+    }
+    mobj->req_hdrs = deep_table_copy(mobj->header_pool, r->headers_in);
 
     /* Precompute how much storage we need to hold the headers */
     headers_out = apr_table_overlay(r->pool, r->headers_out,
@@ -644,15 +658,9 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
                        r->content_encoding);
     }
 
-    if (mobj->lock) {
-        apr_thread_mutex_lock(mobj->lock);
-    }
-    mobj->header_out = deep_table_copy(mobj->pool, headers_out);
-    if (mobj->lock) {
-        apr_thread_mutex_unlock(mobj->lock);
-    }
+    mobj->header_out = deep_table_copy(mobj->header_pool, headers_out);
 
-    /* Init the info struct */
+    /* Init the info struct while readers are excluded by the object lock. */
     obj->info.status = info->status;
     if (info->date) {
         obj->info.date = info->date;
@@ -665,6 +673,9 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
     }
     if (info->expire) {
         obj->info.expire = info->expire;
+    }
+    if (mobj->lock) {
+        apr_thread_mutex_unlock(mobj->lock);
     }
 
     return APR_SUCCESS;
@@ -1061,6 +1072,20 @@ static const command_rec cache_cmds[] =
     {NULL}
 };
 
+apr_status_t ap_mem_cache_recall_info(cache_handle_t *h, cache_info *info)
+{
+    mem_cache_object_t *mobj = (mem_cache_object_t *)h->cache_obj->vobj;
+
+    if (mobj->lock) {
+        apr_thread_mutex_lock(mobj->lock);
+    }
+    *info = h->cache_obj->info;
+    if (mobj->lock) {
+        apr_thread_mutex_unlock(mobj->lock);
+    }
+    return APR_SUCCESS;
+}
+
 static const cache_provider cache_mem_provider =
 {
     &remove_entity,
@@ -1087,6 +1112,7 @@ static const cache_provider cache_fd_provider =
 
 static void register_hooks(apr_pool_t *p)
 {
+    APR_REGISTER_OPTIONAL_FN(ap_mem_cache_recall_info);
     ap_hook_post_config(mem_cache_post_config, NULL, NULL, APR_HOOK_MIDDLE);
     /* cache initializer */
     /* cache_hook_init(cache_mem_init, NULL, NULL, APR_HOOK_MIDDLE);  */

@@ -210,6 +210,9 @@ struct cache_handle {
     apr_table_t *resp_hdrs;       /* cached response headers */
 };
 
+APR_DECLARE_OPTIONAL_FN(apr_status_t, ap_mem_cache_recall_info,
+                        (cache_handle_t *h, cache_info *info));
+
 #define CACHE_PROVIDER_GROUP "cache"
 
 typedef struct {

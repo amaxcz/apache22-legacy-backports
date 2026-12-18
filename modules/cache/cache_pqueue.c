@@ -212,6 +212,7 @@ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
         q->set(d, 0);
         return APR_SUCCESS;
     }
+    q->set(d, 0);
     q->d[posn] = q->d[q->size];
     if (q->pri(q->d[posn]) > q->pri(d))
         cache_pq_bubble_up(q, posn);
@@ -229,8 +230,12 @@ void *cache_pq_pop(cache_pqueue_t *q)
         return NULL;
 
     head = q->d[1];
-    q->d[1] = q->d[--q->size];
-    cache_pq_percolate_down(q, 1);
+    --q->size;
+    if (q->size > 1) {
+        q->d[1] = q->d[q->size];
+        cache_pq_percolate_down(q, 1);
+    }
+    q->set(head, 0);
 
     return head;
 }
