@@ -44,7 +44,6 @@
 #define DEBUG_GET_HANDLER       0
 
 #define DAV_FS_COPY_BLOCKSIZE   16384   /* copy 16k at a time */
-#define DAV_TIMEBUF_SIZE        64
 
 /* context needed to identify a resource */
 struct dav_resource_private {
