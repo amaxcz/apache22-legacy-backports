@@ -794,6 +794,7 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
     apr_size_t space_avail;
     int done;
     apr_status_t rv = APR_SUCCESS;
+    apr_status_t xlate_error = APR_SUCCESS;
 
     if (!ctx) {
         /* this is SetOutputFilter path; grab the preallocated context,
@@ -971,6 +972,9 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
 
         if (rv != APR_SUCCESS) {
             /* bad input byte or partial char too big to store */
+            if (xlate_error == APR_SUCCESS) {
+                xlate_error = rv;
+            }
             done = 1;
         }
 
@@ -998,7 +1002,10 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             rv = send_eos(f);
         }
     }
-    else {
+    if (rv == APR_SUCCESS && xlate_error != APR_SUCCESS) {
+        rv = xlate_error;
+    }
+    if (rv != APR_SUCCESS) {
         log_xlate_error(f, rv);
     }
 

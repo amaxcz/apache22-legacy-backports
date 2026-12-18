@@ -895,6 +895,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
     deflate_filter_config *c;
     deflate_dirconf_t *dc;
     apr_off_t inflate_limit;
+    int keep_input = 0;
 
     /* just get out of the way of things we don't want. */
     if (mode != AP_MODE_READBYTES) {
@@ -1021,6 +1022,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
             if (APR_BUCKET_IS_FLUSH(bkt)) {
                 apr_bucket *tmp_heap;
+                apr_bucket *processed, *next;
                 zRC = inflate(&(ctx->stream), Z_SYNC_FLUSH);
                 if (zRC != Z_OK) {
                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
@@ -1063,9 +1065,18 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
                 ctx->stream.avail_out = c->bufferSize;
 
-                /* Move everything to the returning brigade. */
+                /* Discard compressed buckets already consumed by inflate,
+                 * preserve any buckets after this flush for the next read,
+                 * and return the flush after the corresponding plain data.
+                 */
+                for (processed = APR_BRIGADE_FIRST(ctx->bb);
+                     processed != bkt; processed = next) {
+                    next = APR_BUCKET_NEXT(processed);
+                    apr_bucket_delete(processed);
+                }
                 APR_BUCKET_REMOVE(bkt);
-                APR_BRIGADE_CONCAT(bb, ctx->bb);
+                APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
+                keep_input = 1;
                 break;
             }
 
@@ -1228,7 +1239,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             }
 
         }
-        apr_brigade_cleanup(ctx->bb);
+        if (!keep_input) {
+            apr_brigade_cleanup(ctx->bb);
+        }
     }
 
     /* If we are about to return nothing for a 'blocking' read and we have
@@ -1408,6 +1421,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
             if (zRC != Z_OK && zRC != Z_STREAM_END) {
                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
             }
+            if (!check_ratio(r, ctx, dc)) {
+                ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                              "Inflated content ratio exceeds its configured limit");
+                return inflate_out_filter_abort(f, ctx, APR_EINVAL);
+            }
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                           "Zlib: Inflated %ld to %ld : URL %s",
                           ctx->stream.total_in, ctx->stream.total_out, r->uri);
@@ -1457,6 +1475,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                                     Z_SYNC_FLUSH, UPDATE_CRC);
             if (zRC != Z_OK) {
                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+            }
+            if (!check_ratio(r, ctx, dc)) {
+                ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+                              "Inflated content ratio exceeds its configured limit");
+                return inflate_out_filter_abort(f, ctx, APR_EINVAL);
             }
 
             /* Remove flush bucket from old brigade anf insert into the new. */

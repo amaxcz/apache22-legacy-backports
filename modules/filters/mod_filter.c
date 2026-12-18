@@ -190,6 +190,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
     const char *str = NULL;
     char *str1;
     int match;
+    int match_error;
     unsigned int proto_flags;
     request_rec *r = f->r;
     harness_ctx *ctx = f->ctx;
@@ -200,6 +201,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
     /* Check registered providers in order */
     for (provider = filter->providers; provider; provider = provider->next) {
         match = 1;
+        match_error = 0;
         switch (provider->dispatch) {
         case REQUEST_HEADERS:
             str = apr_table_get(r->headers_in, provider->value);
@@ -255,6 +257,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
                             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                                           "filter regex evaluation failed (%d)",
                                           rc);
+                            match_error = 1;
                         }
                         match = 0;
                     }
@@ -305,7 +308,7 @@ static int filter_lookup(ap_filter_t *f, ap_filter_rec_t *filter)
             }
         }
 
-        if (match != provider->not) {
+        if (!match_error && match != provider->not) {
             /* condition matches this provider */
 #ifndef NO_PROTOCOL
             /* check protocol
