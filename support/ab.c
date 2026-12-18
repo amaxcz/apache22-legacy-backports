@@ -1374,7 +1374,7 @@ static void close_connection(struct connection * c)
 
 /* read data from connection */
 
-static void read_connection(struct connection * c)
+static int read_connection(struct connection * c)
 {
     apr_size_t r;
     apr_status_t status;
@@ -1392,6 +1392,7 @@ static void read_connection(struct connection * c)
                 /* connection closed cleanly: */
                 good++;
                 close_connection(c);
+                return 1;
             }
             else if (scode != SSL_ERROR_WANT_WRITE
                      && scode != SSL_ERROR_WANT_READ) {
@@ -1400,8 +1401,9 @@ static void read_connection(struct connection * c)
                 BIO_printf(bio_err, "SSL read failed - closing connection\n");
                 ERR_print_errors(bio_err);
                 close_connection(c);
+                return 1;
             }
-            return;
+            return 0;
         }
         r = status;
     }
@@ -1410,11 +1412,11 @@ static void read_connection(struct connection * c)
     {
         status = apr_socket_recv(c->aprsock, buffer, &r);
         if (APR_STATUS_IS_EAGAIN(status))
-            return;
+            return 0;
         else if (r == 0 && APR_STATUS_IS_EOF(status)) {
             good++;
             close_connection(c);
-            return;
+            return 1;
         }
         /* catch legitimate fatal apr_socket_recv errors */
         else if (status != APR_SUCCESS) {
@@ -1426,7 +1428,7 @@ static void read_connection(struct connection * c)
                     char buf[120];
                     fprintf(stderr,"%s: %s (%d)\n", "apr_socket_recv", apr_strerror(status, buf, sizeof buf), status);
                 }
-                return;
+                return 1;
             } else {
                 apr_err("apr_socket_recv", status);
             }
@@ -1477,7 +1479,7 @@ static void read_connection(struct connection * c)
         if (!s) {
             /* read rest next time */
             if (space) {
-                return;
+                return 0;
             }
             else {
             /* header is in invalid or too big - close connection */
@@ -1497,6 +1499,7 @@ static void read_connection(struct connection * c)
                     err("\nTest aborted after 10 failures\n\n");
                 }
                 start_connect(c);
+                return 1;
             }
         }
         else {
@@ -1626,6 +1629,7 @@ static void read_connection(struct connection * c)
         c->start = c->connect = lasttime = apr_time_now();
         write_request(c);
     }
+    return 0;
 }
 
 /* --------------------------------------------------------- */
@@ -1842,9 +1846,28 @@ static void test(void)
              * connection is done and we loop here endlessly calling
              * apr_poll().
              */
-            if ((rv & APR_POLLIN) || (rv & APR_POLLPRI) || (rv & APR_POLLHUP))
-                read_connection(c);
+            if (((rv & APR_POLLIN) || (rv & APR_POLLPRI) ||
+                 (rv & APR_POLLHUP)) && read_connection(c)) {
+                /*
+                 * read_connection() closed this socket and may already have
+                 * started a replacement connection.  Do not apply event bits
+                 * from the old socket to the new connection.
+                 */
+                continue;
+            }
             if ((rv & APR_POLLERR) || (rv & APR_POLLNVAL)) {
+                apr_pollfd_t remove_pollfd = { 0 };
+                remove_pollfd.desc_type = APR_POLL_SOCKET;
+                remove_pollfd.desc.s = c->aprsock;
+                apr_pollset_remove(readbits, &remove_pollfd);
+#ifdef USE_SSL
+                if (c->ssl) {
+                    SSL_free(c->ssl);
+                    c->ssl = NULL;
+                }
+#endif
+                apr_socket_close(c->aprsock);
+                c->state = STATE_UNCONNECTED;
                 bad++;
                 err_except++;
                 start_connect(c);
