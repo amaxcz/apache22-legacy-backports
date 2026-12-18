@@ -2217,10 +2217,18 @@ int main(int argc, const char * const argv[])
                     meth = SSLv23_client_method();
 #ifndef OPENSSL_NO_SSL2
                 } else if (strncasecmp(optarg, "SSL2", 4) == 0) {
-                    meth = SSLv2_client_method();
+                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL2)
+            meth = SSLv2_client_method();
+#else
+            meth = SSLv23_client_method();
+#endif
 #endif
                 } else if (strncasecmp(optarg, "SSL3", 4) == 0) {
-                    meth = SSLv3_client_method();
+                    #if OPENSSL_VERSION_NUMBER < 0x10100000L && !defined(OPENSSL_NO_SSL3)
+            meth = SSLv3_client_method();
+#else
+            meth = SSLv23_client_method();
+#endif
                 } else if (strncasecmp(optarg, "TLS1", 4) == 0) {
                     meth = TLSv1_client_method();
                 }
@@ -2264,7 +2272,11 @@ int main(int argc, const char * const argv[])
 #ifdef RSAREF
     R_malloc_init();
 #else
+    #if OPENSSL_VERSION_NUMBER < 0x10100000L
     CRYPTO_malloc_init();
+#else
+    OPENSSL_malloc_init();
+#endif
 #endif
     SSL_load_error_strings();
     SSL_library_init();

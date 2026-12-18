@@ -243,7 +243,12 @@ int ssl_hook_Access(request_rec *r)
     X509 *cert;
     X509 *peercert;
     X509_STORE *cert_store = NULL;
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     X509_STORE_CTX cert_store_ctx;
+    X509_STORE_CTX *cert_store_ctx_p = &cert_store_ctx;
+#else
+    X509_STORE_CTX *cert_store_ctx_p = NULL;
+#endif
     STACK_OF(SSL_CIPHER) *cipher_list_old = NULL, *cipher_list = NULL;
     const SSL_CIPHER *cipher = NULL;
     int depth, verify_old, verify, n;
@@ -715,25 +720,32 @@ int ssl_hook_Access(request_rec *r)
                 cert = sk_X509_value(cert_stack, 0);
             }
 
-            X509_STORE_CTX_init(&cert_store_ctx, cert_store, cert, cert_stack);
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+            cert_store_ctx_p = X509_STORE_CTX_new();
+#endif
+            X509_STORE_CTX_init(cert_store_ctx_p, cert_store, cert, cert_stack);
             depth = SSL_get_verify_depth(ssl);
 
             if (depth >= 0) {
-                X509_STORE_CTX_set_depth(&cert_store_ctx, depth);
+                X509_STORE_CTX_set_depth(cert_store_ctx_p, depth);
             }
 
-            X509_STORE_CTX_set_ex_data(&cert_store_ctx,
+            X509_STORE_CTX_set_ex_data(cert_store_ctx_p,
                                        SSL_get_ex_data_X509_STORE_CTX_idx(),
                                        (char *)ssl);
 
-            if (!modssl_X509_verify_cert(&cert_store_ctx)) {
+            if (!modssl_X509_verify_cert(cert_store_ctx_p)) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Re-negotiation verification step failed");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
             }
 
-            SSL_set_verify_result(ssl, cert_store_ctx.error);
-            X509_STORE_CTX_cleanup(&cert_store_ctx);
+            SSL_set_verify_result(ssl, X509_STORE_CTX_get_error(cert_store_ctx_p));
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_STORE_CTX_cleanup(cert_store_ctx_p);
+#else
+            X509_STORE_CTX_free(cert_store_ctx_p);
+#endif
 
             if (cert_stack != SSL_get_peer_cert_chain(ssl)) {
                 /* we created this ourselves, so free it */
@@ -799,8 +811,15 @@ int ssl_hook_Access(request_rec *r)
              * However, this causes failures in perl-framework currently,
              * perhaps pre-test if we have already negotiated?
              */
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
             SSL_set_state(ssl, SSL_ST_ACCEPT);
             SSL_do_handshake(ssl);
+#else
+            {
+                char peekbuf[1];
+                SSL_peek(ssl, peekbuf, 0);
+            }
+#endif
 
             sslconn->reneg_state = RENEG_REJECT;
 
@@ -1218,7 +1237,7 @@ DH *ssl_callback_TmpDH(SSL *ssl, int export, int keylen)
     SSL_set_current_cert(ssl, SSL_CERT_SET_SERVER);
 #endif
     pkey = SSL_get_privatekey(ssl);
-    type = pkey ? EVP_PKEY_type(pkey->type) : EVP_PKEY_NONE;
+    type = pkey ? EVP_PKEY_key_type(pkey) : EVP_PKEY_NONE;
 
     /*
      * OpenSSL will call us with either keylen == 512 or keylen == 1024
@@ -1380,7 +1399,12 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
     SSLSrvConfigRec *sc = mySrvConfig(s);
     SSLConnRec *sslconn = myConnConfig(c);
     modssl_ctx_t *mctx  = myCtxConfig(sslconn, sc);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     X509_OBJECT obj;
+    X509_OBJECT *obj_p = &obj;
+#else
+    X509_OBJECT *obj_p = X509_OBJECT_new();
+#endif
     X509_NAME *subject, *issuer;
     X509 *cert;
     X509_CRL *crl;
@@ -1437,10 +1461,16 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
      * Try to retrieve a CRL corresponding to the _subject_ of
      * the current certificate in order to verify it's integrity.
      */
-    memset((char *)&obj, 0, sizeof(obj));
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+    memset((char *)obj_p, 0, sizeof(*obj_p));
+#endif
     rc = SSL_X509_STORE_lookup(mctx->crl,
-                               X509_LU_CRL, subject, &obj);
-    crl = obj.data.crl;
+                               X509_LU_CRL, subject, obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+    crl = obj_p->data.crl;
+#else
+    crl = obj_p ? X509_OBJECT_get0_X509_CRL(obj_p) : NULL;
+#endif
 
     if ((rc > 0) && crl) {
         /*
@@ -1483,7 +1513,11 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
                          "Invalid signature on CRL");
 
             X509_STORE_CTX_set_error(ctx, X509_V_ERR_CRL_SIGNATURE_FAILURE);
-            X509_OBJECT_free_contents(&obj);
+            #if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_OBJECT_free_contents(obj_p);
+#else
+            X509_OBJECT_free(obj_p);
+#endif
             return FALSE;
         }
 
@@ -1498,7 +1532,11 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
 
             X509_STORE_CTX_set_error(ctx,
                                      X509_V_ERR_ERROR_IN_CRL_NEXT_UPDATE_FIELD);
-            X509_OBJECT_free_contents(&obj);
+            #if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_OBJECT_free_contents(obj_p);
+#else
+            X509_OBJECT_free(obj_p);
+#endif
 
             return FALSE;
         }
@@ -1509,23 +1547,39 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
                          "revoking all certificates until you get updated CRL");
 
             X509_STORE_CTX_set_error(ctx, X509_V_ERR_CRL_HAS_EXPIRED);
-            X509_OBJECT_free_contents(&obj);
+            #if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_OBJECT_free_contents(obj_p);
+#else
+            X509_OBJECT_free(obj_p);
+#endif
 
             return FALSE;
         }
 
-        X509_OBJECT_free_contents(&obj);
+        #if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_OBJECT_free_contents(obj_p);
+#else
+            X509_OBJECT_free(obj_p);
+#endif
     }
 
     /*
      * Try to retrieve a CRL corresponding to the _issuer_ of
      * the current certificate in order to check for revocation.
      */
-    memset((char *)&obj, 0, sizeof(obj));
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+    memset((char *)obj_p, 0, sizeof(*obj_p));
+#else
+    if (obj_p) X509_OBJECT_free(obj_p);
+    obj_p = X509_OBJECT_new();
+#endif
     rc = SSL_X509_STORE_lookup(mctx->crl,
-                               X509_LU_CRL, issuer, &obj);
-
-    crl = obj.data.crl;
+                               X509_LU_CRL, issuer, obj_p);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+    crl = obj_p->data.crl;
+#else
+    crl = obj_p ? X509_OBJECT_get0_X509_CRL(obj_p) : NULL;
+#endif
     if ((rc > 0) && crl) {
         /*
          * Check if the current certificate is revoked by this CRL
@@ -1551,13 +1605,21 @@ int ssl_callback_SSLVerify_CRL(int ok, X509_STORE_CTX *ctx, conn_rec *c)
                 }
 
                 X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_REVOKED);
-                X509_OBJECT_free_contents(&obj);
+                #if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_OBJECT_free_contents(obj_p);
+#else
+            X509_OBJECT_free(obj_p);
+#endif
 
                 return FALSE;
             }
         }
 
-        X509_OBJECT_free_contents(&obj);
+        #if OPENSSL_VERSION_NUMBER < 0x10100000L
+            X509_OBJECT_free_contents(obj_p);
+#else
+            X509_OBJECT_free(obj_p);
+#endif
     }
 
     return ok;
@@ -1716,8 +1778,32 @@ int ssl_callback_NewSessionCacheEntry(SSL *ssl, SSL_SESSION *session)
      * Store the SSL_SESSION in the inter-process cache with the
      * same expire time, so it expires automatically there, too.
      */
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     id = SSL_SESSION_get_session_id(session);
     idlen = SSL_SESSION_get_session_id_length(session);
+#else
+    {
+        unsigned int tmp_idlen = 0;
+        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
+        idlen = (int)tmp_idlen;
+    }
+#endif
+#else
+    {
+        unsigned int tmp_idlen = 0;
+        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
+        idlen = (int)tmp_idlen;
+    }
+#endif
+#else
+    {
+        unsigned int tmp_idlen = 0;
+        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
+        idlen = (int)tmp_idlen;
+    }
+#endif
 
     timeout += modssl_session_get_time(session);
 
@@ -1796,8 +1882,16 @@ void ssl_callback_DelSessionCacheEntry(SSL_CTX *ctx,
     /*
      * Remove the SSL_SESSION from the inter-process cache
      */
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     id = SSL_SESSION_get_session_id(session);
     idlen = SSL_SESSION_get_session_id_length(session);
+#else
+    {
+        unsigned int tmp_idlen = 0;
+        id = (unsigned char *)SSL_SESSION_get_id(session, &tmp_idlen);
+        idlen = (int)tmp_idlen;
+    }
+#endif
 
     ssl_scache_remove(s, id, idlen);
 
@@ -2018,7 +2112,7 @@ static int ssl_find_vhost(void *servername, conn_rec *c, server_rec *s)
          * so we need to duplicate a few additional settings
          * from the ctx by hand
          */
-        SSL_set_options(ssl, SSL_CTX_get_options(ssl->ctx));
+        SSL_set_options(ssl, SSL_CTX_get_options(SSL_get_SSL_CTX(ssl)));
         if ((SSL_get_verify_mode(ssl) == SSL_VERIFY_NONE) ||
             (SSL_num_renegotiations(ssl) == 0)) {
            /*
@@ -2028,8 +2122,8 @@ static int ssl_find_vhost(void *servername, conn_rec *c, server_rec *s)
             * Otherwise, we would possibly reset a per-directory
             * configuration which was put into effect by ssl_hook_Access.
             */
-            SSL_set_verify(ssl, SSL_CTX_get_verify_mode(ssl->ctx),
-                           SSL_CTX_get_verify_callback(ssl->ctx));
+            SSL_set_verify(ssl, SSL_CTX_get_verify_mode(SSL_get_SSL_CTX(ssl)),
+                           SSL_CTX_get_verify_callback(SSL_get_SSL_CTX(ssl)));
         }
 
         /*

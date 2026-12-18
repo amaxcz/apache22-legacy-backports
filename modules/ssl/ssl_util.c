@@ -280,7 +280,7 @@ const char *ssl_asn1_table_keyfmt(apr_pool_t *p,
 }
 
 
-#if APR_HAS_THREADS
+#if APR_HAS_THREADS && OPENSSL_VERSION_NUMBER < 0x10100000L
 /*
  * To ensure thread-safetyness in OpenSSL - work in progress
  */

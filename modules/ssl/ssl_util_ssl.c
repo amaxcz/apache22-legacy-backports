@@ -232,6 +232,7 @@ X509_STORE *SSL_X509_STORE_create(char *cpFile, char *cpPath)
 int SSL_X509_STORE_lookup(X509_STORE *pStore, int nType,
                           X509_NAME *pName, X509_OBJECT *pObj)
 {
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     X509_STORE_CTX pStoreCtx;
     int rc;
 
@@ -239,6 +240,15 @@ int SSL_X509_STORE_lookup(X509_STORE *pStore, int nType,
     rc = X509_STORE_get_by_subject(&pStoreCtx, nType, pName, pObj);
     X509_STORE_CTX_cleanup(&pStoreCtx);
     return rc;
+#else
+    X509_STORE_CTX *pStoreCtx = X509_STORE_CTX_new();
+    int rc;
+    if (!pStoreCtx) return 0;
+    X509_STORE_CTX_init(pStoreCtx, pStore, NULL, NULL);
+    rc = X509_STORE_get_by_subject(pStoreCtx, nType, pName, pObj);
+    X509_STORE_CTX_free(pStoreCtx);
+    return rc;
+#endif
 }
 
 /*  _________________________________________________________________
@@ -364,10 +374,15 @@ BOOL SSL_X509_getCN(apr_pool_t *p, X509 *xs, char **cppCN)
     int data_len;
 
     xsn = X509_get_subject_name(xs);
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     for (i = 0; i < sk_X509_NAME_ENTRY_num((STACK_OF(X509_NAME_ENTRY) *)
                                            X509_NAME_get_entries(xsn)); i++) {
         xsne = sk_X509_NAME_ENTRY_value((STACK_OF(X509_NAME_ENTRY) *)
                                          X509_NAME_get_entries(xsn), i);
+#else
+    for (i = 0; i < X509_NAME_entry_count(xsn); i++) {
+        xsne = X509_NAME_get_entry(xsn, i);
+#endif
         nid = OBJ_obj2nid((ASN1_OBJECT *)X509_NAME_ENTRY_get_object(xsne));
         if (nid == NID_commonName) {
             data_ptr = X509_NAME_ENTRY_get_data_ptr(xsne);
@@ -469,7 +484,7 @@ int SSL_CTX_use_certificate_chain(
     int n;
     STACK_OF(X509) *extra_certs;
 
-    if ((bio = BIO_new(BIO_s_file_internal())) == NULL)
+    if ((bio = BIO_new(BIO_s_file())) == NULL)
         return -1;
     if (BIO_read_filename(bio, file) <= 0) {
         BIO_free(bio);
@@ -483,12 +498,15 @@ int SSL_CTX_use_certificate_chain(
         }
         X509_free(x509);
     }
-    /* free a perhaps already configured extra chain */
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     extra_certs=SSL_CTX_get_extra_certs(ctx);
     if (extra_certs != NULL) {
         sk_X509_pop_free((STACK_OF(X509) *)extra_certs, X509_free);
         SSL_CTX_set_extra_certs(ctx,NULL);
     }
+#else
+    SSL_CTX_clear_extra_chain_certs(ctx);
+#endif
     /* create new extra chain by loading the certs */
     n = 0;
     while ((x509 = modssl_PEM_read_bio_X509(bio, NULL, cb, NULL)) != NULL) {
@@ -560,12 +578,23 @@ DH *modssl_dh_configure(const unsigned char *p, int plen,
     }
 
 #if defined(OPENSSL_VERSION_NUMBER) || (SSLC_VERSION_NUMBER < 0x2000)
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
     dh->p = BN_bin2bn(p, plen, NULL);
     dh->g = BN_bin2bn(g, glen, NULL);
     if (!(dh->p && dh->g)) {
         DH_free(dh);
         return NULL;
     }
+#else
+    BIGNUM *p_bn = BN_bin2bn(p, plen, NULL);
+    BIGNUM *g_bn = BN_bin2bn(g, glen, NULL);
+    if (!p_bn || !g_bn || !DH_set0_pqg(dh, p_bn, NULL, g_bn)) {
+        BN_free(p_bn);
+        BN_free(g_bn);
+        DH_free(dh);
+        return NULL;
+    }
+#endif
 #else
     R_EITEMS_add(dh->data, PK_TYPE_DH, PK_DH_P, 0, p, plen, R_EITEMS_PF_COPY);
     R_EITEMS_add(dh->data, PK_TYPE_DH, PK_DH_G, 0, g, glen, R_EITEMS_PF_COPY);
