@@ -357,7 +357,7 @@ AP_CORE_DECLARE(int) ap_invoke_handler(request_rec *r)
     }
 
     if (!r->handler) {
-        handler = r->content_type ? r->content_type : ap_default_type(r);
+        handler = (r->content_type && AP_REQUEST_IS_TRUSTED_CT(r)) ? r->content_type : ap_default_type(r);
         if ((p=ap_strchr_c(handler, ';')) != NULL) {
             char *new_handler = (char *)apr_pmemdup(r->pool, handler,
                                                     p - handler + 1);

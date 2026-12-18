@@ -838,6 +838,7 @@ AP_DECLARE(void) ap_set_content_type(request_rec *r, const char *ct)
     }
     else if (!r->content_type || strcmp(r->content_type, ct)) {
         r->content_type = ct;
+        apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
 
         /* Insert filters requested by the AddOutputFiltersByType
          * configuration directive. Content-type filters must be
@@ -845,6 +846,17 @@ AP_DECLARE(void) ap_set_content_type(request_rec *r, const char *ct)
          * only then, do we reliably know the content-type.
          */
         ap_add_output_filters_by_type(r);
+    }
+}
+
+AP_DECLARE(void) ap_set_content_type_ex(request_rec *r, const char *ct, int trusted)
+{
+    ap_set_content_type(r, ct);
+    if (trusted) {
+        apr_table_setn(r->notes, AP_REQUEST_TRUSTED_CT_NOTE, "1");
+    }
+    else {
+        apr_table_unset(r->notes, AP_REQUEST_TRUSTED_CT_NOTE);
     }
 }
 

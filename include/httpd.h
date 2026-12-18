@@ -683,6 +683,12 @@ struct ap_method_list_t {
 #define REQUEST_CHUNKED_ERROR    1
 /** If chunked, remove the chunks for me. */
 #define REQUEST_CHUNKED_DECHUNK  2
+
+/** Note key marking r->content_type as originating from a trusted source */
+#define AP_REQUEST_TRUSTED_CT_NOTE "ap_trusted_ct"
+/** Returns true if the content-type field is from a trusted source */
+#define AP_REQUEST_IS_TRUSTED_CT(r) \
+    (apr_table_get((r)->notes, AP_REQUEST_TRUSTED_CT_NOTE) != NULL)
 /** @} // values_request_rec_body */
 
 /**
