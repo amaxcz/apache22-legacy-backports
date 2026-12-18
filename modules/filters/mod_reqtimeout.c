@@ -34,11 +34,9 @@ typedef struct
     int header_timeout;     /* timeout for reading the req hdrs in secs */
     int header_max_timeout; /* max timeout for req hdrs in secs */
     int header_min_rate;    /* min rate for reading req hdrs in bytes/s */
-    apr_time_t header_rate_factor;
     int body_timeout;       /* timeout for reading the req body in secs */
     int body_max_timeout;   /* max timeout for req body in secs */
     int body_min_rate;      /* timeout for reading the req body in secs */
-    apr_time_t body_rate_factor;
 } reqtimeout_srv_cfg;
 
 /* this struct is used both as conn_config and as filter context */
@@ -52,7 +50,6 @@ typedef struct
     int in_keep_alive;
     char *type;
     apr_socket_t *socket;
-    apr_time_t rate_factor;
     apr_bucket_brigade *tmpbb;
 } reqtimeout_con_cfg;
 
@@ -62,11 +59,36 @@ static void extend_timeout(reqtimeout_con_cfg *ccfg, apr_bucket_brigade *bb)
 {
     apr_off_t len;
     apr_time_t new_timeout_at;
+    apr_time_t delta;
+    apr_time_t whole_delta, fraction_delta;
+    apr_off_t whole_seconds, remainder;
 
     if (apr_brigade_length(bb, 0, &len) != APR_SUCCESS || len <= 0)
         return;
 
-    new_timeout_at = ccfg->timeout_at + len * ccfg->rate_factor;
+    /* Preserve sub-second precision for rates above one byte per
+     * microsecond, and divide before multiplying to avoid overflow. */
+    whole_seconds = len / ccfg->min_rate;
+    remainder = len % ccfg->min_rate;
+    if (whole_seconds > APR_INT64_MAX / APR_USEC_PER_SEC) {
+        delta = APR_INT64_MAX;
+    }
+    else {
+        whole_delta = whole_seconds * APR_USEC_PER_SEC;
+        fraction_delta = (remainder * APR_USEC_PER_SEC) / ccfg->min_rate;
+        if (fraction_delta > APR_INT64_MAX - whole_delta) {
+            delta = APR_INT64_MAX;
+        }
+        else {
+            delta = whole_delta + fraction_delta;
+        }
+    }
+    if (delta > APR_INT64_MAX - ccfg->timeout_at) {
+        new_timeout_at = APR_INT64_MAX;
+    }
+    else {
+        new_timeout_at = ccfg->timeout_at + delta;
+    }
     if (ccfg->max_timeout_at > 0 && new_timeout_at > ccfg->max_timeout_at) {
         ccfg->timeout_at = ccfg->max_timeout_at;
     }
@@ -336,7 +358,6 @@ static int reqtimeout_init(conn_rec *c)
     ccfg->new_max_timeout = cfg->header_max_timeout;
     ccfg->type = "header";
     ccfg->min_rate = cfg->header_min_rate;
-    ccfg->rate_factor = cfg->header_rate_factor;
     ap_set_module_config(c->conn_config, &reqtimeout_module, ccfg);
 
     ap_add_input_filter("reqtimeout", ccfg, NULL, c);
@@ -365,7 +386,6 @@ static int reqtimeout_after_headers(request_rec *r)
         ccfg->new_timeout = cfg->body_timeout;
         ccfg->new_max_timeout = cfg->body_max_timeout;
         ccfg->min_rate = cfg->body_min_rate;
-        ccfg->rate_factor = cfg->body_rate_factor;
         ccfg->type = "body";
     }
 
@@ -393,7 +413,6 @@ static int reqtimeout_after_body(request_rec *r)
     ccfg->new_timeout = cfg->header_timeout;
     ccfg->new_max_timeout = cfg->header_max_timeout;
     ccfg->min_rate = cfg->header_min_rate;
-    ccfg->rate_factor = cfg->header_rate_factor;
     
     ccfg->type = "header";
 
@@ -428,10 +447,6 @@ static void *reqtimeout_merge_srv_config(apr_pool_t *p, void *base_, void *add_)
     MERGE_INT(cfg, base, add, body_max_timeout);
     MERGE_INT(cfg, base, add, body_min_rate);
 
-    cfg->header_rate_factor = (cfg->header_min_rate == -1) ? base->header_rate_factor :
-                              add->header_rate_factor;
-    cfg->body_rate_factor = (cfg->body_min_rate == -1) ? base->body_rate_factor :
-    			     add->body_rate_factor;
 
     return cfg;
 }
@@ -508,15 +523,11 @@ static const char *set_reqtimeout_param(reqtimeout_srv_cfg *conf,
         conf->header_timeout = initial;
         conf->header_max_timeout = max;
         conf->header_min_rate = rate;
-        if (rate)
-            conf->header_rate_factor = apr_time_from_sec(1) / rate;
     }
     else {
         conf->body_timeout = initial;
         conf->body_max_timeout = max;
         conf->body_min_rate = rate;
-        if (rate)
-            conf->body_rate_factor = apr_time_from_sec(1) / rate;
     }
     return ret;
 }

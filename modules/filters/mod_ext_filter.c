@@ -32,6 +32,8 @@
 #include "apr_hash.h"
 #include "apr_lib.h"
 #include "apr_poll.h"
+#include <errno.h>
+#include <stdlib.h>
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
 
@@ -287,9 +289,21 @@ static const char *define_filter(cmd_parms *cmd, void *dummy, const char *args)
         }
 
         if (!strncasecmp(args, "ftype=", 6)) {
+            char *end;
+            long ftype;
+
             args += 6;
             token = ap_getword_white(cmd->pool, &args);
-            filter->ftype = atoi(token);
+            errno = 0;
+            ftype = strtol(token, &end, 10);
+            if (token == end || *end != '\0' || errno == ERANGE ||
+                ftype < AP_FTYPE_RESOURCE || ftype > AP_FTYPE_NETWORK) {
+                return apr_psprintf(cmd->pool,
+                                    "Invalid filter type: `%s' (expected "
+                                    "a value from %d through %d)", token,
+                                    AP_FTYPE_RESOURCE, AP_FTYPE_NETWORK);
+            }
+            filter->ftype = (ap_filter_type)ftype;
             continue;
         }
 
