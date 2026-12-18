@@ -71,7 +71,7 @@ AP_DECLARE(apr_size_t) ap_regerror(int errcode, const ap_regex_t *preg,
 const char *message, *addmessage;
 apr_size_t length, addlength;
 
-message = (errcode >= (int)(sizeof(pstring)/sizeof(char *)))?
+message = (errcode < 0 || errcode >= (int)(sizeof(pstring)/sizeof(char *)))?
   "unknown error code" : pstring[errcode];
 length = strlen(message) + 1;
 
@@ -178,7 +178,16 @@ int allocated_ovector = 0;
 if ((eflags & AP_REG_NOTBOL) != 0) options |= PCRE_NOTBOL;
 if ((eflags & AP_REG_NOTEOL) != 0) options |= PCRE_NOTEOL;
 
-((ap_regex_t *)preg)->re_erroffset = (apr_size_t)(-1);  /* Only has meaning after compile */
+if (preg == NULL || preg->re_pcre == NULL || string == NULL ||
+    (nmatch > 0 && pmatch == NULL)) {
+    return AP_REG_INVARG;
+}
+if (nmatch > (apr_size_t)INT_MAX / (3 * sizeof(int))) {
+    return AP_REG_ESPACE;
+}
+if (strlen(string) > (apr_size_t)INT_MAX) {
+    return AP_REG_INVARG;
+}
 
 if (nmatch > 0)
   {

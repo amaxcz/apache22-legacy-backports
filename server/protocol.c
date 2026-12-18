@@ -255,6 +255,7 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
         {
             const char *str;
             apr_size_t len;
+            apr_size_t needed;
 
             /* If we see an EOS, don't bother doing anything more. */
             if (APR_BUCKET_IS_EOS(e)) {
@@ -276,25 +277,40 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
             }
 
             /* Would this overrun our buffer?  If so, we'll die. */
-            if (n < bytes_handled + len) {
+            if (bytes_handled > n || len > n - bytes_handled) {
                 rv = APR_ENOSPC;
                 goto cleanup;
             }
+            needed = bytes_handled + len;
 
             /* Do we have to handle the allocation ourselves? */
             if (do_alloc) {
                 /* We'll assume the common case where one bucket is enough. */
                 if (!*s) {
-                    current_alloc = len;
+                    if (needed == ~(apr_size_t)0) {
+                        rv = APR_ENOSPC;
+                        goto cleanup;
+                    }
+                    current_alloc = needed;
                     *s = apr_palloc(r->pool, current_alloc + 1);
                 }
-                else if (bytes_handled + len > current_alloc) {
+                else if (needed > current_alloc) {
                     /* Increase the buffer size */
-                    apr_size_t new_size = current_alloc * 2;
+                    apr_size_t new_size;
                     char *new_buffer;
 
-                    if (bytes_handled + len > new_size) {
-                        new_size = (bytes_handled + len) * 2;
+                    if (current_alloc > n / 2) {
+                        new_size = n;
+                    }
+                    else {
+                        new_size = current_alloc * 2;
+                    }
+                    if (new_size < needed) {
+                        new_size = needed;
+                    }
+                    if (new_size == ~(apr_size_t)0) {
+                        rv = APR_ENOSPC;
+                        goto cleanup;
                     }
 
                     new_buffer = apr_palloc(r->pool, new_size + 1);
@@ -312,7 +328,7 @@ AP_DECLARE(apr_status_t) ap_rgetline_core(char **s, apr_size_t n,
             last_char = pos + len - 1;
 
             /* We've now processed that new data - update accordingly. */
-            bytes_handled += len;
+            bytes_handled = needed;
         }
 
         /* If we got a full line of input, stop reading */
@@ -1312,13 +1328,77 @@ request_rec *ap_read_request(conn_rec *conn)
             return r;
         }
 
-        if (apr_table_get(r->headers_in, "Transfer-Encoding")
-            && apr_table_get(r->headers_in, "Content-Length")) {
-            /* 2616 section 4.4, point 3: "if both Transfer-Encoding
-             * and Content-Length are received, the latter MUST be
-             * ignored"; so unset it here to prevent any confusion
-             * later. */
-            apr_table_unset(r->headers_in, "Content-Length");
+        {
+            const char *tenc = apr_table_get(r->headers_in, "Transfer-Encoding");
+            const char *lenp = apr_table_get(r->headers_in, "Content-Length");
+
+            if (tenc && lenp) {
+                /* Reject ambiguous Transfer-Encoding + Content-Length and close
+                 * keep-alive to prevent CL.TE request smuggling. */
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                              "request failed: Transfer-Encoding and Content-Length both present");
+                r->status = HTTP_BAD_REQUEST;
+                conn->keepalive = AP_CONN_CLOSE;
+                ap_send_error_response(r, 0);
+                ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                ap_run_log_transaction(r);
+                apr_brigade_destroy(tmp_bb);
+                return r;
+            }
+            if (tenc) {
+                if (r->proto_num < HTTP_VERSION(1, 1)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "request failed: Transfer-Encoding not allowed in HTTP/1.0");
+                    r->status = HTTP_BAD_REQUEST;
+                    conn->keepalive = AP_CONN_CLOSE;
+                    ap_send_error_response(r, 0);
+                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                    ap_run_log_transaction(r);
+                    apr_brigade_destroy(tmp_bb);
+                    return r;
+                }
+                if (strcasecmp(tenc, "chunked") != 0) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "request failed: Unknown Transfer-Encoding: %s", tenc);
+                    r->status = HTTP_BAD_REQUEST;
+                    conn->keepalive = AP_CONN_CLOSE;
+                    ap_send_error_response(r, 0);
+                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                    ap_run_log_transaction(r);
+                    apr_brigade_destroy(tmp_bb);
+                    return r;
+                }
+            }
+            if (lenp) {
+                const char *p = lenp;
+                char *endp = NULL;
+                int valid_cl = (*p != '\0');
+                while (*p) {
+                    if (!apr_isdigit(*p)) {
+                        valid_cl = 0;
+                        break;
+                    }
+                    p++;
+                }
+                if (valid_cl) {
+                    errno = 0;
+                    (void)apr_strtoi64(lenp, &endp, 10);
+                    if (errno != 0 || endp == NULL || *endp != '\0') {
+                        valid_cl = 0;
+                    }
+                }
+                if (!valid_cl) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "request failed: Invalid Content-Length: %s", lenp);
+                    r->status = HTTP_BAD_REQUEST;
+                    conn->keepalive = AP_CONN_CLOSE;
+                    ap_send_error_response(r, 0);
+                    ap_update_child_status(conn->sbh, SERVER_BUSY_LOG, r);
+                    ap_run_log_transaction(r);
+                    apr_brigade_destroy(tmp_bb);
+                    return r;
+                }
+            }
         }
     }
 

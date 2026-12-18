@@ -1110,14 +1110,21 @@ AP_DECLARE(int) ap_directory_walk(request_rec *r)
         for (; sec_idx < num_sec; ++sec_idx) {
 
             core_dir_config *entry_core;
+            int rc;
             entry_core = ap_get_module_config(sec_ent[sec_idx], &core_module);
 
             if (!entry_core->r) {
                 continue;
             }
 
-            if (ap_regexec(entry_core->r, r->filename, 0, NULL, AP_REG_NOTEOL)) {
+            rc = ap_regexec(entry_core->r, r->filename, 0, NULL, AP_REG_NOTEOL);
+            if (rc == AP_REG_NOMATCH) {
                 continue;
+            }
+            if (rc) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Error evaluating directory section regular expression");
+                return HTTP_INTERNAL_SERVER_ERROR;
             }
 
             /* If we haven't already continue'd above, we have a match.
@@ -1293,14 +1300,23 @@ AP_DECLARE(int) ap_location_walk(request_rec *r)
              * not slash terminated, then this uri must be slash
              * terminated (or at the end of the string) to match.
              */
-            if (entry_core->r
-                ? ap_regexec(entry_core->r, entry_uri, 0, NULL, 0)
-                : (entry_core->d_is_fnmatch
+            if (entry_core->r) {
+                int rc = ap_regexec(entry_core->r, entry_uri, 0, NULL, 0);
+                if (rc == AP_REG_NOMATCH) {
+                    continue;
+                }
+                if (rc) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "Error evaluating location section regular expression");
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
+            }
+            else if (entry_core->d_is_fnmatch
                    ? apr_fnmatch(entry_core->d, cache->cached, APR_FNM_PATHNAME)
                    : (strncmp(entry_core->d, cache->cached, len)
                       || (entry_core->d[len - 1] != '/'
                           && cache->cached[len] != '/'
-                          && cache->cached[len] != '\0')))) {
+                          && cache->cached[len] != '\0'))) {
                 continue;
             }
 
@@ -1442,11 +1458,20 @@ AP_DECLARE(int) ap_file_walk(request_rec *r)
             core_dir_config *entry_core;
             entry_core = ap_get_module_config(sec_ent[sec_idx], &core_module);
 
-            if (entry_core->r
-                ? ap_regexec(entry_core->r, cache->cached , 0, NULL, 0)
-                : (entry_core->d_is_fnmatch
+            if (entry_core->r) {
+                int rc = ap_regexec(entry_core->r, cache->cached, 0, NULL, 0);
+                if (rc == AP_REG_NOMATCH) {
+                    continue;
+                }
+                if (rc) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "Error evaluating file section regular expression");
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
+            }
+            else if (entry_core->d_is_fnmatch
                    ? apr_fnmatch(entry_core->d, cache->cached, APR_FNM_PATHNAME)
-                   : strcmp(entry_core->d, cache->cached))) {
+                   : strcmp(entry_core->d, cache->cached)) {
                 continue;
             }
 

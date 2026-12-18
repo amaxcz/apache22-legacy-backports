@@ -823,7 +823,9 @@ static APR_INLINE void do_double_reverse (conn_rec *conn)
         return;
     }
 
-    rv = apr_sockaddr_info_get(&sa, conn->remote_host, APR_UNSPEC, 0, 0, conn->pool);
+    /* A reverse proxy may replace remote_addr for a single request. */
+    rv = apr_sockaddr_info_get(&sa, conn->remote_host, APR_UNSPEC, 0, 0,
+                               conn->remote_addr->pool);
     if (rv == APR_SUCCESS) {
         while (sa) {
             if (apr_sockaddr_equal(sa, conn->remote_addr)) {
@@ -1822,6 +1824,10 @@ AP_CORE_DECLARE_NONSTD(const char *) ap_limit_section(cmd_parms *cmd,
                                     method, cmd->cmd->name);
             }
             methnum = ap_method_register(cmd->pool, method);
+            if (methnum == M_INVALID) {
+                return apr_psprintf(cmd->pool, "Could not register method '%s' "
+                                    "for %s", method, cmd->cmd->name);
+            }
         }
 
         limited |= (AP_METHOD_BIT << methnum);
@@ -1896,7 +1902,7 @@ static const char *dirsection(cmd_parms *cmd, void *mconfig, const char *arg)
             return "Regex could not be compiled";
         }
     }
-    else if (!strcmp(cmd->path, "/") == 0)
+    else if (strcmp(cmd->path, "/") != 0)
     {
         char *newpath;
 

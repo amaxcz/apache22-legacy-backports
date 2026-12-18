@@ -710,7 +710,7 @@ static char *substring_conf(apr_pool_t *p, const char *start, int len,
     int i;
 
     for (i = 0; i < len; ++i) {
-        if (start[i] == '\\' && (start[i + 1] == '\\'
+        if (start[i] == '\\' && i + 1 < len && (start[i + 1] == '\\'
                                  || (quote && start[i + 1] == quote)))
             *resp++ = start[++i];
         else
@@ -1480,10 +1480,12 @@ AP_DECLARE(int) ap_find_token(apr_pool_t *p, const char *line, const char *tok)
 {
     const unsigned char *start_token;
     const unsigned char *s;
+    apr_size_t toklen;
 
-    if (!line)
+    if (!line || !tok)
         return 0;
 
+    toklen = strlen(tok);
     s = (const unsigned char *)line;
     for (;;) {
         /* find start of token, skip all stop characters */
@@ -1498,8 +1500,8 @@ AP_DECLARE(int) ap_find_token(apr_pool_t *p, const char *line, const char *tok)
         while (*s && !TEST_CHAR(*s, T_HTTP_TOKEN_STOP)) {
             ++s;
         }
-        if (!strncasecmp((const char *)start_token, (const char *)tok,
-                         s - start_token)) {
+        if ((apr_size_t)(s - start_token) == toklen &&
+            !strncasecmp((const char *)start_token, tok, toklen)) {
             return 1;
         }
         if (!*s) {
