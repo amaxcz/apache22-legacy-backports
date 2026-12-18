@@ -465,6 +465,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
             ap_log_error(APLOG_MARK, APLOG_ERR, rc, r->server,
                          "disk_cache: Cannot parse vary header file: %s",
                          dobj->hdrsfile);
+            apr_file_close(dobj->hfd);
             return DECLINED;
         }
         apr_file_close(dobj->hfd);

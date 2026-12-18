@@ -207,7 +207,12 @@ apr_status_t cache_pq_remove(cache_pqueue_t *q, void *d)
     if (posn <= 0 || posn >= q->size) {
         return APR_EINVAL;
     }
-    q->d[posn] = q->d[--q->size];
+    --q->size;
+    if (posn == q->size) {
+        q->set(d, 0);
+        return APR_SUCCESS;
+    }
+    q->d[posn] = q->d[q->size];
     if (q->pri(q->d[posn]) > q->pri(d))
         cache_pq_bubble_up(q, posn);
     else
