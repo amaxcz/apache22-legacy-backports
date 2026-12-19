@@ -67,6 +67,58 @@ if [ "$MODE" = package ]; then
     echo "The production package's mod_ssl DSO is missing" >&2
     exit 1
   }
+  cat > "$TESTS_DIR/t/conf/00-package-modules.conf.in" <<'CONF'
+# Load the modules shipped by the installed Apache package for the test suite.
+Include /etc/apache2/mods-available/*.load
+CONF
+
+  test_config_parse=$(perl -MApache::TestConfigParse -e \
+    'print $INC{"Apache/TestConfigParse.pm"}')
+  perl - "$test_config_parse" <<'PERL'
+use strict;
+use warnings;
+
+my $path = shift @ARGV or die "Apache-Test config parser path is missing\n";
+open my $in, '<', $path or die "Cannot read $path: $!\n";
+local $/;
+my $source = <$in>;
+close $in or die "Cannot close $path: $!\n";
+
+my $marker = '# Discover DSO modules explicitly included by the package harness.';
+exit 0 if index($source, $marker) >= 0;
+
+my $needle = '    $self->get_httpd_static_modules;';
+my $replacement = <<'PATCHED';
+    $self->get_httpd_static_modules;
+    # Discover DSO modules explicitly included by the package harness.
+    my $package_conf = "$self->{vars}->{t_conf}/00-package-modules.conf.in";
+    if (-r $package_conf) {
+        open my $conf, '<', $package_conf
+            or die "Cannot read $package_conf: $!";
+        my $includes_package_loads = grep {
+            /^\s*Include\s+\/etc\/apache2\/mods-available\/\*\.load\s*(?:#.*)?$/
+        } <$conf>;
+        close $conf or die "Cannot close $package_conf: $!";
+        if ($includes_package_loads) {
+            open my $ssl, '<', '/etc/apache2/mods-available/ssl.load'
+                or die "Cannot read packaged mod_ssl configuration: $!";
+            my $loads_ssl = grep {
+                /^\s*LoadModule\s+ssl_module\s+\S+/
+            } <$ssl>;
+            close $ssl or die "Cannot close packaged mod_ssl configuration: $!";
+            $self->{modules}->{'mod_ssl.c'} = 1 if $loads_ssl;
+        }
+    }
+PATCHED
+my $count = () = $source =~ /\Q$needle\E/g;
+die "Expected one static-module scan in $path, found $count\n" unless $count == 1;
+$source =~ s/\Q$needle\E/$replacement/;
+
+open my $out, '>', $path or die "Cannot write $path: $!\n";
+print {$out} $source or die "Cannot write $path: $!\n";
+close $out or die "Cannot close $path: $!\n";
+PERL
+  echo "Apache-Test package DSO discovery enabled from t/conf/00-package-modules.conf.in"
 fi
 perl Makefile.PL -apxs "$APXS" 2>&1 | tee "$LOG_DIR/configure.log"
 make -j"$(nproc)" 2>&1 | tee "$LOG_DIR/build.log"
@@ -149,13 +201,6 @@ EOF
   package)
     # Run the installed production package without sanitizer or profiler.
     mode_env=()
-    # Apache-Test's generated configuration assumes modules are built in.
-    # Production packages ship DSOs, so load them before the suite's module
-    # directives (for example Order/Allow and <IfVersion>) are parsed.
-    cat > "$TESTS_DIR/t/conf/00-package-modules.conf.in" <<'CONF'
-# Load the modules shipped by the installed Apache package for the test suite.
-Include /etc/apache2/mods-available/*.load
-CONF
     ;;
   *)
     echo "Unknown Apache-Test run mode: $MODE" >&2
