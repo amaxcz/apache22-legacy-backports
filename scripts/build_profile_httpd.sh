@@ -15,11 +15,11 @@ APR=/opt/deep-static/vg/apr
 APU=/opt/deep-static/vg/apr-util
 EXPAT=/opt/deep-static/vg/expat
 APU_CONFIG="$APU/bin/apu-1-config"
-if [ ! -x "$APU_CONFIG" ]; then
-  echo "APR-util configuration tool is missing: $APU_CONFIG" >&2
+if [ ! -r "$APU_CONFIG" ]; then
+  echo "APR-util configuration tool is missing or unreadable: $APU_CONFIG" >&2
   exit 1
 fi
-APU_VERSION=$("$APU_CONFIG" --version)
+APU_VERSION=$(sh "$APU_CONFIG" --version)
 if ! [[ "$APU_VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
   echo "Cannot parse APR-util version from $APU_CONFIG: $APU_VERSION" >&2
   exit 1

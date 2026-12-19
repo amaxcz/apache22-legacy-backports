@@ -606,7 +606,12 @@ jobs:
           set -euo pipefail
           APU_CONFIG=/opt/deep-static/vg/apr-util/bin/apu-1-config
           valid=true
-          if [ ! -x "$APU_CONFIG" ] || [ "$("$APU_CONFIG" --version 2>/dev/null || true)" != "1.4.1" ] || \
+          if [ -e "$APU_CONFIG" ]; then
+            stat -c 'Restored APR-util config tool: %A %a %s %n' "$APU_CONFIG"
+          else
+            echo "Restored APR-util config tool is absent: $APU_CONFIG"
+          fi
+          if [ ! -r "$APU_CONFIG" ] || [ "$(sh "$APU_CONFIG" --version 2>/dev/null || true)" != "1.4.1" ] || \
              [ ! -r /opt/deep-static/vg/apr/include/apr-1/apr.h ] || \
              [ ! -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h ] || \
              [ ! -r /opt/deep-static/vg/expat/include/expat.h ] || \
