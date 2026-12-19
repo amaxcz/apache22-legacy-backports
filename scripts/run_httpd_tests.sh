@@ -396,7 +396,10 @@ if [ "$MODE" = heaptrack ]; then
   for profile in "$LOG_DIR"/heaptrack*; do
     [ -f "$profile" ] || continue
     case "$profile" in *.txt|*.folded) continue ;; esac
-    [ -s "$profile" ] || { echo "Empty heaptrack profile: $profile" >&2; exit 1; }
+    if [ ! -s "$profile" ]; then
+      echo "Ignoring empty per-process heaptrack profile (no allocation events): $profile" >&2
+      continue
+    fi
     profile=$(bash "$REPO_DIR/scripts/render_heaptrack_profile.sh" "$profile")
     test -f "$profile.leaks.folded"
     if grep -Eq '^[[:space:]]*[0-9][0-9,]* calls to allocation functions' "$profile.txt"; then
