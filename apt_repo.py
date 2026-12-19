@@ -407,7 +407,6 @@ def _render_index_html(
     apache_test_docs_url = "https://github.com/amaxcz/apache22-legacy-backports/blob/main/docs/apache-test-harness.md"
     workflow_url = "https://github.com/amaxcz/apache22-legacy-backports/blob/main/.github/workflows/sanitizer-check.yml"
     testing_html = (
-        '<section class="testing-checks" aria-labelledby="testing-checks-title">'
         '<h2 id="testing-checks-title">Testing and verification</h2>'
         '<p>The patched Apache 2.2 source passes the complete pinned Apache-Test suite under every compiler and diagnostic profile used by the project. '
         'Each profile runs the same suite independently against its own Apache build; the suite is not reduced or replaced between profiles. '
@@ -428,7 +427,6 @@ def _render_index_html(
         '<p>The Wheezy and Precise package workflows also perform package build and runtime verification. '
         f'<a href="{html.escape(workflow_url, quote=True)}">Sanitizer workflow</a> · '
         f'<a href="{html.escape(apache_test_docs_url, quote=True)}">Apache-Test harness notes</a></p>'
-        '</section>\n'
     )
 
     rows_html = []
@@ -510,8 +508,6 @@ def _render_index_html(
         ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.85rem;margin:1.25rem 0 1.5rem}\n"
         ".card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:.85rem 1rem}\n"
         ".card h3{margin:0 0 .3rem;font-size:1rem}.card p{margin:0;color:var(--muted);font-size:.9rem}\n"
-        ".testing-checks{margin:1.25rem 0;padding:.85rem 1rem;border:1px solid var(--border);border-left:4px solid var(--link);border-radius:8px;background:var(--card)}\n"
-        ".testing-checks h2{margin:.1rem 0 .5rem;border:0;padding:0;font-size:1.15rem}.testing-checks p{margin:.4rem 0}\n"
         "pre,code{background:var(--code-bg);padding:2px 5px;border-radius:4px;font-size:.88em;border:1px solid var(--border)}\n"
         "pre{padding:12px;overflow:auto}pre code{border:none;padding:0}\n"
         ".table-wrap{overflow-x:auto;margin-top:.85rem}\n"
@@ -533,7 +529,6 @@ def _render_index_html(
         '<p class="subtitle">We\'ll build our own httpd. With blackjack and patches.</p>\n'
         f'<p><a href="{homepage}">Project source on GitHub</a> · <a href="security/">Security / CVE Matrix</a> · <a href="security.csv"><code>security.csv</code></a></p>\n'
         "<p><strong>Keep existing Apache 2.2.22 installations on Debian 7 Wheezy and Ubuntu 12.04 Precise running safely without breaking module ABI or system libraries.</strong></p>\n"
-        f"{testing_html}"
         "<p>Every patch preserves <code>MODULE_MAGIC_NUMBER_MAJOR = 20051115</code> and the <code>struct request_rec</code> layout so existing third-party modules (including prebuilt <code>libapache2-mod-php5</code>) continue to load without recompilation. "
         f"Updated <code>OpenSSL 1.1.1zh</code> (+{len(openssl_backports_list)} backports), <code>PCRE 8.45</code> (ReDoS-bounded), <code>zlib 1.4</code>, and <code>Expat 2.11.0</code> (+{len(expat_backports_list)} PRs &amp; <code>SYS_getrandom</code> fallback) are compiled statically with hidden symbol visibility into target binaries, leaving system <code>libssl1.0.0</code>, <code>libpcre3</code>, <code>zlib1g</code>, and <code>libexpat1</code> untouched.</p>\n"
         '<div class="cards">\n'
@@ -568,15 +563,16 @@ def _render_index_html(
         "<p>Stock <code>apache2</code> and <code>libaprutil1</code> packages pin exact <code>= version</code> dependencies across MPM and helper packages, so use <code>apt-get upgrade</code> (or list all installed <code>apache2*</code> / <code>libaprutil1*</code> packages together):</p>\n"
         f"{upgrade_details_html}"
         f"{key_links_html}"
-        '<h2 id="packages">Published Packages</h2>\n'
-        f"<p>Repository updated: <code>{now_utc_str}</code> ({total_pkgs} package(s) across {len(suites_list)} suite(s))</p>\n"
-        '<div class="table-wrap"><table><thead><tr><th>Suite</th><th>Package</th><th>Version</th><th>Arch</th><th>Size</th><th>File</th><th>SHA-256</th></tr></thead>\n'
-        f"<tbody>{''.join(rows_html)}</tbody></table></div>\n"
         "<h2>Verify Your Installation</h2>\n"
         f"<pre>{html.escape(verify_cmd)}</pre>\n"
         "<h2>Automatic Updates (<code>unattended-upgrades</code>)</h2>\n"
         "<p>To allow unattended-upgrades to install updated Apache 2.2 Legacy Backports packages, add <code>/etc/apt/apt.conf.d/55unattended-upgrades-apache22-legacy</code>:</p>\n"
         f"<pre>{html.escape(unattended_55)}</pre>\n"
+        f"{testing_html}"
+        '<h2 id="packages">Published Packages</h2>\n'
+        f"<p>Repository updated: <code>{now_utc_str}</code> ({total_pkgs} package(s) across {len(suites_list)} suite(s))</p>\n"
+        '<div class="table-wrap"><table><thead><tr><th>Suite</th><th>Package</th><th>Version</th><th>Arch</th><th>Size</th><th>File</th><th>SHA-256</th></tr></thead>\n'
+        f"<tbody>{''.join(rows_html)}</tbody></table></div>\n"
         f"{footer_html}"
         "</body></html>\n"
     )
