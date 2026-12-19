@@ -397,7 +397,7 @@ if [ "$MODE" = heaptrack ]; then
     [ -f "$profile" ] || continue
     case "$profile" in *.txt|*.folded|*.raw|*.raw.gz|*.raw.zst) continue ;; esac
     [ -s "$profile" ] || { echo "Empty heaptrack profile: $profile" >&2; exit 1; }
-    profile=$(bash repo/scripts/render_heaptrack_profile.sh "$profile")
+    profile=$(bash "$REPO_DIR/scripts/render_heaptrack_profile.sh" "$profile")
     test -f "$profile.leaks.folded"
     if grep -Eq '^[[:space:]]*[0-9][0-9,]* calls to allocation functions' "$profile.txt"; then
       allocation_profiles=$((allocation_profiles + 1))
