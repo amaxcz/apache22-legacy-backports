@@ -105,7 +105,6 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
 {
     apr_status_t rv;
     const char *dbd_password = NULL;
-    char *password_copy;
     apr_dbd_prepared_t *statement;
     apr_dbd_results_t *res = NULL;
     apr_dbd_row_t *row = NULL;
@@ -191,9 +190,7 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
         return AUTH_USER_NOT_FOUND;
     }
 
-    password_copy = apr_pstrdup(r->pool, dbd_password);
-    rv = apr_password_validate(password, password_copy);
-    authn_secure_zero(password_copy, strlen(password_copy));
+    rv = apr_password_validate(password, dbd_password);
 
     if (rv != APR_SUCCESS) {
         return AUTH_DENIED;

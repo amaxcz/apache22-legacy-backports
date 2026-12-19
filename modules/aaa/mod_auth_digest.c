@@ -170,6 +170,7 @@ typedef struct digest_header_struct {
     apr_uri_t            *psd_request_uri;
     int                   needed_auth;
     const char           *ha1;
+    char                 *ha1_storage;
 } digest_header_rec;
 
 
@@ -1628,6 +1629,8 @@ static int authenticate_digest_user(request_rec *r)
     digest_header_rec *resp;
     request_rec       *mainreq;
     const char        *t;
+    const char        *provider_hash;
+    char              *request_hash;
     int                res;
     authn_status       return_code;
 
@@ -1802,7 +1805,7 @@ static int authenticate_digest_user(request_rec *r)
         return note_digest_auth_failure(r, conf, 0);
     }
 
-    return_code = get_hash(r, r->user, conf, &resp->ha1);
+    return_code = get_hash(r, r->user, conf, &provider_hash);
 
     if (return_code == AUTH_USER_NOT_FOUND) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -1811,8 +1814,12 @@ static int authenticate_digest_user(request_rec *r)
         return note_digest_auth_failure(r, conf, 0);
     }
     else if (return_code == AUTH_USER_FOUND) {
-        resp->ha1 = apr_pstrdup(r->pool, resp->ha1);
-        apr_pool_cleanup_register(r->pool, resp->ha1, clear_ha1,
+        request_hash = apr_pstrdup(mainreq->pool, provider_hash);
+        if (resp->ha1_storage) {
+            apr_pool_cleanup_run(mainreq->pool, resp->ha1_storage, clear_ha1);
+        }
+        resp->ha1 = resp->ha1_storage = request_hash;
+        apr_pool_cleanup_register(mainreq->pool, request_hash, clear_ha1,
                                   apr_pool_cleanup_null);
     }
     else if (return_code == AUTH_DENIED) {

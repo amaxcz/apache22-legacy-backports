@@ -230,19 +230,36 @@ void ssl_scache_shmcb_init(server_rec *s, apr_pool_t *p)
         ssl_die();
     }
 
+    /* The module config pool survives graceful restarts. Keep each SHMCB
+     * generation's APR handle and cleanup in a child pool that ModuleKill
+     * can destroy after explicitly destroying the shared segment.
+     */
+    if (mc->pSessionCacheDataPool != NULL) {
+        apr_pool_destroy(mc->pSessionCacheDataPool);
+        mc->pSessionCacheDataPool = NULL;
+        mc->pSessionCacheDataMM = NULL;
+        mc->tSessionCacheDataTable = NULL;
+    }
+    rv = apr_pool_create(&mc->pSessionCacheDataPool, mc->pPool);
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                     "could not allocate SHMCB session cache pool");
+        ssl_die();
+    }
+
     /* Use anonymous shm by default, fall back on name-based. */
     rv = apr_shm_create(&(mc->pSessionCacheDataMM), 
                         mc->nSessionCacheDataSize, 
-                        NULL, mc->pPool);
+                        NULL, mc->pSessionCacheDataPool);
     if (APR_STATUS_IS_ENOTIMPL(rv)) {
         /* For a name-based segment, remove it first in case of a
          * previous unclean shutdown. */
-        apr_shm_remove(mc->szSessionCacheDataFile, mc->pPool);
+        apr_shm_remove(mc->szSessionCacheDataFile, mc->pSessionCacheDataPool);
 
         rv = apr_shm_create(&(mc->pSessionCacheDataMM),
                             mc->nSessionCacheDataSize,
                             mc->szSessionCacheDataFile,
-                            mc->pPool);
+                            mc->pSessionCacheDataPool);
     }
 
     if (rv != APR_SUCCESS) {
@@ -344,6 +361,11 @@ void ssl_scache_shmcb_kill(server_rec *s)
     if (mc->pSessionCacheDataMM != NULL) {
         apr_shm_destroy(mc->pSessionCacheDataMM);
         mc->pSessionCacheDataMM = NULL;
+    }
+    mc->tSessionCacheDataTable = NULL;
+    if (mc->pSessionCacheDataPool != NULL) {
+        apr_pool_destroy(mc->pSessionCacheDataPool);
+        mc->pSessionCacheDataPool = NULL;
     }
     return;
 }

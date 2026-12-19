@@ -971,6 +971,7 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
         apr_bucket_brigade *bb;
         apr_bucket *bkt;
         int status;
+        apr_status_t store_headers_rv = rv;
 
         bb = apr_brigade_create(r->pool, r->connection->bucket_alloc);
 
@@ -1006,8 +1007,8 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
          * and having it constantly re-validated, now that we have recalled
          * the body it is safe to try and remove the url from the cache.
          */
-        if (rv != APR_SUCCESS) {
-            ap_log_error(APLOG_MARK, APLOG_DEBUG, rv, r->server,
+        if (store_headers_rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_DEBUG, store_headers_rv, r->server,
                          "cache: updating headers with store_headers failed. "
                          "Removing cached url.");
 

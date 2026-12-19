@@ -595,11 +595,13 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
      * selection has completed. */
     if (!manager_mutex ||
         apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {
+        *worker = NULL;
         return HTTP_SERVICE_UNAVAILABLE;
     }
 
     worker_route = apr_pstrdup(r->pool, (*worker)->s->route);
     if (apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+        *worker = NULL;
         return HTTP_SERVICE_UNAVAILABLE;
     }
 
@@ -622,6 +624,12 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
          * counter is shared and atomic, so it does not need manager_mutex. */
         PROXY_SHARED_INC((*worker)->s->busy);
     }
+    else {
+        /* proxy_handler invokes the post hook for selected workers on some
+         * error paths.  No busy count exists until rewrite succeeds.
+         */
+        *worker = NULL;
+    }
     /* Add the session route to request notes if present */
     if (route) {
         apr_table_setn(r->notes, "session-sticky", sticky);
@@ -633,9 +641,16 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
         apr_table_setn(r->subprocess_env,
                        "BALANCER_SESSION_ROUTE", route);
     }
-    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                 "proxy: BALANCER (%s) worker (%s) rewritten to %s",
-                 (*balancer)->name, (*worker)->name, *url);
+    if (*worker) {
+        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                     "proxy: BALANCER (%s) worker (%s) rewritten to %s",
+                     (*balancer)->name, (*worker)->name, *url);
+    }
+    else {
+        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                     "proxy: BALANCER (%s) could not rewrite URL %s",
+                     (*balancer)->name, *url);
+    }
 
     return access_status;
 }

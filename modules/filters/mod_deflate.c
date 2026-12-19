@@ -997,13 +997,15 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
     }
 
     if (APR_BRIGADE_EMPTY(ctx->proc_bb)) {
-        rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
+        if (APR_BRIGADE_EMPTY(ctx->bb)) {
+            rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
 
-        if (rv != APR_SUCCESS) {
-            if (!APR_STATUS_IS_EAGAIN(rv)) {
-                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+            if (rv != APR_SUCCESS) {
+                if (!APR_STATUS_IS_EAGAIN(rv)) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                }
+                return rv;
             }
-            return rv;
         }
 
         for (bkt = APR_BRIGADE_FIRST(ctx->bb);
@@ -1024,7 +1026,8 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 apr_bucket *tmp_heap;
                 apr_bucket *processed, *next;
                 zRC = inflate(&(ctx->stream), Z_SYNC_FLUSH);
-                if (zRC != Z_OK) {
+                if (zRC != Z_OK && zRC != Z_BUF_ERROR &&
+                    zRC != Z_STREAM_END) {
                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                     ap_remove_input_filter(f);
                     return APR_EGENERAL;
@@ -1077,6 +1080,22 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 APR_BUCKET_REMOVE(bkt);
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
                 keep_input = 1;
+
+                /* The next call must not depend on transient input storage
+                 * owned by a lower filter. Save the remaining brigade using
+                 * the same bucket handling as the core input filters.
+                 */
+                {
+                    apr_bucket_brigade *saved_bb = NULL;
+                    rv = ap_save_brigade(f, &saved_bb, &ctx->bb, r->pool);
+                    if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
+                        apr_pool_cleanup_run(r->pool, ctx,
+                                             deflate_ctx_cleanup);
+                        ap_remove_input_filter(f);
+                        return rv;
+                    }
+                    ctx->bb = saved_bb;
+                }
                 break;
             }
 
@@ -1473,7 +1492,7 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
             /* flush the remaining data from the zlib buffers */
             zRC = flush_libz_buffer(ctx, c, f->c->bucket_alloc, inflate,
                                     Z_SYNC_FLUSH, UPDATE_CRC);
-            if (zRC != Z_OK) {
+            if (zRC != Z_OK && zRC != Z_STREAM_END) {
                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
             }
             if (!check_ratio(r, ctx, dc)) {

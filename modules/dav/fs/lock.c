@@ -654,13 +654,14 @@ static dav_error * dav_fs_load_lock_record(dav_lockdb *lockdb, apr_datum_t key,
     *direct = parsed_direct;
     *indirect = parsed_indirect;
 
-    if (expired_direct && key.dsize > 1 && key.dptr &&
+    if (expired_direct && *direct == NULL && *indirect == NULL && !lockdb->ro &&
+        key.dsize > 1 && key.dptr &&
         *key.dptr == DAV_TYPE_FNAME &&
         memchr(key.dptr + 1, '\0', key.dsize - 1)) {
         const char *fname = key.dptr + 1;
         apr_finfo_t finfo;
         apr_status_t rv = apr_stat(&finfo, fname, APR_FINFO_MIN | APR_FINFO_LINK, p);
-        if (rv != APR_SUCCESS && rv != APR_INCOMPLETE) {
+        if (APR_STATUS_IS_ENOENT(rv) || APR_STATUS_IS_ENOTDIR(rv)) {
             err = dav_fs_remove_locknull_member(p, fname, &buf);
             if (err) {
                 return err;
@@ -946,7 +947,8 @@ static dav_error * dav_fs_remove_locknull_member(apr_pool_t *p,
     if (fname != NULL) {
         if (fname == dirpath) {
             /* The resource is directly below the filesystem root. */
-            ++fname;
+            fname = apr_pstrdup(p, fname + 1);
+            dirpath[1] = '\0';
         }
         else {
             *fname++ = '\0';

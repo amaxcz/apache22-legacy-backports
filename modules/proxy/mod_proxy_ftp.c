@@ -913,6 +913,9 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
         connectport = r->parsed_uri.port;
         path = apr_pstrdup(p, r->parsed_uri.path);
     }
+    if (connectname == NULL || *connectname == '\0') {
+        return ap_proxyerror(r, HTTP_BAD_REQUEST, "URI has no hostname");
+    }
     if (connectport == 0) {
         connectport = apr_uri_port_of_scheme("ftp");
     }
@@ -1810,7 +1813,7 @@ static int proxy_ftp_handler(request_rec *r, proxy_worker *worker,
     r->status_line = "200 OK";
 
     apr_rfc822_date(dates, r->request_time);
-    apr_table_setn(r->headers_out, "Date", dates);
+    apr_table_set(r->headers_out, "Date", dates);
     apr_table_setn(r->headers_out, "Server", ap_get_server_banner());
 
     /* set content-type */

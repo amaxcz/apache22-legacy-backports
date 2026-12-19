@@ -39,6 +39,7 @@
 #include "util_script.h"
 #include "http_core.h"
 #include "mod_include.h"
+#include <limits.h>
 
 /* helper for Latin1 <-> entity encoding */
 #if APR_CHARSET_EBCDIC
@@ -551,7 +552,13 @@ static void decodehtml(char *s)
         /* is it numeric ? */
         if (s[1] == '#') {
             for (j = 2, val = 0; j < i && apr_isdigit(s[j]); j++) {
-                val = val * 10 + s[j] - '0';
+                int digit = s[j] - '0';
+                if (val > (INT_MAX - digit) / 10) {
+                    val = INT_MAX;
+                }
+                else {
+                    val = val * 10 + digit;
+                }
             }
             s += i;
             if (j < i || val <= 8 || (val >= 11 && val <= 31) ||
