@@ -111,15 +111,26 @@ local $/;
 my $source = <$in>;
 close $in or die "Cannot close $path: $!\n";
 
-my $marker = '# Load the packaged mod_ssl DSO before generated SSL directives.';
+my $marker = '# Register enabled package DSOs before generated test directives.';
 exit 0 if index($source, $marker) >= 0;
 
 my $needle = '    $self->get_httpd_static_modules;';
 my $replacement = <<'PATCHED';
     $self->get_httpd_static_modules;
-    # Load the packaged mod_ssl DSO before generated SSL directives.
-    if (-r '/etc/apache2/mods-available/ssl.load') {
-        $self->{modules}->{'mod_ssl.c'} = 1;
+    # Register enabled package DSOs before generated test directives.
+    if (-d '/etc/apache2/mods-enabled') {
+        for my $load_file (glob('/etc/apache2/mods-enabled/*.load')) {
+            open my $load, '<', $load_file or next;
+            while (my $line = <$load>) {
+                next unless $line =~ /^\s*LoadModule\s+\S+\s+(\S+)/;
+                my $name = basename($1);
+                $name =~ s/\.(s[ol]|dll)$/.c/;
+                $name =~ s/^lib/mod_/;
+                $name = $modname_alias{$name} if $modname_alias{$name};
+                $self->{modules}->{$name} = 1;
+            }
+            close $load;
+        }
         $self->preamble(Include => '/etc/apache2/mods-enabled/*.load');
     }
 PATCHED
