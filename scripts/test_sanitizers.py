@@ -288,14 +288,22 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
         output_dir = vg_dir if use_valgrind else profile_dir
         if os.path.lexists(output_dir):
             output_stat = os.stat(output_dir, follow_symlinks=False)
-            if not stat.S_ISDIR(output_stat.st_mode) or output_stat.st_uid != os.geteuid():
-                raise ValueError(f"profiler output directory must be owned by this user: {output_dir}")
+            if not stat.S_ISDIR(output_stat.st_mode) or output_stat.st_uid not in (
+                    os.geteuid(), www_data.pw_uid):
+                raise ValueError(
+                    f"profiler output directory must be owned by this user or www-data: {output_dir}"
+                )
             if output_stat.st_mode & 0o077:
                 raise ValueError(
                     f"profiler output directory must not be accessible to group/other: {output_dir}"
                 )
         else:
             os.makedirs(output_dir, mode=0o700)
+        # Prefork workers drop to www-data before the profilers write their
+        # per-process reports. Keep the directory private while giving that
+        # account ownership; root can still read and upload the artifacts.
+        if os.geteuid() == 0:
+            os.chown(output_dir, www_data.pw_uid, www_data.pw_gid)
     http_port = 18080
     https_port = 18443
     backend_port = 18081
@@ -971,6 +979,11 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             )
 
         httpd_bin = os.path.join(prefix, "bin/httpd")
+        httpd_realpath = os.path.realpath(httpd_bin)
+
+        def argv_identifies_httpd(argv):
+            return any(os.path.realpath(arg) == httpd_realpath for arg in argv)
+
         env = os.environ.copy()
         detect_leaks = 0 if (mpm == "itk" and not itk_same_user) else 1
         env["ASAN_OPTIONS"] = f"detect_leaks={detect_leaks}:abort_on_error=1:halt_on_error=1"
@@ -2060,8 +2073,8 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                         continue
                     with open(f"/proc/{pid}/cmdline", "rb") as cmdline_file:
                         child_argv = [arg for arg in cmdline_file.read().split(b"\0") if arg]
-                    if child_argv and os.path.realpath(
-                            child_argv[0].decode(errors="replace")) == os.path.realpath(httpd_bin):
+                    child_args = [arg.decode(errors="replace") for arg in child_argv]
+                    if child_args and argv_identifies_httpd(child_args):
                         old_generation.add(pid)
                 except (OSError, ValueError, IndexError):
                     continue
@@ -2078,7 +2091,7 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                     f"pidfile_pid={graceful_target_pid}, test_pid={os.getpid()}, "
                     f"test_ppid={os.getppid()}"
                 )
-            if not target_argv or os.path.realpath(target_argv[0]) != os.path.realpath(httpd_bin):
+            if not target_argv or not argv_identifies_httpd(target_argv):
                 raise AssertionError(
                     f"httpd PidFile does not identify the test server: "
                     f"pidfile_pid={graceful_target_pid}, argv={target_argv!r}"
@@ -2174,7 +2187,7 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                     f"pidfile_pid={stop_target_pid}, test_pid={os.getpid()}, "
                     f"test_ppid={os.getppid()}"
                 )
-            if not stop_argv or os.path.realpath(stop_argv[0]) != os.path.realpath(httpd_bin):
+            if not stop_argv or not argv_identifies_httpd(stop_argv):
                 raise AssertionError(
                     f"httpd PidFile does not identify the test server: "
                     f"pidfile_pid={stop_target_pid}, argv={stop_argv!r}"
