@@ -1,6 +1,6 @@
 # Required push/PR checks run focused regressions and the pinned Apache-Test suite under each
 # selected sanitizer. Manual inputs add independent O0/O2, Valgrind, Massif, Heaptrack, or
-# full-stack jobs. Only exact-input dependency trees are cached; test outcomes and profiles are not.
+# full-stack jobs. Dependencies are freshly built per run and passed only as same-run artifacts.
 name: Ubuntu 26.04 Compiler & Sanitizer Check
 
 on:
@@ -79,16 +79,8 @@ jobs:
           ref: ${{ steps.upstream.outputs.sha }} # upstream-tarballs
           path: tarballs
 
-      - name: Restore /opt static deps cache
-        id: cache-static
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: /opt/san-static
-          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
-
       - name: Build static pcre, zlib 1.4, openssl 1.1.1zh, and TSan APR/APR-util for Ubuntu 26.04
         id: build-static-deps
-        if: steps.cache-static.outputs.cache-hit != 'true'
         run: |
           set -e
           apt-get update
@@ -245,20 +237,32 @@ jobs:
       - name: Summarize sanitizer dependencies
         if: always()
         env:
-          CACHE_HIT: ${{ steps.cache-static.outputs.cache-hit }}
           BUILD_OUTCOME: ${{ steps.build-static-deps.outcome }}
         run: |
           {
             echo '## Sanitizer dependency preparation'
             echo "- Main revision: \`$GITHUB_SHA\`"
             echo "- Upstream tarball revision: \`$(git -C tarballs rev-parse HEAD 2>/dev/null || echo unavailable)\`"
-            if [ "$CACHE_HIT" = true ]; then
-              echo '- Static dependency tree: exact-key cache hit'
-            else
-              echo '- Static dependency tree: cache miss; rebuilding pinned dependencies'
-            fi
+            echo '- Static dependency tree: built from pinned inputs in this workflow run'
             echo "- Build outcome: \`${BUILD_OUTCOME:-not reached}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage freshly built sanitizer dependencies
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sanitizer-dependencies"
+          tar -C /opt -czf "$RUNNER_TEMP/sanitizer-dependencies/sanitizer-dependencies.tar.gz" san-static
+
+      - name: Upload freshly built sanitizer dependencies
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sanitizer-dependencies
+          path: ${{ runner.temp }}/sanitizer-dependencies/sanitizer-dependencies.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
 
   # The required sanitizer matrix runs the complete Apache-Test suite against every build.
   sanitizers:
@@ -361,11 +365,18 @@ jobs:
         if: matrix.id == 'gcc-asan-ubsan'
         run: bash repo/scripts/verify-patched-source.sh tarballs src
 
-      - name: Restore /opt/san-static cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Download freshly built sanitizer dependencies
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          path: /opt/san-static
-          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+          name: sanitizer-dependencies
+          path: ${{ runner.temp }}/sanitizer-dependencies
+      - name: Install freshly built sanitizer dependencies
+        run: |
+          set -euo pipefail
+          tar -C /opt -xzf "$RUNNER_TEMP/sanitizer-dependencies/sanitizer-dependencies.tar.gz"
+          test -s /opt/san-static/openssl/lib/libcrypto.a
+          test -r /opt/san-static/apr-asan/include/apr-1/apr.h
+          test -r /opt/san-static/apr-util-asan/include/apr-1/apu_version.h
 
       - name: Configure, build, and inspect warnings (${{ matrix.id }})
         id: compile
@@ -586,46 +597,20 @@ jobs:
           ref: ${{ steps.upstream.outputs.sha }}
           path: tarballs
 
-      - name: Restore shared sanitizer dependency cache
-        id: cache-san-static
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Download freshly built sanitizer dependencies
+        id: download-sanitizer-dependencies
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          path: /opt/san-static
-          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
-
-      - name: Restore patched Valgrind dependency cache
-        id: cache-deep-vg
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: /opt/deep-static/vg
-          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
-
-      - name: Validate restored Valgrind dependency tree
-        id: validate-deep-vg
+          name: sanitizer-dependencies
+          path: ${{ runner.temp }}/sanitizer-dependencies
+      - name: Install freshly built sanitizer dependencies
         run: |
           set -euo pipefail
-          APU_CONFIG=/opt/deep-static/vg/apr-util/bin/apu-1-config
-          valid=true
-          if [ -e "$APU_CONFIG" ]; then
-            stat -c 'Restored APR-util config tool: %A %a %s %n' "$APU_CONFIG"
-          else
-            echo "Restored APR-util config tool is absent: $APU_CONFIG"
-          fi
-          if [ ! -r "$APU_CONFIG" ] || [ "$(sh "$APU_CONFIG" --version 2>/dev/null || true)" != "1.4.1" ] || \
-             [ ! -r /opt/deep-static/vg/apr/include/apr-1/apr.h ] || \
-             [ ! -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h ] || \
-             [ ! -r /opt/deep-static/vg/expat/include/expat.h ] || \
-             [ ! -s /opt/deep-static/vg/apr/lib/libapr-1.a ] || \
-             [ ! -s /opt/deep-static/vg/apr-util/lib/libaprutil-1.a ] || \
-             [ ! -s /opt/deep-static/vg/expat/lib/libexpat.a ]; then
-            valid=false
-          fi
-          echo "valid=$valid" >> "$GITHUB_OUTPUT"
-          echo "Patched Valgrind dependency cache validation: $valid"
+          tar -C /opt -xzf "$RUNNER_TEMP/sanitizer-dependencies/sanitizer-dependencies.tar.gz"
+          test -s /opt/san-static/openssl/lib/libcrypto.a
 
       - name: Build patched Expat, APR pool-debug, and APR-util for Valgrind
         id: build-vg-deps
-        if: steps.validate-deep-vg.outputs.valid != 'true'
         run: |
           set -euo pipefail
           apt-get update
@@ -708,17 +693,15 @@ jobs:
         if: always()
         env:
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
-          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
-          VG_CACHE_HIT: ${{ steps.cache-deep-vg.outputs.cache-hit }}
-          VG_TREE_VALID: ${{ steps.validate-deep-vg.outputs.valid }}
+          SAN_DEPS_ARTIFACT: ${{ steps.download-sanitizer-dependencies.outcome }}
           BUILD_OUTCOME: ${{ steps.build-vg-deps.outcome }}
         run: |
           {
             echo '## Patched Valgrind dependencies'
             echo "- Upstream source: \`${UPSTREAM_SHA:-not resolved}\`"
             echo '- Apache sources: patched APR 1.4.6 with pool-debug=yes, APR-util 1.4.1, and Expat 2.11.0'
-            echo "- Shared sanitizer dependencies: \`${SAN_CACHE_HIT:-cache miss or unavailable}\`"
-            echo "- Patched Valgrind dependency cache: \`${VG_CACHE_HIT:-cache miss or unavailable}\`; required files valid: \`${VG_TREE_VALID:-not checked}\`"
+            echo "- Fresh sanitizer dependency artifact: \`${SAN_DEPS_ARTIFACT:-not available}\`"
+            echo '- Valgrind dependency build: fresh in this workflow run'
             echo "- Dependency build: \`${BUILD_OUTCOME:-not reached}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
