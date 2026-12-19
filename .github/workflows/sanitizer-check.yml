@@ -11,6 +11,16 @@ on:
         required: false
         type: boolean
         default: false
+      deep_check_lane:
+        description: "Select one deep-check lane, or run all three"
+        required: false
+        type: choice
+        options:
+          - all
+          - gcc-o0-asan-ubsan
+          - gcc-o2-asan-ubsan
+          - gcc-o0-valgrind
+        default: all
       massif_profile:
         description: "Run the manual Massif memory profile"
         required: false
@@ -727,7 +737,9 @@ jobs:
 
   # Additional O0/O2 ASan/UBSan and Valgrind profiles are manually selectable.
   deep-checks:
-    if: github.event_name == 'workflow_dispatch' && inputs.deep_checks == true
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.deep_checks == true &&
+      (inputs.deep_check_lane == 'all' || matrix.id == inputs.deep_check_lane)
     needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     timeout-minutes: 75
