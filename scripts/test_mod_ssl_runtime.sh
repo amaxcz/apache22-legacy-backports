@@ -181,40 +181,69 @@ request_tls13() {
   response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
     timeout 10 "$OPENSSL_CMD" s_client -quiet -tls1_3 -connect "127.0.0.1:$PORT" \
       -servername localhost -verify_hostname localhost -verify_return_error \
-      -CAfile "$WORK/server-ca.pem" 2>/dev/null || true)
-  printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
+      -CAfile "$WORK/server-ca.pem" 2>"$WORK/tls13-client.log" || true)
+  if ! printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'; then
+    echo "ERROR: TLS 1.3 handshake or HTTP response failed" >&2
+    cat "$WORK/tls13-client.log" >&2
+    printf '%s\n' "$response" | tail -n 40 >&2
+    return 1
+  fi
 }
 request_ecc_tls() {
-  local response fingerprint
-  response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
+  local fingerprint
+  printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
     timeout 10 "$OPENSSL_CMD" s_client -tls1_2 -showcerts \
       -cipher ECDHE-ECDSA-AES128-SHA -connect "127.0.0.1:$PORT" \
       -servername localhost -verify_hostname localhost -verify_return_error \
-      -CAfile "$WORK/server-ca.pem" > "$WORK/ecc-response.txt" 2>/dev/null || true)
-  response=$(cat "$WORK/ecc-response.txt")
+      -CAfile "$WORK/server-ca.pem" > "$WORK/ecc-response.txt" 2>"$WORK/ecc-client.log" || true
+  if ! grep -q -- '-----BEGIN CERTIFICATE-----' "$WORK/ecc-response.txt"; then
+    echo "ERROR: TLS 1.2 ECDSA request returned no certificate" >&2
+    cat "$WORK/ecc-client.log" "$WORK/ecc-response.txt" >&2
+    return 1
+  fi
   fingerprint=$(sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' \
-    "$WORK/ecc-response.txt" | "$OPENSSL_CMD" x509 -noout -fingerprint -sha256 | sed 's/.*=//')
+    "$WORK/ecc-response.txt" | "$OPENSSL_CMD" x509 -noout -fingerprint -sha256 | sed 's/.*=//') || {
+      echo "ERROR: Could not parse TLS 1.2 ECDSA certificate" >&2
+      cat "$WORK/ecc-client.log" "$WORK/ecc-response.txt" >&2
+      return 1
+    }
   [ "$fingerprint" = "$ECC_EXPECTED_FP" ] || {
     echo "ERROR: TLS 1.2 ECDSA served certificate fingerprint $fingerprint; expected $ECC_EXPECTED_FP" >&2
     return 1
   }
-  printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
+  if ! grep -q 'MODSSL_DSO_RUNTIME_OK' "$WORK/ecc-response.txt"; then
+    echo "ERROR: TLS 1.2 ECDSA request returned no expected HTTP body" >&2
+    cat "$WORK/ecc-client.log" "$WORK/ecc-response.txt" >&2
+    return 1
+  fi
 }
 request_rsa_tls() {
-  local response fingerprint
-  response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
+  local fingerprint
+  printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
     timeout 10 "$OPENSSL_CMD" s_client -tls1_2 -showcerts \
       -cipher ECDHE-RSA-AES128-SHA -connect "127.0.0.1:$PORT" \
       -servername localhost -verify_hostname localhost -verify_return_error \
-      -CAfile "$WORK/server-ca.pem" > "$WORK/rsa-response.txt" 2>/dev/null || true)
-  response=$(cat "$WORK/rsa-response.txt")
+      -CAfile "$WORK/server-ca.pem" > "$WORK/rsa-response.txt" 2>"$WORK/rsa-client.log" || true
+  if ! grep -q -- '-----BEGIN CERTIFICATE-----' "$WORK/rsa-response.txt"; then
+    echo "ERROR: TLS 1.2 RSA request returned no certificate" >&2
+    cat "$WORK/rsa-client.log" "$WORK/rsa-response.txt" >&2
+    return 1
+  fi
   fingerprint=$(sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' \
-    "$WORK/rsa-response.txt" | "$OPENSSL_CMD" x509 -noout -fingerprint -sha256 | sed 's/.*=//')
+    "$WORK/rsa-response.txt" | "$OPENSSL_CMD" x509 -noout -fingerprint -sha256 | sed 's/.*=//') || {
+      echo "ERROR: Could not parse TLS 1.2 RSA certificate" >&2
+      cat "$WORK/rsa-client.log" "$WORK/rsa-response.txt" >&2
+      return 1
+    }
   [ "$fingerprint" = "$RSA_EXPECTED_FP" ] || {
     echo "ERROR: TLS 1.2 RSA served certificate fingerprint $fingerprint; expected $RSA_EXPECTED_FP" >&2
     return 1
   }
-  printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
+  if ! grep -q 'MODSSL_DSO_RUNTIME_OK' "$WORK/rsa-response.txt"; then
+    echo "ERROR: TLS 1.2 RSA request returned no expected HTTP body" >&2
+    cat "$WORK/rsa-client.log" "$WORK/rsa-response.txt" >&2
+    return 1
+  fi
 }
 wait_ready() {
   local i
@@ -233,8 +262,11 @@ wait_ready
 RSA_EXPECTED_FP=$(certificate_fingerprint "$WORK/server-rsa.crt")
 ECC_EXPECTED_FP=$(certificate_fingerprint "$WORK/server-ecc.crt")
 for _ in 1 2 3 4; do request_tls; done
+echo "[mod_ssl] Checking TLS 1.3"
 request_tls13
+echo "[mod_ssl] Checking TLS 1.2 RSA certificate selection"
 request_rsa_tls
+echo "[mod_ssl] Checking TLS 1.2 ECDSA certificate selection"
 request_ecc_tls
 python - "$HTTP_PORT" <<'PY'
 import sys, urllib2
