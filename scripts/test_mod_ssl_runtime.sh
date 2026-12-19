@@ -187,7 +187,7 @@ request_tls13() {
 request_ecc_tls() {
   local response fingerprint
   response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
-    timeout 10 "$OPENSSL_CMD" s_client -showcerts \
+    timeout 10 "$OPENSSL_CMD" s_client -tls1_2 -showcerts \
       -cipher ECDHE-ECDSA-AES128-SHA -connect "127.0.0.1:$PORT" \
       -servername localhost -verify_hostname localhost -verify_return_error \
       -CAfile "$WORK/server-ca.pem" > "$WORK/ecc-response.txt" 2>/dev/null || true)
@@ -203,7 +203,7 @@ request_ecc_tls() {
 request_rsa_tls() {
   local response fingerprint
   response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
-    timeout 10 "$OPENSSL_CMD" s_client -showcerts \
+    timeout 10 "$OPENSSL_CMD" s_client -tls1_2 -showcerts \
       -cipher ECDHE-RSA-AES128-SHA -connect "127.0.0.1:$PORT" \
       -servername localhost -verify_hostname localhost -verify_return_error \
       -CAfile "$WORK/server-ca.pem" > "$WORK/rsa-response.txt" 2>/dev/null || true)
