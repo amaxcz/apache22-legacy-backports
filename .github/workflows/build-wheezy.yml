@@ -1,7 +1,6 @@
 # Builds the complete Debian 7 Wheezy package set from the pinned source and tarball revisions.
-# Pushes and pull requests run the normal path; workflow_dispatch with clean_cache=true forces
-# a cold Stage 1 bootstrap. Stage 1 is the only cached work. The final artifact contains the
-# built packages after package metadata, ABI, linker, MPM, and HTTP/HTTPS checks.
+# Every run bootstraps the Wheezy chroot and rebuilds Stage 1 from the pinned inputs. The final
+# artifact contains the built packages after package metadata, ABI, linker, MPM, and HTTP/HTTPS checks.
 name: Build Wheezy Packages (debootstrap)
 
 on:
@@ -25,12 +24,6 @@ on:
       - .github/workflows/sanitizer-check.yml
       - .github/workflows/publish-pages.yml
   workflow_dispatch:
-    inputs:
-      clean_cache:
-        description: "Bypass stage-1 cache and rebuild Wheezy chroot + static libraries from scratch"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -74,7 +67,7 @@ jobs:
           stamp=$(date -u -d "@$commit_epoch" +%Y%m%d.%H%M)
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
-      # Resolve the source archive snapshot used by both the cache key and the package build.
+      # Resolve the source archive snapshot used by the package build.
       - name: Read pinned upstream tarballs revision
         id: upstream
         run: |
@@ -90,25 +83,6 @@ jobs:
           persist-credentials: false
           ref: ${{ steps.upstream.outputs.sha }} # upstream-tarballs
           path: tarballs
-
-      - name: Compute stage-1 cache key
-        id: stage1-key
-        run: |
-          {
-            cat tarballs/SHA256SUMS
-            sha256sum repo/scripts/serve_legacy_archive.py
-            sha256sum repo/patches/expat/* repo/patches/openssl/* repo/scripts/build_wheezy.sh repo/.github/workflows/build-wheezy.yml
-          } | sha256sum | awk '{print "hash=" $1}' >> "$GITHUB_OUTPUT"
-
-      # Reuse only an exact-input cache. clean_cache=true intentionally bypasses it.
-      - name: Restore Wheezy chroot + static libraries cache
-        id: cache-stage1
-        if: inputs.clean_cache != true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            cache/wheezy-stage1.tar.gz
-          key: wheezy-trusted-stage1-${{ steps.stage1-key.outputs.hash }}
 
       # Phase 2: validate the archived Debian repository before debootstrap uses it.
       - name: Verify the historical archive and start the local APT service
@@ -130,9 +104,8 @@ jobs:
           cat "$RUNNER_TEMP/archive.log"
           exit 1
 
-      # Phase 3: build or restore only the toolchain/static-library Stage 1 environment.
-      - name: Bootstrap Wheezy and build stage 1 (static libraries) on cache miss
-        if: steps.cache-stage1.outputs.cache-hit != 'true'
+      # Phase 3: create a clean Wheezy chroot and build its static libraries from source.
+      - name: Bootstrap Wheezy and build stage 1 (static libraries)
         run: |
           sudo mkdir -p /srv/wheezy
           sudo debootstrap --arch=amd64 --variant=buildd --force-check-gpg \
@@ -174,26 +147,6 @@ jobs:
 
           sudo umount /srv/wheezy/build/dist /srv/wheezy/build/tarballs /srv/wheezy/build/repo
           sudo umount /srv/wheezy/dev/pts /srv/wheezy/dev /srv/wheezy/sys /srv/wheezy/proc
-          mkdir -p cache
-          sudo tar -czf cache/wheezy-stage1.tar.gz --exclude='./tmp/build' --exclude='./var/cache/apt/archives/*.deb' -C /srv/wheezy .
-          sudo chown "$(id -u):$(id -g)" cache/wheezy-stage1.tar.gz
-
-      - name: Save Wheezy stage-1 cache
-        if: inputs.clean_cache != true && steps.cache-stage1.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            cache/wheezy-stage1.tar.gz
-          key: wheezy-trusted-stage1-${{ steps.stage1-key.outputs.hash }}
-
-      - name: Restore Wheezy chroot from stage-1 cache
-        if: steps.cache-stage1.outputs.cache-hit == 'true'
-        run: |
-          sudo mkdir -p /srv/wheezy
-          sudo tar -xzf cache/wheezy-stage1.tar.gz -C /srv/wheezy
-          sudo install -m 0644 "$RUNNER_TEMP/archive.gpg" /srv/wheezy/etc/apt/trusted.gpg
-          sudo chroot /srv/wheezy apt-get update
-
       # Phase 4: build APR, APR-util, Apache and mod_rpaf, then run package/runtime checks.
       - name: Build and verify apache2 in Wheezy chroot
         id: build-packages
@@ -247,24 +200,16 @@ jobs:
         env:
           PACKAGE_STAMP: ${{ steps.package-stamp.outputs.stamp }}
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
-          CACHE_HIT: ${{ steps.cache-stage1.outputs.cache-hit }}
           BUILD_OUTCOME: ${{ steps.build-packages.outcome }}
           ARTIFACT_OUTCOME: ${{ steps.upload-packages.outcome }}
           APACHE_TEST_OUTCOME: ${{ steps.production-apache-test.outcome }}
-          CLEAN_CACHE: ${{ inputs.clean_cache }}
         run: |
           {
             echo '## Wheezy package build'
             echo "- Main revision: \`$GITHUB_SHA\`"
             echo "- Package version stamp (UTC): \`${PACKAGE_STAMP:-unavailable}\`"
             echo "- Upstream tarballs revision: \`${UPSTREAM_SHA:-unavailable}\`"
-            if [ "$CLEAN_CACHE" = true ]; then
-              echo '- Stage 1: forced cold rebuild'
-            elif [ "$CACHE_HIT" = true ]; then
-              echo '- Stage 1: exact-key cache hit'
-            else
-              echo '- Stage 1: cache miss; rebuilt from pinned inputs'
-            fi
+            echo '- Stage 1: fresh chroot and static-library build from pinned inputs'
             echo "- Package build and runtime verification: \`${BUILD_OUTCOME:-not reached}\`"
             echo "- Apache-Test against installed production package: \`${APACHE_TEST_OUTCOME:-not reached}\`"
             echo "- Package artifact upload: \`${ARTIFACT_OUTCOME:-not reached}\` (\`wheezy-amd64-debs\`)"
