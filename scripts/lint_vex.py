@@ -152,6 +152,28 @@ def main() -> int:
     if "len(expat_backports_list)" not in apt_repo:
         errors.append("apt_repo.py Expat PR count is not derived from patches/expat/series")
 
+    sanitizer_workflow = (ROOT / ".github" / "workflows" / "sanitizer-check.yml").read_text(encoding="utf-8")
+    matrix_match = re.search(
+        r"^  sanitizers:\n(?P<job>.*?)(?=^  [A-Za-z0-9_-]+:\n)",
+        sanitizer_workflow,
+        re.MULTILINE | re.DOTALL,
+    )
+    matrix_profiles = re.findall(
+        r"^\s+- id: ([A-Za-z0-9_-]+)$", matrix_match.group("job"), re.MULTILINE
+    ) if matrix_match else []
+    expected_profiles = {
+        "gcc-asan-ubsan", "gcc-asan-ubsan-itk", "clang-asan-ubsan",
+        "clang-asan-ubsan-worker", "clang-asan-ubsan-event",
+        "clang-tsan-worker", "clang-tsan-event",
+    }
+    if set(matrix_profiles) != expected_profiles or len(matrix_profiles) != 7:
+        errors.append("sanitizer-check.yml base sanitizer matrix does not match the documented seven profiles")
+    if "Sanitizer matrix (7 profiles" not in apt_repo or "Sanitizer matrix (7 profiles" not in readme:
+        errors.append("README.md and apt_repo.py must document the seven sanitizer profiles")
+    for profile in expected_profiles:
+        if profile not in sanitizer_workflow:
+            errors.append(f"sanitizer-check.yml is missing documented sanitizer profile {profile}")
+
     releases = (ROOT / ".github" / "workflows" / "publish-releases.yml").read_text(encoding="utf-8")
     if "expat_backports=$(grep -c -- '-CVE-' patches/expat/series)" not in releases or "(+${expat_backports} PRs)" not in releases:
         errors.append("publish-releases.yml Expat PR count is not derived from patches/expat/series")

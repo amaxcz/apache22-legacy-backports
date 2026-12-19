@@ -1,0 +1,75 @@
+# Fast checks for documentation, release metadata, patch manifests, and workflow syntax.
+# These checks remain active when package and sanitizer workflows ignore text-only changes.
+name: Repository Consistency Checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - apt_repo.py
+      - security.csv
+      - upstream-tarballs.sha
+      - patches/**
+      - packaging/**
+      - security/**
+      - scripts/lint_vex.py
+      - .github/workflows/**
+  pull_request:
+    paths:
+      - README.md
+      - apt_repo.py
+      - security.csv
+      - upstream-tarballs.sha
+      - patches/**
+      - packaging/**
+      - security/**
+      - scripts/lint_vex.py
+      - .github/workflows/**
+
+permissions:
+  contents: read
+
+jobs:
+  repository-consistency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the proposed revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install YAML parser
+        run: python3 -m pip install --disable-pip-version-check pyyaml
+
+      - name: Check workflow YAML and job dependencies
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import yaml
+
+          root = pathlib.Path(".github/workflows")
+          errors = []
+          for path in sorted(root.glob("*.yml")):
+              try:
+                  data = yaml.safe_load(path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  errors.append(f"{path}: YAML parse error: {exc}")
+                  continue
+              jobs = data.get("jobs", {}) if isinstance(data, dict) else {}
+              names = set(jobs)
+              for name, job in jobs.items():
+                  needs = job.get("needs", []) if isinstance(job, dict) else []
+                  if isinstance(needs, str):
+                      needs = [needs]
+                  for dependency in needs:
+                      if dependency not in names:
+                          errors.append(f"{path}: job {name} needs unknown job {dependency}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print(f"Workflow YAML and job dependencies passed: {len(list(root.glob('*.yml')))} files")
+          PY
+
+      - name: Check security records, patch series, and documentation counts
+        run: python3 scripts/lint_vex.py

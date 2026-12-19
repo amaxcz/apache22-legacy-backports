@@ -54,6 +54,7 @@ jobs:
           PRECISE_RUN: ${{ inputs.precise_run_id }}
           ALLOW_RELEASE_FALLBACK: ${{ github.event_name == 'schedule' || inputs.reuse_published_packages }}
           ALLOW_MISSING_SANITIZER: ${{ inputs.skip_sanitizer }}
+          REUSE_PUBLISHED_PACKAGES: ${{ inputs.reuse_published_packages }}
         run: scripts/download-release-builds.sh
 
       - name: Record the two build runs selected for this publication
@@ -63,6 +64,7 @@ jobs:
           path: |
             debs/*.run-id
             debs/sanitizer.status
+            debs/publication.mode
           if-no-files-found: error
 
       - name: Generate and GPG-sign multi-suite APT repository
@@ -119,7 +121,7 @@ jobs:
             echo '## APT repository publication'
             echo "- Main revision: \`$GITHUB_SHA\`"
             echo "- Build selection and same-SHA sanitizer gate: \`${DOWNLOAD_OUTCOME:-not reached}\`"
-            for record in debs/wheezy.run-id debs/precise.run-id debs/sanitizer.status; do
+            for record in debs/wheezy.run-id debs/precise.run-id debs/sanitizer.status debs/publication.mode; do
               if [ -f "$record" ]; then echo "- \`$record\`: \`$(cat "$record")\`"; fi
             done
             echo "- Explicit sanitizer skip input: \`${SANITIZER_SKIP:-false}\`"

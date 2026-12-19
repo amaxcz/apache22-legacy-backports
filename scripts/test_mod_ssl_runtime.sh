@@ -6,8 +6,8 @@ set -euo pipefail
 HTTPD=${1:?usage: test_mod_ssl_runtime.sh /path/to/apache2 /path/to/mod_ssl.so}
 MODSSL=${2:?usage: test_mod_ssl_runtime.sh /path/to/apache2 /path/to/mod_ssl.so}
 MODAUTHZ=${3:-/usr/lib/apache2/modules/mod_authz_host.so}
+OPENSSL_CMD=${4:-${APACHE_TEST_OPENSSL_CMD:-openssl}}
 MODULE_DIR=$(dirname "$MODSSL")
-OPENSSL_CMD=${APACHE_TEST_OPENSSL_CMD:-openssl}
 KEEP_WORK=${KEEP_WORK:-0}
 WORK=$(mktemp -d /tmp/apache2-modssl-live.XXXXXX)
 PORT=18089
@@ -143,14 +143,52 @@ echo "[mod_ssl] Starting live HTTPS server with MaxRequestsPerChild=2"
 request_tls() {
   local response
   response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
-    timeout 10 openssl s_client -quiet -connect "127.0.0.1:$PORT" -CAfile "$WORK/server-ca.pem" 2>/dev/null || true)
+    timeout 10 "$OPENSSL_CMD" s_client -quiet -connect "127.0.0.1:$PORT" \
+      -servername localhost -verify_hostname localhost -verify_return_error \
+      -CAfile "$WORK/server-ca.pem" 2>/dev/null || true)
+  printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
+}
+certificate_fingerprint() {
+  "$OPENSSL_CMD" x509 -in "$1" -noout -fingerprint -sha256 | sed 's/.*=//'
+}
+request_tls13() {
+  local response
+  response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
+    timeout 10 "$OPENSSL_CMD" s_client -quiet -tls1_3 -connect "127.0.0.1:$PORT" \
+      -servername localhost -verify_hostname localhost -verify_return_error \
+      -CAfile "$WORK/server-ca.pem" 2>/dev/null || true)
   printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
 }
 request_ecc_tls() {
-  local response
+  local response fingerprint
   response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
-    timeout 10 openssl s_client -quiet -cipher ECDHE-ECDSA-AES128-SHA \
-      -connect "127.0.0.1:$PORT" -CAfile "$WORK/server-ca.pem" 2>/dev/null || true)
+    timeout 10 "$OPENSSL_CMD" s_client -quiet -showcerts \
+      -cipher ECDHE-ECDSA-AES128-SHA -connect "127.0.0.1:$PORT" \
+      -servername localhost -verify_hostname localhost -verify_return_error \
+      -CAfile "$WORK/server-ca.pem" > "$WORK/ecc-response.txt" 2>/dev/null || true)
+  response=$(cat "$WORK/ecc-response.txt")
+  fingerprint=$(sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' \
+    "$WORK/ecc-response.txt" | "$OPENSSL_CMD" x509 -noout -fingerprint -sha256 | sed 's/.*=//')
+  [ "$fingerprint" = "$ECC_EXPECTED_FP" ] || {
+    echo "ERROR: TLS 1.2 ECDSA served certificate fingerprint $fingerprint; expected $ECC_EXPECTED_FP" >&2
+    return 1
+  }
+  printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
+}
+request_rsa_tls() {
+  local response fingerprint
+  response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
+    timeout 10 "$OPENSSL_CMD" s_client -quiet -showcerts \
+      -cipher ECDHE-RSA-AES128-SHA -connect "127.0.0.1:$PORT" \
+      -servername localhost -verify_hostname localhost -verify_return_error \
+      -CAfile "$WORK/server-ca.pem" > "$WORK/rsa-response.txt" 2>/dev/null || true)
+  response=$(cat "$WORK/rsa-response.txt")
+  fingerprint=$(sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' \
+    "$WORK/rsa-response.txt" | "$OPENSSL_CMD" x509 -noout -fingerprint -sha256 | sed 's/.*=//')
+  [ "$fingerprint" = "$RSA_EXPECTED_FP" ] || {
+    echo "ERROR: TLS 1.2 RSA served certificate fingerprint $fingerprint; expected $RSA_EXPECTED_FP" >&2
+    return 1
+  }
   printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
 }
 wait_ready() {
@@ -165,7 +203,11 @@ wait_ready() {
 }
 
 wait_ready
+RSA_EXPECTED_FP=$(certificate_fingerprint "$WORK/server-rsa.crt")
+ECC_EXPECTED_FP=$(certificate_fingerprint "$WORK/server-ecc.crt")
 for _ in 1 2 3 4; do request_tls; done
+request_tls13
+request_rsa_tls
 request_ecc_tls
 python - "$HTTP_PORT" <<'PY'
 import sys, urllib2
@@ -184,12 +226,25 @@ wait_ready
 MASTER_PID=$(cat "$PIDFILE")
 cat "/proc/$MASTER_PID/maps" > "$WORK/mod_ssl-maps.after-graceful-1"
 for _ in 1 2 3 4; do request_tls; done
+request_rsa_tls
 request_ecc_tls
+echo "[mod_ssl] Replacing the ECC certificate while reusing its unchanged encrypted key"
+sleep 1
+rotation_serial=$((RANDOM + 1))
+"$OPENSSL_CMD" req -new -x509 -days 1 -set_serial "$rotation_serial" \
+  -subj "/CN=localhost/serialNumber=rotation-$rotation_serial" \
+  -key "$WORK/server-ecc.key" -passin pass:audit-ecc-pass \
+  -out "$WORK/server-ecc.next.crt" >/dev/null 2>&1
+mv "$WORK/server-ecc.next.crt" "$WORK/server-ecc.crt"
+ECC_EXPECTED_FP=$(certificate_fingerprint "$WORK/server-ecc.crt")
+cat "$WORK/server-rsa.crt" "$WORK/server-ecc.crt" > "$WORK/server-ca.pem"
 "$HTTPD" -f "$WORK/httpd.conf" -k graceful
 wait_ready
 MASTER_PID=$(cat "$PIDFILE")
 cat "/proc/$MASTER_PID/maps" > "$WORK/mod_ssl-maps.after-graceful-2"
 for _ in 1 2 3 4; do request_tls; done
+request_rsa_tls
+request_ecc_tls
 if ! grep -q 'reusing existing RSA private key on restart' "$WORK/error.log"; then
   echo "ERROR: encrypted RSA key was not reused after graceful" >&2
   cat "$WORK/error.log" >&2

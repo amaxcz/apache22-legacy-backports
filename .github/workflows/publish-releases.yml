@@ -34,8 +34,85 @@ permissions:
   actions: read
 
 jobs:
-  publish-releases:
+  publication-mode:
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      site_only: ${{ steps.direct-mode.outputs.site_only || steps.mode.outputs.site_only }}
+    steps:
+      - name: Mark a directly requested release as a package release
+        if: github.event_name == 'workflow_dispatch'
+        run: echo 'site_only=false' >> "$GITHUB_OUTPUT"
+        id: direct-mode
+
+      - name: Validate the parent Pages run and read publication mode
+        if: github.event_name == 'workflow_run'
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_RUN: ${{ github.event.workflow_run.id }}
+          PAGES_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PAGES_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          gh run download "$PAGES_RUN" -R "$GITHUB_REPOSITORY" \
+            -n "package-builds-$PAGES_ATTEMPT" -D "$RUNNER_TEMP/package-builds"
+          parent=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN" \
+            --jq '[.event, .head_branch, .head_sha, (.run_attempt|tostring), .conclusion] | @tsv')
+          IFS=$'\t' read -r parent_event parent_branch parent_sha parent_attempt parent_conclusion <<< "$parent"
+          [[ "$parent_event" == workflow_dispatch && "$parent_branch" == main &&
+             "$parent_sha" == "$PAGES_SHA" && "$parent_attempt" == "$PAGES_ATTEMPT" &&
+             "$parent_conclusion" == success ]] || {
+            echo "Package-build artifact came from an unexpected Pages workflow run." >&2
+            exit 1
+          }
+
+          mode=release
+          if [[ -f "$RUNNER_TEMP/package-builds/publication.mode" ]]; then
+            mode=$(cat "$RUNNER_TEMP/package-builds/publication.mode")
+          fi
+          [[ "$mode" == release || "$mode" == site-only ]] || {
+            echo "Invalid publication mode: $mode" >&2
+            exit 1
+          }
+          sanitizer_status=$(cat "$RUNNER_TEMP/package-builds/sanitizer.status")
+          if [[ "$mode" == site-only ]]; then
+            [[ "$sanitizer_status" == site-only ]] || {
+              echo "Site-only mode has inconsistent sanitizer metadata." >&2
+              exit 1
+            }
+            for suite in wheezy precise; do
+              tag=$(cat "$RUNNER_TEMP/package-builds/$suite.run-id")
+              [[ "$tag" =~ ^release:${suite}-[A-Za-z0-9.+-]+$ ]] || {
+                echo "Site-only mode requires one published release tag for $suite." >&2
+                exit 1
+              }
+            done
+            echo 'site_only=true' >> "$GITHUB_OUTPUT"
+          else
+            [[ "$sanitizer_status" =~ ^passed:[0-9]+$ ||
+               "$sanitizer_status" == scheduled-fallback ||
+               "$sanitizer_status" == skipped-manual ]] || {
+              echo "Invalid or non-publishable sanitizer status: $sanitizer_status" >&2
+              exit 1
+            }
+            [[ -s "$RUNNER_TEMP/package-builds/wheezy.run-id" &&
+               -s "$RUNNER_TEMP/package-builds/precise.run-id" ]] || {
+              echo "Release mode is missing one or more build run records." >&2
+              exit 1
+            }
+            echo 'site_only=false' >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo '## Validated publication mode'
+            echo "- Mode: \`$mode\`"
+            echo "- Sanitizer metadata: \`$sanitizer_status\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-releases:
+    needs: publication-mode
+    if: needs.publication-mode.outputs.site_only != 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'schedule'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -81,9 +158,21 @@ jobs:
               }
               ALLOW_MISSING_SANITIZER=true
               export ALLOW_MISSING_SANITIZER
+            elif [[ "$sanitizer_status" == scheduled-fallback &&
+                    "$WHEEZY_RUN" == release:* && "$PRECISE_RUN" == release:* ]]; then
+              ALLOW_RELEASE_FALLBACK=true
+              export ALLOW_RELEASE_FALLBACK
             else
               echo "Invalid or non-publishable sanitizer status: $sanitizer_status" >&2
               exit 1
+            fi
+            if [[ "$WHEEZY_RUN" == release:* || "$PRECISE_RUN" == release:* ]]; then
+              [[ "$WHEEZY_RUN" == release:* && "$PRECISE_RUN" == release:* ]] || {
+                echo "Published package fallback metadata must contain both suites." >&2
+                exit 1
+              }
+              ALLOW_RELEASE_FALLBACK=true
+              export ALLOW_RELEASE_FALLBACK
             fi
             export WHEEZY_RUN PRECISE_RUN
             : "${WHEEZY_RUN:?}" "${PRECISE_RUN:?}"
@@ -165,7 +254,7 @@ jobs:
             echo '## Distribution releases'
             echo "- Publishing checkout revision: \`$(git rev-parse HEAD 2>/dev/null || echo unavailable)\`"
             echo "- Build selection and sanitizer gate: \`${DOWNLOAD_OUTCOME:-not reached}\`"
-            for record in debs/wheezy.run-id debs/precise.run-id debs/sanitizer.status; do
+            for record in debs/wheezy.run-id debs/precise.run-id debs/sanitizer.status debs/publication.mode; do
               if [ -f "$record" ]; then echo "- \`$record\`: \`$(cat "$record")\`"; fi
             done
             echo "- Explicit sanitizer skip input: \`${SANITIZER_SKIP:-false}\`"
@@ -174,6 +263,7 @@ jobs:
 
   publish-patched-source:
     needs: publish-releases
+    if: needs.publish-releases.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

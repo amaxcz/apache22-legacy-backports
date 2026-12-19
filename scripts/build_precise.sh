@@ -385,7 +385,8 @@ EOF
   rm -f "$DSO_SSL_CONF"
 
   echo "=== Live shared mod_ssl HTTPS/graceful/worker-recycling regression in Precise chroot ==="
-  bash "$REPO_DIR/scripts/test_mod_ssl_runtime.sh" "$BIN" "$MODSSL"
+  bash "$REPO_DIR/scripts/test_mod_ssl_runtime.sh" "$BIN" "$MODSSL" \
+    /usr/lib/apache2/modules/mod_authz_host.so /opt/openssl-static/bin/openssl
 
   echo "=== htcacheclean cron user-selection regression in Precise chroot ==="
   bash "$REPO_DIR/scripts/test_htcacheclean_cron.sh"

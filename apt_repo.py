@@ -410,11 +410,15 @@ def _render_index_html(
         '<p>The patched Apache 2.2 source passes the complete pinned Apache-Test suite under every compiler and diagnostic profile used by the project. '
         'Each profile runs the same suite independently against its own Apache build; the suite is not reduced or replaced between profiles. '
         'The project-specific regression tests in <code>scripts/test_sanitizers.py</code> also run with each profile.</p>'
-        '<p>Sanitizer matrix (5 profiles, <strong>6,856 Apache-Test checks</strong> per profile):</p>'
+        '<p>Sanitizer matrix (7 profiles, <strong>6,856 Apache-Test checks</strong> per profile):</p>'
         '<ul>'
-        '<li>GCC ASan/UBSan with LeakSanitizer, using <code>prefork</code> and <code>itk</code></li>'
+        '<li>GCC ASan/UBSan with LeakSanitizer, using <code>prefork</code></li>'
+        '<li>GCC ASan/UBSan with LeakSanitizer, using <code>itk</code></li>'
         '<li>Clang ASan/UBSan with LeakSanitizer, using <code>prefork</code></li>'
-        '<li>Clang TSan, using <code>worker</code> and <code>event</code></li>'
+        '<li>Clang ASan/UBSan with LeakSanitizer, using <code>worker</code></li>'
+        '<li>Clang ASan/UBSan with LeakSanitizer, using <code>event</code></li>'
+        '<li>Clang TSan, using <code>worker</code></li>'
+        '<li>Clang TSan, using <code>event</code></li>'
         '</ul>'
         '<p>Additional diagnostic and profiling builds (each running the same complete Apache-Test suite):</p>'
         '<ul>'
@@ -423,7 +427,9 @@ def _render_index_html(
         '<li>Valgrind Massif and Heaptrack memory profiling, each using <code>prefork</code></li>'
         '<li>Full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using <code>prefork</code></li>'
         '</ul>'
-        '<p>The Wheezy and Precise package workflows also perform package build and runtime verification. '
+        '<p>Separately, the Wheezy and Precise workflows build and verify the actual packages in their target chroots with the legacy distribution toolchains. '
+        'They check ABI and ELF properties, test configuration for all four packaged MPMs, exercise HTTP through each MPM, and run live shared-<code>mod_ssl</code> TLS, graceful-restart, and worker-recycling checks. '
+        'These package checks are not Apache-Test runs. '
         f'<a href="{html.escape(apache_test_docs_url, quote=True)}">Apache-Test harness notes</a></p>'
     )
 
@@ -551,6 +557,8 @@ def _render_index_html(
         "<p>APT 0.8/0.9 on Wheezy and Precise does not support <code>signed-by=</code> or modern TLS 1.2+ endpoints out of the box. "
         "Download the archive keyring over plain HTTP, verify its pinned SHA-256 checksum, and rely on the RSA-4096 <code>Release</code> signature "
         "(if your host has <code>apt-transport-https</code> and updated CA roots, you may switch the <code>deb</code> URL to <code>https://</code>):</p>\n"
+        '<p>Optional APT preferences for limiting which packages this repository supplies are described in the '
+        '<a href="https://github.com/amaxcz/apache22-legacy-backports/blob/main/README.md#optional-restrict-repository-scope-with-apt-pinning">APT pinning instructions</a>.</p>\n'
         '<h3>Deployment notes</h3>\n'
         '<p>For public-facing TLS, place a maintained reverse proxy in front of Apache 2.2 and keep the legacy server on a private interface; see <a href="https://github.com/amaxcz/nginx-legacy-backports">nginx-legacy-backports</a>. '
         'Legacy APT clients that need HTTPS may use <a href="https://github.com/amaxcz/ca-certificates-legacy-backports">ca-certificates-legacy-backports</a>.</p>\n'

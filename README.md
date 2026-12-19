@@ -150,7 +150,7 @@ Pin-Priority: 600
 ### Verify Your Installation
 
 ```bash
-apt-cache policy apache2 libaprutil1
+apt-cache policy apache2 libapr1 libaprutil1
 apache2 -v
 apache2ctl -t
 ```
@@ -215,9 +215,13 @@ The patched Apache 2.2 source is checked with the complete pinned Apache-Test su
 
 Sanitizer matrix (7 profiles; the recorded suite has **6,856 Apache-Test checks** per profile):
 
-- GCC ASan/UBSan with LeakSanitizer, using `prefork` and `itk`;
-- Clang ASan/UBSan with LeakSanitizer, using `prefork`, `worker`, and `event`;
-- Clang TSan, using `worker` and `event`.
+- GCC ASan/UBSan with LeakSanitizer, using `prefork`;
+- GCC ASan/UBSan with LeakSanitizer, using `itk`;
+- Clang ASan/UBSan with LeakSanitizer, using `prefork`;
+- Clang ASan/UBSan with LeakSanitizer, using `worker`;
+- Clang ASan/UBSan with LeakSanitizer, using `event`;
+- Clang TSan, using `worker`;
+- Clang TSan, using `event`.
 
 Additional diagnostic and profiling builds (each running the same complete Apache-Test suite):
 
@@ -226,13 +230,13 @@ Additional diagnostic and profiling builds (each running the same complete Apach
 - Valgrind Massif and Heaptrack memory profiling, each using `prefork`;
 - full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using `prefork`.
 
-The Wheezy and Precise package workflows also perform package build and runtime verification.
+Separately, the Wheezy and Precise workflows build and verify the actual packages in their target chroots with the legacy distribution toolchains. They check ABI and ELF properties, run configuration checks for all four packaged MPMs, exercise HTTP through each MPM, and run the live shared-`mod_ssl` TLS, graceful-restart, and worker-recycling checks. These package checks are not Apache-Test runs.
 
 See the [sanitizer workflow](.github/workflows/sanitizer-check.yml) and [Apache-Test harness notes](docs/apache-test-harness.md).
 
 ## Patch Coverage and Documentation
 
-- `patches/apache2/` contains **173 patches** in [series](patches/apache2/series). CVE backports are listed in [security.csv](security.csv). General hardening is organized by subsystem. Follow-up fixes cover malformed SHMCB indexes, bounded RewriteMap program I/O and expression scans, imagemap coordinate parsing, external filter stage validation, high-rate request timeout arithmetic, bounded SSI subrequests, checked forensic record sizing, correct `htpasswd` MD5 status handling, serialized worker process-generation initialization before fork, bounded SSL DBM cache pools, checked AJP response strings, checked rewrite expansion failures, session-cache pool lifetimes, child-process cleanup, signal-safe MPM shutdown across graceful reconfiguration, bounded cache maintenance, validated support tools, strict listener and deflate numeric parsing, checked rare startup and cleanup paths, header-filter error propagation, strict integer parsing for cache, proxy, DAV, ident, DBD, expires, rewrite, and metadata settings, an empty-URI guard in `mod_cern_meta`, audited `ab`, `htdbm`, `rotatelogs`, and `suexec` fixes, final cache, FTP, SSL error-path, prefork signal cleanup, mod_ssl DSO cleanup lifetime with ASN.1 cache storage owned by the process pool, source audit fixes for parser bounds, proxy streams, cache synchronization, LDAP values, DAV and SSI subrequest pool lifetimes, SSL credentials, MPM shutdown, support tools, and sanitizer-detected callback and worker-thread races, ApacheBench TLS retry cleanup after stale poll events, thread-safe local-time formatting for status timestamps, and the 2026-12-18 follow-up fixes for proxy cookie attributes, LDAP/cache state, DAV cleanup, request lifetimes, filters, TLS, support tools, and APR-tracked CGI subprocess cleanup during graceful restarts.
+- `patches/apache2/` contains **187 patches** in [series](patches/apache2/series). CVE backports are listed in [security.csv](security.csv). General hardening is organized by subsystem. Follow-up fixes cover malformed SHMCB indexes, bounded RewriteMap program I/O and expression scans, imagemap coordinate parsing, external filter stage validation, high-rate request timeout arithmetic, bounded SSI subrequests, checked forensic record sizing, correct `htpasswd` MD5 status handling, serialized worker process-generation initialization before fork, bounded SSL DBM cache pools, checked AJP response strings, checked rewrite expansion failures, session-cache pool lifetimes, child-process cleanup, signal-safe MPM shutdown across graceful reconfiguration, bounded cache maintenance, validated support tools, strict listener and deflate numeric parsing, checked rare startup and cleanup paths, header-filter error propagation, strict integer parsing for cache, proxy, DAV, ident, DBD, expires, rewrite, and metadata settings, an empty-URI guard in `mod_cern_meta`, audited `ab`, `htdbm`, `rotatelogs`, and `suexec` fixes, final cache, FTP, SSL error-path, prefork signal cleanup, mod_ssl DSO cleanup lifetime with ASN.1 cache storage owned by the process pool, source audit fixes for parser bounds, proxy streams, cache synchronization, LDAP values, DAV and SSI subrequest pool lifetimes, SSL credentials, MPM shutdown, support tools, and sanitizer-detected callback and worker-thread races, ApacheBench TLS retry cleanup after stale poll events, thread-safe local-time formatting for status timestamps, and the 2026-12-18 follow-up fixes for proxy cookie attributes, LDAP/cache state, DAV cleanup, request lifetimes, filters, TLS, support tools, and APR-tracked CGI subprocess cleanup during graceful restarts. The 2026-12-19 audit fixes address per-request authentication state, cache error propagation, DAV lock-record handling, deflate brigade ownership and flush state, SSI numeric entity bounds, AJP response ordering, balancer busy accounting, FTP header lifetime, SHMCB generation cleanup, SSL certificate reload iteration, event MPM teardown, request-path capacity checks, and ApacheBench TLS polling.
 - Apache configuration hardening includes bounded numeric `IfVersion` comparisons and explicit reporting of version regex errors. Proxy sections require a nonempty pattern after normalization. Prefork and TLS configuration numbers are checked before narrowing, and method masks keep their existing storage layout.
 - HTTP request-line and header parsing checks remaining capacity before adding bucket lengths and avoids overflow during buffer growth; byte-range lengths and decimal syntax are validated before use.
 - DAV state and property records are length-checked before use; file updates use exclusive temporary files and preserve the prior file on failure. `htpasswd` replaces files atomically, and `logresolve` bounds its DNS cache.

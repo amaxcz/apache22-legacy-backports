@@ -1,0 +1,64 @@
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 6d8403f..e75731e 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -762,16 +762,10 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
+             ap_push_pool(worker_queue_info, p);
+             return 0;
+         }
+-        if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+-            apr_pollset_remove(event_pollset, &cs->pfd);
+-            APR_RING_REMOVE(cs, timeout_list);
+-            apr_thread_mutex_unlock(timeout_mutex);
+-            cs->state = CONN_STATE_LINGER;
+-            ap_lingering_close(c);
+-            apr_pool_clear(p);
+-            ap_push_pool(worker_queue_info, p);
+-            return 0;
+-        }
++        /* Once registered, the listener owns this connection state. It may
++         * already have observed the poll event and be waiting for
++         * timeout_mutex, so this worker must not roll the registration back.
++         */
+         apr_thread_mutex_unlock(timeout_mutex);
+     }
+     return 1;
+@@ -948,8 +942,6 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+         goto listener_shutdown;
+     }
+ 
+-    APR_RING_INIT(&timeout_head, conn_state_t, timeout_list);
+-
+     /* Create the main pollset */
+     rc = apr_pollset_create(&event_pollset,
+                             ap_threads_per_child * POLLSET_SCALE_FACTOR,
+@@ -1497,6 +1489,21 @@ static void join_workers(apr_thread_t * listener, apr_thread_t ** threads)
+             }
+         }
+     }
++
++    /* No thread can now hold a timeout-list entry. Destroy idle keep-alive
++     * pools here, after the listener and every worker have relinquished
++     * ownership.  Do not recycle these pools: the child is shutting down.
++     */
++    while (!APR_RING_EMPTY(&timeout_head, conn_state_t, timeout_list)) {
++        conn_state_t *cs = APR_RING_FIRST(&timeout_head);
++        apr_pool_t *pool = cs->p;
++
++        if (event_pollset) {
++            apr_pollset_remove(event_pollset, &cs->pfd);
++        }
++        APR_RING_REMOVE(cs, timeout_list);
++        apr_pool_destroy(pool);
++    }
+ }
+ 
+ static void join_start_thread(apr_thread_t * start_thread_id)
+@@ -1529,6 +1536,7 @@ static void child_main(int child_num_arg)
+     ap_my_pid = getpid();
+     ap_fatal_signal_child_setup(ap_server_conf);
+     apr_pool_create(&pchild, pconf);
++    APR_RING_INIT(&timeout_head, conn_state_t, timeout_list);
+ 
+     /*stuff to do before we switch id's, so we have permissions. */
+     ap_reopen_scoreboard(pchild, NULL, 0);
