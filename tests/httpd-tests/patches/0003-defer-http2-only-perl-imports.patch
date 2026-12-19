@@ -1,24 +1,28 @@
 diff --git a/t/modules/http2.t b/t/modules/http2.t
-index 02725f5c..4c24df96 100644
+index 02725f5..47dda7f 100644
 --- a/t/modules/http2.t
 +++ b/t/modules/http2.t
-@@ -22,0 +23,7 @@ plan tests => $total_tests, need 'Protocol::HTTP2::Client', 'AnyEvent',
+@@ -15,2 +14,0 @@ my $total_tests = 2 * $num_suite + $vhost_suite + $tls_version_suite;
+-Net::SSLeay::initialize();
+-
+@@ -21,0 +20,8 @@ plan tests => $total_tests, need 'Protocol::HTTP2::Client', 'AnyEvent',
++Net::SSLeay::initialize();
++
 +# Apache 2.2 cannot load mod_http2. Defer these optional client imports until
 +# after the feature gate so older Perl environments can report the test skip.
 +require AnyEvent;
 +require AnyEvent::Socket;
 +require AnyEvent::Handle;
 +require AnyEvent::TLS;
-+
-@@ -70,3 +76,0 @@ require Protocol::HTTP2::Client;
+@@ -70,3 +75,0 @@ require Protocol::HTTP2::Client;
 -use AnyEvent;
 -use AnyEvent::Socket;
 -use AnyEvent::Handle;
-@@ -74 +77,0 @@ use Net::SSLeay;
+@@ -74 +76,0 @@ use Net::SSLeay;
 -use AnyEvent::TLS;
-@@ -123 +126 @@ sub connect_and_do {
+@@ -123 +125 @@ sub connect_and_do {
 -    tcp_connect $host, $port, sub {
 +    AnyEvent::Socket::tcp_connect($host, $port, sub {
-@@ -187 +190 @@ sub connect_and_do {
+@@ -187 +189 @@ sub connect_and_do {
 -    };
 +    });
