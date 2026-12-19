@@ -670,7 +670,10 @@ jobs:
               --disable-shared --enable-static && \
             make -j"$(nproc)" && \
             mkdir -p /opt/deep-static/vg/apr-util/build-1 && \
-            make install installbuilddir=/opt/deep-static/vg/apr-util/build-1)
+            make install installbuilddir=/opt/deep-static/vg/apr-util/build-1 && \
+            install -D -m 644 include/apu_version.h \
+              /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h && \
+            test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h)
 
       - name: Summarize patched Valgrind dependencies
         if: always()
