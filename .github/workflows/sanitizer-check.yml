@@ -28,7 +28,21 @@ on:
         default: false
   push:
     branches: [main]
+    paths-ignore:
+      - README.md
+      - apt_repo.py
+      - docs/**
+      - .github/workflows/build-wheezy.yml
+      - .github/workflows/build-precise.yml
+      - .github/workflows/sanitizer-check.yml
   pull_request:
+    paths-ignore:
+      - README.md
+      - apt_repo.py
+      - docs/**
+      - .github/workflows/build-wheezy.yml
+      - .github/workflows/build-precise.yml
+      - .github/workflows/sanitizer-check.yml
 
 permissions:
   contents: read
