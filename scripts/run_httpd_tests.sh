@@ -395,13 +395,9 @@ if [ "$MODE" = heaptrack ]; then
   allocation_profiles=0
   for profile in "$LOG_DIR"/heaptrack*; do
     [ -f "$profile" ] || continue
-    case "$profile" in *.txt|*.folded) continue ;; esac
+    case "$profile" in *.txt|*.folded|*.raw|*.raw.gz|*.raw.zst) continue ;; esac
     [ -s "$profile" ] || { echo "Empty heaptrack profile: $profile" >&2; exit 1; }
-    # Keep every recorded stack's live-byte count for review, including stacks
-    # omitted from the top-N text report. These are not reachability results.
-    heaptrack_print --print-leaks=1 \
-      --print-flamegraph "$profile.leaks.folded" \
-      --flamegraph-cost-type leaked "$profile" > "$profile.txt"
+    profile=$(bash repo/scripts/render_heaptrack_profile.sh "$profile")
     test -f "$profile.leaks.folded"
     if grep -Eq '^[[:space:]]*[0-9][0-9,]* calls to allocation functions' "$profile.txt"; then
       allocation_profiles=$((allocation_profiles + 1))

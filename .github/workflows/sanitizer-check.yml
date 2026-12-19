@@ -1191,18 +1191,12 @@ jobs:
           found=0
           for profile in /tmp/heaptrack-profiles/heaptrack*; do
             [ -f "$profile" ] || continue
-            case "$profile" in *.txt|*.folded) continue ;; esac
+            case "$profile" in *.txt|*.folded|*.raw|*.raw.gz|*.raw.zst) continue ;; esac
             if [ ! -s "$profile" ]; then
               echo "Heaptrack profile is empty: $profile" >&2
               exit 1
             fi
-            # Include allocation backtraces for blocks still live at exit so
-            # the reported leak total can be attributed during review.
-            # Export every recorded stack's live bytes, without the text report's
-            # top-N truncation. Keep unknown stacks for review; do not suppress them.
-            heaptrack_print --print-leaks=1 \
-              --print-flamegraph "$profile.leaks.folded" \
-              --flamegraph-cost-type leaked "$profile" > "$profile.txt"
+            profile=$(bash repo/scripts/render_heaptrack_profile.sh "$profile")
             test -s "$profile.leaks.folded"
             if grep -Eq '^calls to allocation functions: [1-9][0-9]*([[:space:]]|$)' "$profile.txt"; then
               found=1
