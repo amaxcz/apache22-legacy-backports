@@ -41,7 +41,7 @@ esac
   printf 'Apache-Test OpenSSL CLI: %s\n' "$OPENSSL_CMD"
   printf '%s\n' "$OPENSSL_VERSION"
 } | tee "$LOG_DIR/openssl.log"
-test "$(git -C "$TESTS_DIR" rev-parse HEAD)" = "$EXPECTED_REV" || {
+test "$(cd "$TESTS_DIR" && git rev-parse HEAD)" = "$EXPECTED_REV" || {
   echo "httpd-tests checkout is not the pinned revision $EXPECTED_REV" >&2
   exit 1
 }
@@ -57,8 +57,8 @@ while IFS= read -r patch_name || [ -n "$patch_name" ]; do
     echo "Missing Apache-Test compatibility patch: $patch_file" >&2
     exit 1
   }
-  git -C "$TESTS_DIR" apply --unidiff-zero --check "$patch_file"
-  git -C "$TESTS_DIR" apply --unidiff-zero "$patch_file"
+  (cd "$TESTS_DIR" && git apply --unidiff-zero --check "$patch_file")
+  (cd "$TESTS_DIR" && git apply --unidiff-zero "$patch_file")
 done < "$PATCH_SERIES"
 
 cd "$TESTS_DIR"
