@@ -600,14 +600,33 @@ jobs:
           path: /opt/deep-static/vg
           key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
 
+      - name: Validate restored Valgrind dependency tree
+        id: validate-deep-vg
+        run: |
+          set -euo pipefail
+          APU_CONFIG=/opt/deep-static/vg/apr-util/bin/apu-1-config
+          valid=true
+          if [ ! -x "$APU_CONFIG" ] || [ "$("$APU_CONFIG" --version 2>/dev/null || true)" != "1.4.1" ] || \
+             [ ! -r /opt/deep-static/vg/apr/include/apr-1/apr.h ] || \
+             [ ! -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h ] || \
+             [ ! -r /opt/deep-static/vg/expat/include/expat.h ] || \
+             [ ! -s /opt/deep-static/vg/apr/lib/libapr-1.a ] || \
+             [ ! -s /opt/deep-static/vg/apr-util/lib/libaprutil-1.a ] || \
+             [ ! -s /opt/deep-static/vg/expat/lib/libexpat.a ]; then
+            valid=false
+          fi
+          echo "valid=$valid" >> "$GITHUB_OUTPUT"
+          echo "Patched Valgrind dependency cache validation: $valid"
+
       - name: Build patched Expat, APR pool-debug, and APR-util for Valgrind
         id: build-vg-deps
-        if: steps.cache-deep-vg.outputs.cache-hit != 'true'
+        if: steps.validate-deep-vg.outputs.valid != 'true'
         run: |
           set -euo pipefail
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential ca-certificates dpkg-dev libtool patch
+          rm -rf /opt/deep-static/vg
           mkdir -p /tmp/deep-vg /opt/deep-static/vg
           cd tarballs && sha256sum -c SHA256SUMS && cd ..
 
@@ -673,7 +692,12 @@ jobs:
             make install installbuilddir=/opt/deep-static/vg/apr-util/build-1 && \
             install -D -m 644 include/apu_version.h \
               /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h && \
-            test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h)
+            test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h && \
+            test "$(/opt/deep-static/vg/apr-util/bin/apu-1-config --version)" = "1.4.1")
+          test -s /opt/deep-static/vg/apr/lib/libapr-1.a
+          test -s /opt/deep-static/vg/apr-util/lib/libaprutil-1.a
+          test -s /opt/deep-static/vg/expat/lib/libexpat.a
+          test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h
 
       - name: Summarize patched Valgrind dependencies
         if: always()
@@ -681,6 +705,7 @@ jobs:
           UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
           SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
           VG_CACHE_HIT: ${{ steps.cache-deep-vg.outputs.cache-hit }}
+          VG_TREE_VALID: ${{ steps.validate-deep-vg.outputs.valid }}
           BUILD_OUTCOME: ${{ steps.build-vg-deps.outcome }}
         run: |
           {
@@ -688,7 +713,7 @@ jobs:
             echo "- Upstream source: \`${UPSTREAM_SHA:-not resolved}\`"
             echo '- Apache sources: patched APR 1.4.6 with pool-debug=yes, APR-util 1.4.1, and Expat 2.11.0'
             echo "- Shared sanitizer dependencies: \`${SAN_CACHE_HIT:-cache miss or unavailable}\`"
-            echo "- Patched Valgrind dependency cache: \`${VG_CACHE_HIT:-cache miss or unavailable}\`"
+            echo "- Patched Valgrind dependency cache: \`${VG_CACHE_HIT:-cache miss or unavailable}\`; required files valid: \`${VG_TREE_VALID:-not checked}\`"
             echo "- Dependency build: \`${BUILD_OUTCOME:-not reached}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
