@@ -73,8 +73,11 @@ if [ "$MODE" = package ]; then
       exit 1
     }
 
-  test_config_parse=$(perl -MApache::TestConfigParse -e \
-    'print $INC{"Apache/TestConfigParse.pm"}')
+  test_config_parse="${APACHE_TEST_PERL5LIB:?APACHE_TEST_PERL5LIB must point to the pinned Apache-Test library}/Apache/TestConfigParse.pm"
+  test -r "$test_config_parse" || {
+    echo "Cannot read pinned Apache-Test config parser: $test_config_parse" >&2
+    exit 1
+  }
   perl - "$test_config_parse" <<'PERL'
 use strict;
 use warnings;
