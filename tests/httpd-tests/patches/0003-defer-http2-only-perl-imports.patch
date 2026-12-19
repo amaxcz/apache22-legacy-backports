@@ -1,5 +1,5 @@
 diff --git a/t/modules/http2.t b/t/modules/http2.t
-index 02725f5c..6ac8b061 100644
+index 02725f5c..4c24df96 100644
 --- a/t/modules/http2.t
 +++ b/t/modules/http2.t
 @@ -22,0 +23,7 @@ plan tests => $total_tests, need 'Protocol::HTTP2::Client', 'AnyEvent',
@@ -18,4 +18,7 @@ index 02725f5c..6ac8b061 100644
 -use AnyEvent::TLS;
 @@ -123 +126 @@ sub connect_and_do {
 -    tcp_connect $host, $port, sub {
-+    AnyEvent::Socket::tcp_connect $host, $port, sub {
++    AnyEvent::Socket::tcp_connect($host, $port, sub {
+@@ -187 +190 @@ sub connect_and_do {
+-    };
++    });
