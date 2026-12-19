@@ -230,7 +230,7 @@ Additional diagnostic and profiling builds (each running the same complete Apach
 - Valgrind Massif and Heaptrack memory profiling, each using `prefork`;
 - full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using `prefork`.
 
-Separately, the Wheezy and Precise workflows build and verify the actual packages in their target chroots with the legacy distribution toolchains. They check ABI and ELF properties, run configuration checks for all four packaged MPMs, exercise HTTP through each MPM, and run the live shared-`mod_ssl` TLS, graceful-restart, and worker-recycling checks. These package checks are not Apache-Test runs.
+The Wheezy and Precise workflows also test the actual production packages. After installing each package set in its target chroot, the workflow runs the same complete pinned Apache-Test suite against that installed prefork binary, with the target distribution's Perl and test modules and without sanitizer instrumentation. The ABI, ELF, all-MPM configuration, live HTTP, shared-`mod_ssl` TLS, graceful-restart, and worker-recycling checks remain separate package checks. Each package suite has its own retained log artifact.
 
 See the [sanitizer workflow](.github/workflows/sanitizer-check.yml) and [Apache-Test harness notes](docs/apache-test-harness.md).
 

@@ -17,6 +17,9 @@ APXS="$PREFIX/bin/apxs"
 LOG_DIR="$ARTIFACT_DIR/apache-test"
 RUN_LOG="$LOG_DIR/run.log"
 OPENSSL_CMD=${APACHE_TEST_OPENSSL_CMD:-openssl}
+if [ -n "${APACHE_TEST_PERL5LIB:-}" ]; then
+  export PERL5LIB="${APACHE_TEST_PERL5LIB}${PERL5LIB:+:$PERL5LIB}"
+fi
 
 mkdir -p "$LOG_DIR"
 test -x "$HTTPD" || { echo "Missing httpd binary: $HTTPD" >&2; exit 1; }
@@ -137,6 +140,10 @@ EOF
     HTTPD_FOR_TESTS=$WRAPPER
     mode_env=()
     ;;
+  package)
+    # Run the installed production package without sanitizer or profiler.
+    mode_env=()
+    ;;
   *)
     echo "Unknown Apache-Test run mode: $MODE" >&2
     exit 2
@@ -153,6 +160,7 @@ fi
 run_suite() {
   "${run_as[@]}" env \
     HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
+    PERL5LIB="${PERL5LIB:-}" \
     APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
     APACHE_TEST_HTTPD="$HTTPD_FOR_TESTS" \
     APACHE_TEST_HEAPTRACK_PREFIX="${APACHE_TEST_HEAPTRACK_PREFIX:-$LOG_DIR/heaptrack-main}" \
@@ -171,11 +179,18 @@ set -e
 cp -a "$TESTS_DIR/t/logs" "$LOG_DIR/t-logs" 2>/dev/null || true
 cp -a "$TESTS_DIR/t/conf/httpd.conf" "$LOG_DIR/generated-httpd.conf" 2>/dev/null || true
 
-if grep -R -E \
-  'ERROR: AddressSanitizer|ERROR: LeakSanitizer|WARNING: ThreadSanitizer:|ThreadSanitizer: (data race|reported)|runtime error:|Invalid read|Invalid write|Invalid jump|Invalid free|Use of uninitialised value|Conditional jump or move depends on uninitialised|child pid .* exit signal|Segmentation fault|AddressSanitizer.*DEADLYSIGNAL' \
-  "$LOG_DIR"; then
-  echo "Runtime or sanitizer failure found in Apache-Test logs" >&2
-  exit 1
+if [ "$MODE" = package ]; then
+  if grep -R -E 'Segmentation fault|child pid .* exit signal (Segmentation fault|Aborted)|core dumped' "$LOG_DIR"; then
+    echo "Apache-Test detected a crashed packaged server process" >&2
+    exit 1
+  fi
+else
+  if grep -R -E \
+    'ERROR: AddressSanitizer|ERROR: LeakSanitizer|WARNING: ThreadSanitizer:|ThreadSanitizer: (data race|reported)|runtime error:|Invalid read|Invalid write|Invalid jump|Invalid free|Use of uninitialised value|Conditional jump or move depends on uninitialised|child pid .* exit signal|Segmentation fault|AddressSanitizer.*DEADLYSIGNAL' \
+    "$LOG_DIR"; then
+    echo "Runtime or sanitizer failure found in Apache-Test logs" >&2
+    exit 1
+  fi
 fi
 
 if [ "$MODE" = valgrind ]; then
@@ -217,8 +232,11 @@ if [ "$test_status" -ne 0 ]; then
     if [ "$verbose_status" -ne 0 ]; then
       echo "Verbose Apache-Test replay exited with status $verbose_status" >&2
     fi
-    if grep -R -E \
-      'ERROR: AddressSanitizer|ERROR: LeakSanitizer|WARNING: ThreadSanitizer:|ThreadSanitizer: (data race|reported)|runtime error:|Invalid read|Invalid write|Invalid jump|Invalid free|Use of uninitialised value|Conditional jump or move depends on uninitialised|child pid .* exit signal|Segmentation fault|AddressSanitizer.*DEADLYSIGNAL' \
+    failure_pattern='ERROR: AddressSanitizer|ERROR: LeakSanitizer|WARNING: ThreadSanitizer:|ThreadSanitizer: (data race|reported)|runtime error:|Invalid read|Invalid write|Invalid jump|Invalid free|Use of uninitialised value|Conditional jump or move depends on uninitialised|child pid .* exit signal|Segmentation fault|AddressSanitizer.*DEADLYSIGNAL'
+    if [ "$MODE" = package ]; then
+      failure_pattern='Segmentation fault|child pid .* exit signal (Segmentation fault|Aborted)|core dumped'
+    fi
+    if grep -R -E "$failure_pattern" \
       "$LOG_DIR/failed-tests-verbose.log" "$LOG_DIR/t-logs-verbose"; then
       echo "Runtime or sanitizer failure found during verbose Apache-Test replay" >&2
       exit 1
