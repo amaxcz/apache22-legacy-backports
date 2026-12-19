@@ -405,7 +405,6 @@ def _render_index_html(
     )
 
     apache_test_docs_url = "https://github.com/amaxcz/apache22-legacy-backports/blob/main/docs/apache-test-harness.md"
-    workflow_url = "https://github.com/amaxcz/apache22-legacy-backports/blob/main/.github/workflows/sanitizer-check.yml"
     testing_html = (
         '<h2 id="testing-checks-title">Testing and verification</h2>'
         '<p>The patched Apache 2.2 source passes the complete pinned Apache-Test suite under every compiler and diagnostic profile used by the project. '
@@ -425,7 +424,6 @@ def _render_index_html(
         '<li>Full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using <code>prefork</code></li>'
         '</ul>'
         '<p>The Wheezy and Precise package workflows also perform package build and runtime verification. '
-        f'<a href="{html.escape(workflow_url, quote=True)}">Sanitizer workflow</a> · '
         f'<a href="{html.escape(apache_test_docs_url, quote=True)}">Apache-Test harness notes</a></p>'
     )
 

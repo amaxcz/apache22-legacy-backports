@@ -25,6 +25,11 @@ on:
         required: false
         type: boolean
         default: false
+      reuse_published_packages:
+        description: "Republish site-only changes using checksum-verified packages from the latest published release pair"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -47,7 +52,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WHEEZY_RUN: ${{ inputs.wheezy_run_id }}
           PRECISE_RUN: ${{ inputs.precise_run_id }}
-          ALLOW_RELEASE_FALLBACK: ${{ github.event_name == 'schedule' }}
+          ALLOW_RELEASE_FALLBACK: ${{ github.event_name == 'schedule' || inputs.reuse_published_packages }}
           ALLOW_MISSING_SANITIZER: ${{ inputs.skip_sanitizer }}
         run: scripts/download-release-builds.sh
 
