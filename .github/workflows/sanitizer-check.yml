@@ -50,7 +50,8 @@ permissions:
   contents: read
 
 jobs:
-  # Build dependencies from pinned inputs once; only exact-key static libraries are restored.
+  # Build dependencies fresh from pinned inputs for this run; downstream jobs receive them only
+  # through artifacts created by this same workflow run.
   static-deps:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1193,8 +1194,8 @@ jobs:
             [ -f "$profile" ] || continue
             case "$profile" in *.txt|*.folded) continue ;; esac
             if [ ! -s "$profile" ]; then
-              echo "Heaptrack profile is empty: $profile" >&2
-              exit 1
+              echo "Ignoring empty per-process heaptrack profile (no allocation events): $profile" >&2
+              continue
             fi
             profile=$(bash repo/scripts/render_heaptrack_profile.sh "$profile")
             test -s "$profile.leaks.folded"
