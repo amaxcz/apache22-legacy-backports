@@ -1191,7 +1191,7 @@ jobs:
           found=0
           for profile in /tmp/heaptrack-profiles/heaptrack*; do
             [ -f "$profile" ] || continue
-            case "$profile" in *.txt|*.folded|*.raw|*.raw.gz|*.raw.zst) continue ;; esac
+            case "$profile" in *.txt|*.folded) continue ;; esac
             if [ ! -s "$profile" ]; then
               echo "Heaptrack profile is empty: $profile" >&2
               exit 1

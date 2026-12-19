@@ -395,7 +395,7 @@ if [ "$MODE" = heaptrack ]; then
   allocation_profiles=0
   for profile in "$LOG_DIR"/heaptrack*; do
     [ -f "$profile" ] || continue
-    case "$profile" in *.txt|*.folded|*.raw|*.raw.gz|*.raw.zst) continue ;; esac
+    case "$profile" in *.txt|*.folded) continue ;; esac
     [ -s "$profile" ] || { echo "Empty heaptrack profile: $profile" >&2; exit 1; }
     profile=$(bash "$REPO_DIR/scripts/render_heaptrack_profile.sh" "$profile")
     test -f "$profile.leaks.folded"
