@@ -240,7 +240,7 @@ void ssl_scache_shmcb_init(server_rec *s, apr_pool_t *p)
         mc->pSessionCacheDataMM = NULL;
         mc->tSessionCacheDataTable = NULL;
     }
-    rv = apr_pool_create(&mc->pSessionCacheDataPool, mc->pPool);
+    rv = apr_pool_create(&mc->pSessionCacheDataPool, p);
     if (rv != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                      "could not allocate SHMCB session cache pool");

@@ -72,9 +72,11 @@ int ssl_init_Module(apr_pool_t *p, apr_pool_t *plog,
     /*
      * Let us cleanup on restarts and exists
      */
-    apr_pool_cleanup_register(p, base_server,
-                              ssl_init_ModuleKill,
-                              apr_pool_cleanup_null);
+    /* Run before pconf destroys child pools.  The SHMCB cache owns a child
+     * pool whose APR cleanups must be removed by ssl_scache_kill() first. */
+    apr_pool_pre_cleanup_register(p, base_server,
+                                  ssl_init_ModuleKill,
+                                  apr_pool_cleanup_null);
 
     /*
      * Any init round fixes the global config
