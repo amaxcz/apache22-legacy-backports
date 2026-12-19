@@ -63,20 +63,32 @@ done < "$PATCH_SERIES"
 
 cd "$TESTS_DIR"
 if [ "$MODE" = package ]; then
-  test -r /etc/apache2/mods-available/ssl.load || {
-    echo "The production package's mod_ssl DSO is missing" >&2
-    exit 1
-  }
-  grep -Eq '^\s*LoadModule\s+ssl_module\s+\S+' \
-    /etc/apache2/mods-available/ssl.load || {
-      echo "The packaged ssl.load does not load ssl_module" >&2
+  mkdir -p /etc/apache2/mods-enabled
+  enable_test_dso() {
+    local module=$1 load_file="/etc/apache2/mods-available/$1.load"
+    test -r "$load_file" || {
+      echo "The production package's mod_$module DSO is missing" >&2
       exit 1
     }
-  a2enmod -q ssl
-  test -r /etc/apache2/mods-enabled/ssl.load || {
-    echo "Could not enable the packaged mod_ssl DSO for Apache-Test" >&2
-    exit 1
+    grep -Eq '^\s*LoadModule\s+\S+_module\s+\S+' "$load_file" || {
+      echo "The packaged $module.load does not declare a module" >&2
+      exit 1
+    }
+    if [ ! -e "/etc/apache2/mods-enabled/$module.load" ] &&
+       [ ! -L "/etc/apache2/mods-enabled/$module.load" ]; then
+      ln -s "../mods-available/$module.load" \
+        "/etc/apache2/mods-enabled/$module.load"
+    fi
+    test -r "/etc/apache2/mods-enabled/$module.load" || {
+      echo "Could not enable the packaged mod_$module DSO" >&2
+      exit 1
+    }
   }
+  # ssl is required for TLS coverage; headers and version are used by the
+  # pinned test configuration, which assumes these modules are built in.
+  enable_test_dso ssl
+  enable_test_dso headers
+  enable_test_dso version
 
   test_config_parse="${APACHE_TEST_PERL5LIB:?APACHE_TEST_PERL5LIB must point to the pinned Apache-Test library}/Apache/TestConfigParse.pm"
   test -r "$test_config_parse" || {
