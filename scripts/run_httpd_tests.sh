@@ -64,10 +64,16 @@ done < "$PATCH_SERIES"
 cd "$TESTS_DIR"
 if [ "$MODE" = package ]; then
   mkdir -p /etc/apache2/mods-enabled
-  enable_test_dso() {
+  echo "=== Modules compiled into the installed package binary ==="
+  "$HTTPD" -l
+  enable_test_module() {
     local module=$1 load_file="/etc/apache2/mods-available/$1.load"
+    if "$HTTPD" -l | grep -Fq "mod_$module.c"; then
+      echo "mod_$module.c is statically linked into the package binary"
+      return
+    fi
     test -r "$load_file" || {
-      echo "The production package's mod_$module DSO is missing" >&2
+      echo "mod_$module.c is neither built in nor available as a package DSO" >&2
       exit 1
     }
     grep -Eq '^\s*LoadModule\s+\S+_module\s+\S+' "$load_file" || {
@@ -80,15 +86,15 @@ if [ "$MODE" = package ]; then
         "/etc/apache2/mods-enabled/$module.load"
     fi
     test -r "/etc/apache2/mods-enabled/$module.load" || {
-      echo "Could not enable the packaged mod_$module DSO" >&2
+      echo "Could not enable the package mod_$module DSO" >&2
       exit 1
     }
   }
   # ssl is required for TLS coverage; headers and version are used by the
   # pinned test configuration, which assumes these modules are built in.
-  enable_test_dso ssl
-  enable_test_dso headers
-  enable_test_dso version
+  enable_test_module ssl
+  enable_test_module headers
+  enable_test_module version
 
   test_config_parse="${APACHE_TEST_PERL5LIB:?APACHE_TEST_PERL5LIB must point to the pinned Apache-Test library}/Apache/TestConfigParse.pm"
   test -r "$test_config_parse" || {
