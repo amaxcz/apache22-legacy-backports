@@ -158,14 +158,24 @@ else
 fi
 
 run_suite() {
-  "${run_as[@]}" env \
-    HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
-    PERL5LIB="${PERL5LIB:-}" \
-    APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
-    APACHE_TEST_HTTPD="$HTTPD_FOR_TESTS" \
-    APACHE_TEST_HEAPTRACK_PREFIX="${APACHE_TEST_HEAPTRACK_PREFIX:-$LOG_DIR/heaptrack-main}" \
-    "${mode_env[@]}" \
-    perl "$TESTS_DIR/t/TEST" "$@"
+  if [ "$MODE" = package ]; then
+    "${run_as[@]}" env \
+      HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
+      PERL5LIB="${PERL5LIB:-}" \
+      APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
+      APACHE_TEST_HTTPD="$HTTPD_FOR_TESTS" \
+      APACHE_TEST_HEAPTRACK_PREFIX="${APACHE_TEST_HEAPTRACK_PREFIX:-$LOG_DIR/heaptrack-main}" \
+      perl "$TESTS_DIR/t/TEST" "$@"
+  else
+    "${run_as[@]}" env \
+      HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
+      PERL5LIB="${PERL5LIB:-}" \
+      APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
+      APACHE_TEST_HTTPD="$HTTPD_FOR_TESTS" \
+      APACHE_TEST_HEAPTRACK_PREFIX="${APACHE_TEST_HEAPTRACK_PREFIX:-$LOG_DIR/heaptrack-main}" \
+      "${mode_env[@]}" \
+      perl "$TESTS_DIR/t/TEST" "$@"
+  fi
 }
 
 run_suite -clean 2>&1 | tee "$LOG_DIR/clean.log"
