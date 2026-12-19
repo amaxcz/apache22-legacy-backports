@@ -8,27 +8,6 @@ Security backports and statically linked dependency updates for **Apache HTTP Se
 
 The goal is simple: keep existing `apache2` 2.2 installations running safely without breaking third-party modules or system libraries. Every patch preserves the Apache 2.2 module ABI (`MODULE_MAGIC_NUMBER_MAJOR = 20051115` and unchanged `struct request_rec` layout), while updated `expat`, `pcre`, `zlib`, and `openssl` are compiled statically with hidden symbol visibility directly into the target binaries and modules.
 
-## Testing and verification
-
-The patched Apache 2.2 source is checked with the complete pinned Apache-Test suite under every compiler and diagnostic profile used by the project. Each profile runs the same suite independently against its own Apache build; the suite is not reduced or replaced between profiles. The project-specific regression tests in `scripts/test_sanitizers.py` also run with each profile.
-
-Sanitizer matrix (7 profiles; the recorded suite has **6,856 Apache-Test checks** per profile):
-
-- GCC ASan/UBSan with LeakSanitizer, using `prefork` and `itk`;
-- Clang ASan/UBSan with LeakSanitizer, using `prefork`, `worker`, and `event`;
-- Clang TSan, using `worker` and `event`.
-
-Additional diagnostic and profiling builds (each running the same complete Apache-Test suite):
-
-- GCC ASan/UBSan at `-O0` and `-O2`, using `prefork`;
-- GCC Valgrind Memcheck at `-O0`, using `prefork`;
-- Valgrind Massif and Heaptrack memory profiling, each using `prefork`;
-- full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using `prefork`.
-
-The Wheezy and Precise package workflows also perform package build and runtime verification.
-
-See the [sanitizer workflow](.github/workflows/sanitizer-check.yml) and [Apache-Test harness notes](docs/apache-test-harness.md).
-
 ## Current Status
 
 - **`apache2` `2.2.22-20+amaxcz.*`** (base `2.2.22-13+deb7u14`) — 14 `.deb` packages built cleanly; zero C compiler warnings across all 4 MPMs (`prefork`, `worker`, `event`, `itk`); Full RELRO + SSP enabled; `mod_auth_digest` SHM/RMM `AuthDigestNcCheck`, `PCRE` ReDoS bounds, `htcacheclean` `-u` privilege drop (`CVE-2026-130902`), and per-request `SSLVerifyDepth` (`CVE-2026-140065`).
@@ -229,6 +208,27 @@ Note that static linking inside Apache does not alter OS-provided dynamic depend
   ```
 
 With `SSLProtocol +TLSv1.3`, client certificates must be requested during the virtual host handshake. Use TLS 1.2 for per-directory client authentication. The `SSLCipherSuite` directive controls TLS 1.2 and earlier. Requests that require client verification may reuse a connection across virtual hosts only when their CA, CRL, verification mode and depth settings match. Select the destination virtual host with SNI when these settings differ.
+
+## Testing and verification
+
+The patched Apache 2.2 source is checked with the complete pinned Apache-Test suite under every compiler and diagnostic profile used by the project. Each profile runs the same suite independently against its own Apache build; the suite is not reduced or replaced between profiles. The project-specific regression tests in `scripts/test_sanitizers.py` also run with each profile.
+
+Sanitizer matrix (7 profiles; the recorded suite has **6,856 Apache-Test checks** per profile):
+
+- GCC ASan/UBSan with LeakSanitizer, using `prefork` and `itk`;
+- Clang ASan/UBSan with LeakSanitizer, using `prefork`, `worker`, and `event`;
+- Clang TSan, using `worker` and `event`.
+
+Additional diagnostic and profiling builds (each running the same complete Apache-Test suite):
+
+- GCC ASan/UBSan at `-O0` and `-O2`, using `prefork`;
+- GCC Valgrind Memcheck at `-O0`, using `prefork`;
+- Valgrind Massif and Heaptrack memory profiling, each using `prefork`;
+- full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using `prefork`.
+
+The Wheezy and Precise package workflows also perform package build and runtime verification.
+
+See the [sanitizer workflow](.github/workflows/sanitizer-check.yml) and [Apache-Test harness notes](docs/apache-test-harness.md).
 
 ## Patch Coverage and Documentation
 
