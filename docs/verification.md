@@ -6,7 +6,7 @@ Published verification baseline: `main` `c439c9335a4163851251ddce83f0ddd6908d063
 
 - The stage-1 cache key is independent of the per-commit package stamp. Cached chroots contain the base system and static libraries; APR and APR-util are rebuilt with the shared package stamp for every release SHA.
 - Wheezy build `49729501834` and Precise build `49729501939` passed. Each checked 92 ELF objects, all four MPM configurations, shared `mod_ssl` over HTTPS/graceful/worker recycling, and HTTP smoke response 200.
-- Ordinary sanitizer workflow `49729501797` passed VEX lint, static dependency checks, GCC/Clang ASan+UBSan (including ITK), and Clang TSan for worker/event. `deep-checks` was skipped; no long sanitizer or Valgrind run is claimed.
+- Ordinary sanitizer workflow `49729501797` passed VEX lint, static dependency checks, GCC/Clang ASan+UBSan (including ITK), and Clang TSan for worker/event. The ITK lane used `--itk-same-user`, keeping LeakSanitizer enabled; this run does not claim UID-switch coverage. `deep-checks` was skipped, and Valgrind was not run.
 - APT/site publication `49730823244` and GitHub Releases `49730862969` succeeded. Published tags are `wheezy-2.2.22-20-amaxcz.20261216.0548`, `precise-2.2.22-10-amaxcz.20261216.0548`, and `patched-source-2.2.22-amaxcz.20261216.0528`.
 - The regular workflow has no external TSan or LSan suppression files. Targeted failure-injection cases listed in the remediation plan remain outside the package smoke-test coverage.
 
@@ -15,7 +15,7 @@ Published verification baseline: `main` `c439c9335a4163851251ddce83f0ddd6908d063
 Apache `patched-source` at that historical verification was `b12081fb7da1acad10724d63b43a07552115041a`.
 
 - **Build workflows:** Wheezy and Precise package builds passed, including package verification, compiler-warning checks, ABI/MMN checks, ELF hardening/static-library checks, all four MPM configuration checks, and HTTP smoke tests.
-- **Sanitizers:** the standard short matrix passed: VEX lint, static dependency checks, GCC and Clang ASan/UBSan, GCC ASan/UBSan on ITK, and Clang TSan on worker and event. ITK general requests retain `nobody` credential-switch coverage; only RewriteMap PRG/rnd, Digest, and balancer probes use a same-user `www-data` loopback vhost.
+- **Sanitizers:** the standard sanitizer matrix passed: VEX lint, static dependency checks, GCC and Clang ASan/UBSan, GCC ASan/UBSan on ITK, and Clang TSan on worker and event. The ITK lane used `--itk-same-user` so LeakSanitizer could remain enabled; it does not claim credential-switch coverage.
 - **Deep checks:** skipped. The dedicated `-O0`/`-O2` and Valgrind procedure was not run.
 - **Publication gate:** publish the APT/site snapshot manually only after Wheezy, Precise, and the standard sanitizer workflow succeed for the same `main` SHA; the release workflow then publishes package and patched-source assets.
 

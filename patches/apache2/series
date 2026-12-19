@@ -171,3 +171,17 @@ hardening-runtime-error-cleanup.patch
 hardening-support-utility-inputs.patch
 hardening-cgid-subprocess-cleanup.patch
 hardening-audit-error-paths.patch
+hardening-audit-20261219-d01-event-mpm-lifetime.patch
+hardening-audit-20261219-d02-proxy-ftp-input-lifetime.patch
+hardening-audit-20261219-d03-deflate-brigade-flush.patch
+hardening-audit-20261219-d04-ssl-certificate-reload.patch
+hardening-audit-20261219-d05-digest-ha1-lifetime.patch
+hardening-audit-20261219-d06-ajp-response-order.patch
+hardening-audit-20261219-d07-cache-status-propagation.patch
+hardening-audit-20261219-d08-dav-lock-record-cleanup.patch
+hardening-audit-20261219-d09-balancer-busy-accounting.patch
+hardening-audit-20261219-d10-ssi-entity-overflow.patch
+hardening-audit-20261219-d11-ab-tls-poll-retry.patch
+hardening-audit-20261219-d12-shmcb-generation-lifetime.patch
+hardening-audit-20261219-d16-request-path-capacity.patch
+hardening-audit-20261219-d17-dbd-password-pointer.patch

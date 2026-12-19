@@ -107,9 +107,29 @@ EOF
 EOF
         ;;
       heaptrack)
+        HEAPTRACK_HELP=$(heaptrack --help 2>&1) || {
+          echo "Could not query the installed heaptrack options." >&2
+          exit 1
+        }
+        for option in --follow-children --no-timer-thread; do
+          if ! grep -Fq -- "$option" <<< "$HEAPTRACK_HELP"; then
+            echo "Installed heaptrack does not support required option $option." >&2
+            heaptrack --help >&2 || true
+            exit 1
+          fi
+        done
         cat > "$WRAPPER" <<EOF
 #!/bin/sh
-exec heaptrack --output '$LOG_DIR/heaptrack' '$HTTPD' "\$@"
+for arg do
+  case "\$arg" in
+    -v|-V|-l|-L|-h|-t)
+      exec '$HTTPD' "\$@"
+      ;;
+  esac
+done
+prefix=\${APACHE_TEST_HEAPTRACK_PREFIX:-'$LOG_DIR/heaptrack'}
+exec heaptrack --follow-children --no-timer-thread \\
+  --output "\$prefix" '$HTTPD' "\$@"
 EOF
         ;;
     esac
@@ -135,11 +155,14 @@ run_suite() {
     HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
     APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
     APACHE_TEST_HTTPD="$HTTPD_FOR_TESTS" \
+    APACHE_TEST_HEAPTRACK_PREFIX="${APACHE_TEST_HEAPTRACK_PREFIX:-$LOG_DIR/heaptrack-main}" \
     "${mode_env[@]}" \
     perl "$TESTS_DIR/t/TEST" "$@"
 }
 
 run_suite -clean 2>&1 | tee "$LOG_DIR/clean.log"
+APACHE_TEST_HEAPTRACK_PREFIX="$LOG_DIR/heaptrack-main"
+export APACHE_TEST_HEAPTRACK_PREFIX
 set +e
 run_suite -httpd "$HTTPD_FOR_TESTS" 2>&1 | tee "$RUN_LOG"
 test_status=${PIPESTATUS[0]}
@@ -183,6 +206,8 @@ if [ "$test_status" -ne 0 ]; then
     echo "Re-running failed Apache-Test files with verbose diagnostics: ${failed_tests[*]}" \
       | tee "$LOG_DIR/failed-tests.txt"
     run_suite -clean 2>&1 | tee "$LOG_DIR/failed-tests-clean.log"
+    APACHE_TEST_HEAPTRACK_PREFIX="$LOG_DIR/heaptrack-verbose"
+    export APACHE_TEST_HEAPTRACK_PREFIX
     set +e
     run_suite -verbose "${failed_tests[@]}" 2>&1 \
       | tee "$LOG_DIR/failed-tests-verbose.log"
@@ -229,6 +254,8 @@ fi
 
 if [ "$MODE" = heaptrack ]; then
   found=0
+  profiles=0
+  allocation_profiles=0
   for profile in "$LOG_DIR"/heaptrack*; do
     [ -f "$profile" ] || continue
     case "$profile" in *.txt|*.folded) continue ;; esac
@@ -238,10 +265,25 @@ if [ "$MODE" = heaptrack ]; then
     heaptrack_print --print-leaks=1 \
       --print-flamegraph "$profile.leaks.folded" \
       --flamegraph-cost-type leaked "$profile" > "$profile.txt"
-    test -s "$profile.leaks.folded"
+    test -f "$profile.leaks.folded"
+    if grep -Eq '^[[:space:]]*[0-9][0-9,]* calls to allocation functions' "$profile.txt"; then
+      allocation_profiles=$((allocation_profiles + 1))
+    fi
     found=1
+    profiles=$((profiles + 1))
+    echo "Heaptrack profile: $profile"
   done
   [ "$found" -eq 1 ] || { echo "No heaptrack profiles were produced" >&2; exit 1; }
+  if [ "$profiles" -lt 2 ]; then
+    echo "Heaptrack followed no child process; Apache-Test request workers were not profiled." >&2
+    exit 1
+  fi
+  echo "Heaptrack produced $profiles process profiles (including server children)."
+  if [ "$allocation_profiles" -eq 0 ]; then
+    echo "Heaptrack produced valid profiles but no allocation events were reported." >&2
+    exit 1
+  fi
+  echo "Heaptrack recorded allocation events in $allocation_profiles process profile(s); zero live allocations are permitted."
 fi
 
 echo "Apache-Test completed from $EXPECTED_REV (mode=$MODE). Logs: $LOG_DIR"

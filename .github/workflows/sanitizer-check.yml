@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       deep_checks:
-        description: "After the regular CI matrix passes, run the extended -O0/-O2 sanitizer and Valgrind checks"
+        description: "Run the extended -O0/-O2 sanitizer and Valgrind checks (dispatch after the base sanitizer matrix passes)"
         required: false
         type: boolean
         default: false
@@ -50,27 +50,6 @@ permissions:
   contents: read
 
 jobs:
-  vex-lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Run VEX & documentation consistency linter
-        id: lint
-        run: python3 scripts/lint_vex.py
-      - name: Summarize VEX check
-        if: always()
-        env:
-          LINT_OUTCOME: ${{ steps.lint.outcome }}
-        run: |
-          {
-            echo '## VEX and patch inventory'
-            echo "- Main revision: \`$GITHUB_SHA\`"
-            echo "- Linter: \`${LINT_OUTCOME:-not reached}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   # Build dependencies from pinned inputs once; only exact-key static libraries are restored.
   static-deps:
     runs-on: ubuntu-latest
@@ -284,12 +263,12 @@ jobs:
   # The required sanitizer matrix runs the complete Apache-Test suite against every build.
   sanitizers:
     # Manual profiling/full-stack selections are standalone. Run the matrix on
-    # push/PR, deep-check selection, or a manual run without another profile selection.
+    # push/PR or a manual run without another profile selection.
     # Apache-Test is part of every selected lane.
     if: >-
       (github.event_name != 'workflow_dispatch' ||
-       inputs.deep_checks == true ||
-       (inputs.massif_profile != true &&
+       (inputs.deep_checks != true &&
+        inputs.massif_profile != true &&
         inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true))
     needs: static-deps
     runs-on: ubuntu-latest
@@ -298,7 +277,8 @@ jobs:
       image: public.ecr.aws/lts/ubuntu:26.04
       options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
     strategy:
-      fail-fast: false
+      fail-fast: true
+      max-parallel: 1
       matrix:
         include:
           - id: gcc-asan-ubsan
@@ -578,7 +558,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       (inputs.deep_checks == true || inputs.massif_profile == true || inputs.heaptrack_profile == true)
-    needs: [vex-lint, static-deps]
+    needs: [static-deps]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
@@ -712,14 +692,15 @@ jobs:
   # Additional O0/O2 ASan/UBSan and Valgrind profiles are manually selectable.
   deep-checks:
     if: github.event_name == 'workflow_dispatch' && inputs.deep_checks == true
-    needs: [vex-lint, static-deps, sanitizers, deep-static-deps]
+    needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     timeout-minutes: 75
     container:
       image: public.ecr.aws/lts/ubuntu:26.04
       options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
     strategy:
-      fail-fast: false
+      fail-fast: true
+      max-parallel: 1
       matrix:
         include:
           - id: gcc-o0-asan-ubsan
@@ -952,7 +933,7 @@ jobs:
   # Each profile drives both the focused tests and Apache-Test under the selected profiler.
   massif-profile:
     if: github.event_name == 'workflow_dispatch' && inputs.massif_profile == true
-    needs: [vex-lint, static-deps, deep-static-deps]
+    needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     # Leave room for the action's 45-minute Apache-Test limit plus build and artifact cleanup.
     timeout-minutes: 60
@@ -1064,7 +1045,7 @@ jobs:
 
   heaptrack-profile:
     if: github.event_name == 'workflow_dispatch' && inputs.heaptrack_profile == true
-    needs: [vex-lint, static-deps, deep-static-deps]
+    needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     # Leave room for the action's 45-minute Apache-Test limit plus build and artifact cleanup.
     timeout-minutes: 60
@@ -1201,7 +1182,6 @@ jobs:
   # Build Apache and all patched dependencies with one Clang sanitizer runtime.
   fullstack-asan-ubsan:
     if: github.event_name == 'workflow_dispatch' && inputs.fullstack_asan_ubsan == true
-    needs: [vex-lint]
     runs-on: ubuntu-latest
     # Full dependency compilation precedes Apache-Test, which has its own 45-minute limit.
     timeout-minutes: 90

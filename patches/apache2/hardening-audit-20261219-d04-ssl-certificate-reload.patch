@@ -1,0 +1,40 @@
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index b092597..5986c84 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -223,6 +223,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+         algoCert = SSL_ALGO_UNKNOWN;
+         algoKey  = SSL_ALGO_UNKNOWN;
+         for (i = 0, j = 0; i < SSL_AIDX_MAX && sc->server->pks->cert_files[i] != NULL; i++) {
++            int key_reused = 0;
+ 
+             apr_cpystrn(szPath, sc->server->pks->cert_files[i], sizeof(szPath));
+             if ((rv = exists_and_readable(szPath, p, NULL)) != APR_SUCCESS) {
+@@ -381,11 +382,17 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+                                          "%s reusing existing "
+                                          "%s private key on restart",
+                                          cpVHostID, ssl_asn1_keystr(i));
+-                            goto next_certificate;
++                            key_reused = 1;
++                            break;
+                         }
+                     }
+                 }
+ 
++                if (key_reused) {
++                    algoKey |= at;
++                    continue;
++                }
++
+                 passphrase_entered = FALSE;
+                 ssl_pphrase_server_rec = s; /* to make up for sslc flaw */
+ 
+@@ -587,8 +594,6 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+              */
+             EVP_PKEY_free(pPrivateKey);
+         }
+-next_certificate:
+-        ;
+     }
+ 
+     /*

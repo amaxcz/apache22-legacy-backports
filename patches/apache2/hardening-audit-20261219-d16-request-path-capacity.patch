@@ -1,0 +1,27 @@
+diff --git a/server/request.c b/server/request.c
+index 9948d96..cc005bd 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1046,16 +1046,13 @@ AP_DECLARE(int) ap_directory_walk(request_rec *r)
+              */
+             if ((thisinfo.valid & APR_FINFO_NAME)
+                 && strcmp(seg_name, thisinfo.name)) {
+-                apr_size_t path_len = strlen(r->filename);
+-                apr_size_t seg_capacity;
++                apr_size_t seg_offset = seg_name - r->filename;
++                apr_size_t path_info_len = r->path_info
++                                             ? strlen(r->path_info) : 0;
+                 apr_size_t name_len = strlen(thisinfo.name);
+-                if (filename_len > path_len) {
+-                    return r->status = HTTP_FORBIDDEN;
+-                }
+-                seg_capacity = path_len - filename_len;
+-                if (name_len > seg_capacity) {
+-                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                                  "filesystem path component exceeds request path buffer");
++                if (seg_offset > buflen || path_info_len > buflen - seg_offset ||
++                    buflen - seg_offset - path_info_len < 2 ||
++                    name_len > buflen - seg_offset - path_info_len - 2) {
+                     return r->status = HTTP_FORBIDDEN;
+                 }
+                 /* TODO: provide users an option that an internal/external

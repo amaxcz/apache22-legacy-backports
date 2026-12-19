@@ -1,0 +1,29 @@
+diff --git a/support/ab.c b/support/ab.c
+index dd971bf..f7587b5 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -1246,6 +1246,10 @@ static void start_connect(struct connection * c)
+     c->cbx = 0;
+     c->gotheader = 0;
+     c->rwrite = 0;
++#ifdef USE_SSL
++    c->ssl_retry = SSL_RETRY_NONE;
++    c->ssl_wait_events = 0;
++#endif
+     if (c->ctx)
+         apr_pool_clear(c->ctx);
+     else
+@@ -1456,6 +1460,13 @@ static int read_connection(struct connection * c)
+             return 0;
+         }
+         r = status;
++        /* SSL_read may have wanted write readiness. Once it succeeds,
++         * continue waiting for response data instead of a writable socket.
++         */
++        if (ssl_update_poll(c, APR_POLLIN, SSL_RETRY_NONE) != APR_SUCCESS) {
++            close_connection(c);
++            return 1;
++        }
+     }
+     else
+ #endif

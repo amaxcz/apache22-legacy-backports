@@ -14,32 +14,83 @@ if [[ "$allow_missing_sanitizer" != true && "$allow_missing_sanitizer" != false 
   echo "::error::ALLOW_MISSING_SANITIZER must be true or false." >&2
   exit 1
 fi
+reuse_published_packages=${REUSE_PUBLISHED_PACKAGES:-false}
+if [[ "$reuse_published_packages" != true && "$reuse_published_packages" != false ]]; then
+  echo "::error::REUSE_PUBLISHED_PACKAGES must be true or false." >&2
+  exit 1
+fi
+if [[ "$reuse_published_packages" == true && "$allow_release_fallback" != true ]]; then
+  echo "::error::Site-only package reuse requires checksum-verified release fallback." >&2
+  exit 1
+fi
 mkdir -p debs
-sanitizer_workflow_id=$(gh workflow list --all --json id,path \
-  --jq '.[] | select(.path == ".github/workflows/sanitizer-check.yml") | .id' | head -n 1)
-if [[ ! "$sanitizer_workflow_id" =~ ^[0-9]+$ ]]; then
-  echo "::error::Could not resolve sanitizer-check.yml workflow ID." >&2
-  exit 1
-fi
-sanitizer=$(gh run list -R "$repo" --workflow="$sanitizer_workflow_id" --branch main \
-  --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-if [[ -z "$sanitizer" && "$allow_release_fallback" != true && "$allow_missing_sanitizer" != true ]]; then
-  echo "::error::No successful sanitizer run for this revision." >&2
-  exit 1
-fi
-if [[ -n "$sanitizer" ]]; then
-  printf 'passed:%s\n' "$sanitizer" > debs/sanitizer.status
-elif [[ "$allow_missing_sanitizer" == true ]]; then
-  printf 'skipped-manual\n' > debs/sanitizer.status
-  echo "::warning::Sanitizer gate explicitly skipped for this manual publication."
+if [[ "$reuse_published_packages" == true ]]; then
+  sanitizer=
+  printf 'site-only\n' > debs/sanitizer.status
+  printf 'site-only\n' > debs/publication.mode
+  WHEEZY_RUN=
+  PRECISE_RUN=
+  export WHEEZY_RUN PRECISE_RUN
+  echo "Using checksum-verified published packages for a site-only update; sanitizer and package release gates are not part of this mode."
 else
-  printf 'scheduled-fallback\n' > debs/sanitizer.status
+  printf 'release\n' > debs/publication.mode
+  sanitizer_workflow_id=$(gh workflow list --all --json id,path \
+    --jq '.[] | select(.path == ".github/workflows/sanitizer-check.yml") | .id' | head -n 1)
+  if [[ ! "$sanitizer_workflow_id" =~ ^[0-9]+$ ]]; then
+    echo "::error::Could not resolve sanitizer-check.yml workflow ID." >&2
+    exit 1
+  fi
+  sanitizer=$(gh run list -R "$repo" --workflow="$sanitizer_workflow_id" --branch main \
+    --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  if [[ -z "$sanitizer" && "$allow_release_fallback" != true && "$allow_missing_sanitizer" != true ]]; then
+    echo "::error::No successful sanitizer run for this revision." >&2
+    exit 1
+  fi
+  if [[ -n "$sanitizer" ]]; then
+    printf 'passed:%s\n' "$sanitizer" > debs/sanitizer.status
+  elif [[ "$allow_missing_sanitizer" == true ]]; then
+    printf 'skipped-manual\n' > debs/sanitizer.status
+    echo "::warning::Sanitizer gate explicitly skipped for this manual publication."
+  else
+    printf 'scheduled-fallback\n' > debs/sanitizer.status
+  fi
 fi
 
 fallback_wheezy_tag=
 fallback_precise_tag=
 fallback_revision=
+release_pair_selected=false
+if [[ "${WHEEZY_RUN:-}" == release:* || "${PRECISE_RUN:-}" == release:* ]]; then
+  [[ "${WHEEZY_RUN:-}" == release:* && "${PRECISE_RUN:-}" == release:* ]] || {
+    echo "::error::A published release fallback must contain both suites." >&2
+    exit 1
+  }
+  fallback_wheezy_tag=${WHEEZY_RUN#release:}
+  fallback_precise_tag=${PRECISE_RUN#release:}
+  [[ "$fallback_wheezy_tag" =~ ^wheezy-[A-Za-z0-9.+-]+$ &&
+     "$fallback_precise_tag" =~ ^precise-[A-Za-z0-9.+-]+$ ]] || {
+    echo "::error::Invalid published release pair in build metadata." >&2
+    exit 1
+  }
+  fallback_wheezy_revision=$(gh api "repos/$repo/commits/$fallback_wheezy_tag" --jq '.sha')
+  fallback_precise_revision=$(gh api "repos/$repo/commits/$fallback_precise_tag" --jq '.sha')
+  [[ -n "$fallback_wheezy_revision" && "$fallback_wheezy_revision" == "$fallback_precise_revision" ]] || {
+    echo "::error::Published Wheezy and Precise tags do not point to the same revision." >&2
+    exit 1
+  }
+  comparison=$(gh api "repos/$repo/compare/$fallback_wheezy_revision...$revision" --jq '.status')
+  [[ "$comparison" == ahead || "$comparison" == identical ]] || {
+    echo "::error::Published package pair is not an ancestor of the current main revision." >&2
+    exit 1
+  }
+  fallback_revision=$fallback_wheezy_revision
+  allow_release_fallback=true
+  release_pair_selected=true
+fi
 if [[ "$allow_release_fallback" == true ]]; then
+  if [[ "$release_pair_selected" == true ]]; then
+    echo "Using the checksum-verified published release pair $fallback_wheezy_tag / $fallback_precise_tag from $fallback_revision."
+  else
   wheezy_tags=$(gh api "repos/$repo/releases?per_page=100" --paginate \
     --jq '.[] | select(.tag_name | startswith("wheezy-")) | .tag_name')
   precise_tags=$(gh api "repos/$repo/releases?per_page=100" --paginate \
@@ -81,6 +132,7 @@ if [[ "$allow_release_fallback" == true ]]; then
     exit 1
   fi
   echo "Using published package pair from $fallback_revision for scheduled repository metadata refresh."
+  fi
 fi
 
 release_fallback() {
@@ -145,6 +197,10 @@ for suite in wheezy precise; do
     wheezy) run="${WHEEZY_RUN:-}";;
     precise) run="${PRECISE_RUN:-}";;
   esac
+  if [[ "$run" == release:* ]]; then
+    release_fallback "$suite"
+    continue
+  fi
   if [[ ( -n "$sanitizer" || "$allow_missing_sanitizer" == true ) && -z "$run" ]]; then
     run=$(gh run list -R "$repo" --workflow="$workflow_id" --branch main \
       --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
