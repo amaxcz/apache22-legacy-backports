@@ -38,6 +38,21 @@ test -d "$APACHE_TEST_LIB" || { echo "Missing pinned Apache-Test library: $APACH
 test -d "$TESTS_DIR/.git" || { echo "Missing checked out httpd-tests repository: $TESTS_DIR" >&2; exit 1; }
 test -x "$OPENSSL" || { echo "Missing matching OpenSSL CLI: $OPENSSL" >&2; exit 1; }
 
+# Apache-Test 1.43 discovers DSO modules from the server's inherited config,
+# while `httpd -l` only reports statically linked modules. Enable the packaged
+# SSL DSO in that config so the harness recognizes it and generates its CA and
+# client certificates before starting its own generated test configuration.
+test -x /usr/sbin/a2enmod || {
+  echo "Missing a2enmod from the installed Apache package" >&2
+  exit 1
+}
+/usr/sbin/a2enmod ssl
+test -e /etc/apache2/mods-enabled/ssl.load || {
+  echo "a2enmod did not enable the packaged mod_ssl DSO" >&2
+  exit 1
+}
+echo "Enabled packaged mod_ssl DSO for Apache-Test module discovery: /etc/apache2/mods-enabled/ssl.load"
+
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX/bin" "$ARTIFACT_DIR"
 ln -s "$HTTPD" "$PREFIX/bin/httpd"

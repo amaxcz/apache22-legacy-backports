@@ -62,6 +62,12 @@ while IFS= read -r patch_name || [ -n "$patch_name" ]; do
 done < "$PATCH_SERIES"
 
 cd "$TESTS_DIR"
+if [ "$MODE" = package ]; then
+  test -r /etc/apache2/mods-available/ssl.load || {
+    echo "The production package's mod_ssl DSO is missing" >&2
+    exit 1
+  }
+fi
 perl Makefile.PL -apxs "$APXS" 2>&1 | tee "$LOG_DIR/configure.log"
 make -j"$(nproc)" 2>&1 | tee "$LOG_DIR/build.log"
 
@@ -213,6 +219,12 @@ set +e
 run_suite -httpd "$HTTPD_FOR_TESTS" 2>&1 | tee "$RUN_LOG"
 test_status=${PIPESTATUS[0]}
 set -e
+
+if [ "$MODE" = package ] &&
+   [ ! -s "$TESTS_DIR/t/conf/ssl/ca/asf/proxy/client_ok.pem" ]; then
+  echo "Apache-Test did not generate the SSL proxy client certificate; package mod_ssl discovery or OpenSSL setup failed" >&2
+  test_status=1
+fi
 
 cp -a "$TESTS_DIR/t/logs" "$LOG_DIR/t-logs" 2>/dev/null || true
 cp -a "$TESTS_DIR/t/conf/httpd.conf" "$LOG_DIR/generated-httpd.conf" 2>/dev/null || true
