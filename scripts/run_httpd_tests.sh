@@ -67,20 +67,45 @@ if [ "$MODE" = package ]; then
     echo "The production package's mod_ssl DSO is missing" >&2
     exit 1
   }
-  cat > "$TESTS_DIR/t/conf/00-package-modules.conf.in" <<'CONF'
-# Load the modules shipped by the installed Apache package for the test suite.
-Include /etc/apache2/mods-available/*.load
-CONF
-  grep -Eq '^\s*Include\s+/etc/apache2/mods-available/\*\.load\s*$' \
-    "$TESTS_DIR/t/conf/00-package-modules.conf.in" || {
-      echo "Package Apache-Test config does not include the packaged DSO load files" >&2
-      exit 1
-    }
   grep -Eq '^\s*LoadModule\s+ssl_module\s+\S+' \
     /etc/apache2/mods-available/ssl.load || {
       echo "The packaged ssl.load does not load ssl_module" >&2
       exit 1
     }
+
+  test_config_parse=$(perl -MApache::TestConfigParse -e \
+    'print $INC{"Apache/TestConfigParse.pm"}')
+  perl - "$test_config_parse" <<'PERL'
+use strict;
+use warnings;
+
+my $path = shift @ARGV or die "Apache-Test config parser path is missing\n";
+open my $in, '<', $path or die "Cannot read $path: $!\n";
+local $/;
+my $source = <$in>;
+close $in or die "Cannot close $path: $!\n";
+
+my $marker = '# Include configured package DSOs before generated test directives.';
+exit 0 if index($source, $marker) >= 0;
+
+my $needle = '    $self->get_httpd_static_modules;';
+my $replacement = <<'PATCHED';
+    $self->get_httpd_static_modules;
+    # Include configured package DSOs before generated test directives.
+    if (-r '/etc/apache2/mods-available/ssl.load') {
+        $self->{modules}->{'mod_ssl.c'} = 1;
+        $self->preamble(Include => '/etc/apache2/mods-available/*.load');
+    }
+PATCHED
+my $count = () = $source =~ /\Q$needle\E/g;
+die "Expected one static-module scan in $path, found $count\n" unless $count == 1;
+$source =~ s/\Q$needle\E/$replacement/;
+
+open my $out, '>', $path or die "Cannot write $path: $!\n";
+print {$out} $source or die "Cannot write $path: $!\n";
+close $out or die "Cannot close $path: $!\n";
+PERL
+  echo "Apache-Test will load configured package DSOs before generated directives"
   PACKAGE_HTTPD_WRAPPER="$LOG_DIR/httpd-package-wrapper"
   cat > "$PACKAGE_HTTPD_WRAPPER" <<EOF
 #!/bin/sh
