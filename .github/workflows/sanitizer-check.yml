@@ -1057,11 +1057,32 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            autoconf build-essential ca-certificates gcc heaptrack libc6-dbg libldap2-dev libtool openssl patch \
-            python3 util-linux
-          # Resolve libc/ld.so frames while heaptrack interprets the event stream.
+            autoconf build-essential ca-certificates cmake gcc git libc6-dbg libdw-dev libelf-dev \
+            libldap2-dev libtool libunwind-dev libboost-container-dev libboost-filesystem-dev \
+            libboost-iostreams-dev libboost-program-options-dev openssl patch python3 util-linux \
+            zlib1g-dev zstd
+          dpkg-query -W libc6 libc6-dbg
+      - name: Build pinned Heaptrack with child-process support
+        run: |
+          set -euo pipefail
+          heaptrack_sha=ef86ce54b4c3767b695e7d3adbc6365631d868b3
+          git init /tmp/heaptrack-src
+          git -C /tmp/heaptrack-src remote add origin https://github.com/KDE/heaptrack.git
+          git -C /tmp/heaptrack-src fetch --depth 1 origin "$heaptrack_sha"
+          git -C /tmp/heaptrack-src checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heaptrack-src rev-parse HEAD)" = "$heaptrack_sha"
+          cmake -S /tmp/heaptrack-src -B /tmp/heaptrack-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/heaptrack \
+            -DHEAPTRACK_BUILD_GUI=OFF \
+            -DHEAPTRACK_USE_LIBUNWIND=ON
+          cmake --build /tmp/heaptrack-build --parallel "$(nproc)"
+          cmake --install /tmp/heaptrack-build
+          echo /opt/heaptrack/bin >> "$GITHUB_PATH"
+          heaptrack --version
           heaptrack_print --version
-          dpkg-query -W libc6 libc6-dbg heaptrack
+          heaptrack --help 2>&1 | grep -F -- '--follow-children'
+          heaptrack --help 2>&1 | grep -F -- '--no-timer-thread'
       - name: Checkout main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
