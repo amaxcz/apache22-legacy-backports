@@ -14,16 +14,30 @@ PORT=18089
 HTTP_PORT=18090
 PIDFILE="$WORK/httpd.pid"
 cleanup() {
+  status=$?
   if [ -f "$PIDFILE" ]; then
-    "$HTTPD" -f "$WORK/httpd.conf" -k stop >/dev/null 2>&1 || true
+    timeout --signal=TERM --kill-after=5 10 \
+      "$HTTPD" -f "$WORK/httpd.conf" -k stop >/dev/null 2>&1 || true
   fi
-  if [ "$KEEP_WORK" = 1 ]; then
-    echo "[DSO] Diagnostic files retained in $WORK"
+  if [ "$KEEP_WORK" = 1 ] || [ "$status" -ne 0 ]; then
+    echo "[DSO] Diagnostic files retained in $WORK (status=$status)" >&2
+    if [ -f "$WORK/error.log" ]; then
+      echo "[DSO] error.log:" >&2
+      tail -n 100 "$WORK/error.log" >&2 || true
+    fi
+    if [ -f "$WORK/access-pids.log" ]; then
+      echo "[DSO] request worker PIDs:" >&2
+      tail -n 40 "$WORK/access-pids.log" >&2 || true
+    fi
+    ps -eo pid,ppid,stat,wchan:24,args | grep -E '[a]pache2|[h]ttpd' >&2 || true
   else
     rm -rf "$WORK"
   fi
+  return "$status"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 mkdir -p "$WORK/www"
 chmod 755 "$WORK" "$WORK/www"
@@ -138,12 +152,21 @@ for module in auth_digest_module proxy_module proxy_balancer_module proxy_http_m
 done
 "$HTTPD" -t -f "$WORK/httpd.conf"
 echo "[mod_ssl] Starting live HTTPS server with MaxRequestsPerChild=2"
-"$HTTPD" -f "$WORK/httpd.conf" -k start
+set +e
+timeout --signal=TERM --kill-after=5 90 \
+  "$HTTPD" -f "$WORK/httpd.conf" -k start
+start_status=$?
+set -e
+if [ "$start_status" -ne 0 ]; then
+  echo "ERROR: packaged httpd did not return from startup (status=$start_status)" >&2
+  exit 1
+fi
+echo "[mod_ssl] httpd start command returned"
 
 request_tls() {
   local response
   response=$(printf 'GET /index.html HTTP/1.0\r\nHost: localhost\r\n\r\n' | \
-    timeout 10 "$OPENSSL_CMD" s_client -quiet -connect "127.0.0.1:$PORT" \
+    timeout 4 "$OPENSSL_CMD" s_client -quiet -connect "127.0.0.1:$PORT" \
       -servername localhost -verify_hostname localhost -verify_return_error \
       -CAfile "$WORK/server-ca.pem" 2>/dev/null || true)
   printf '%s' "$response" | grep -q 'MODSSL_DSO_RUNTIME_OK'
@@ -193,7 +216,7 @@ request_rsa_tls() {
 }
 wait_ready() {
   local i
-  for i in $(seq 1 40); do
+  for i in $(seq 1 24); do
     if request_tls; then return 0; fi
     sleep 0.25
   done
