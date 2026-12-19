@@ -390,7 +390,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 
                 if (key_reused) {
                     algoKey |= at;
-                    continue;
+                    break;
                 }
 
                 passphrase_entered = FALSE;
@@ -497,6 +497,14 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
                     }
                 }
                 ssl_pphrase_die(aPassPhrase, &cpPassPhraseCur);
+            }
+
+            /* A cached key completes this certificate without entering the
+             * normal key decoding and cache insertion path.  Continue the
+             * outer certificate loop, not the inner pass phrase retry loop.
+             */
+            if (key_reused) {
+                continue;
             }
 
             if (pPrivateKey == NULL) {
