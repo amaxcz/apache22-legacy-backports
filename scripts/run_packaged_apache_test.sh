@@ -20,7 +20,7 @@ OPENSSL=/opt/openssl-static/bin/openssl
 
 echo "=== Install Apache-Test runtime prerequisites inside $SUITE chroot ==="
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  git libdatetime-perl libfcgi-perl libhttp-dav-perl libio-socket-ip-perl \
+  git login libdatetime-perl libfcgi-perl libhttp-dav-perl libio-socket-ip-perl \
   libio-socket-ssl-perl liblwp-protocol-https-perl libnet-ssleay-perl
 
 echo "=== Install the matching prefork development package for apxs ==="

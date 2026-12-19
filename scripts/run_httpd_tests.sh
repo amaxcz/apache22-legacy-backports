@@ -143,6 +143,13 @@ EOF
   package)
     # Run the installed production package without sanitizer or profiler.
     mode_env=()
+    # Apache-Test's generated configuration assumes modules are built in.
+    # Production packages ship DSOs, so load them before the suite's module
+    # directives (for example Order/Allow and <IfVersion>) are parsed.
+    cat > "$TESTS_DIR/t/conf/00-package-modules.conf.in" <<'CONF'
+# Load the modules shipped by the installed Apache package for the test suite.
+Include /etc/apache2/mods-available/*.load
+CONF
     ;;
   *)
     echo "Unknown Apache-Test run mode: $MODE" >&2
@@ -152,14 +159,35 @@ esac
 
 if [ "$(id -u)" -eq 0 ]; then
   chown -R www-data:www-data "$TESTS_DIR" "$ARTIFACT_DIR"
-  run_as=(runuser -u www-data --)
+  if command -v runuser >/dev/null 2>&1; then
+    runuser_path=$(command -v runuser)
+  elif [ -x /sbin/runuser ]; then
+    runuser_path=/sbin/runuser
+  elif [ -x /usr/sbin/runuser ]; then
+    runuser_path=/usr/sbin/runuser
+  else
+    runuser_path=
+  fi
+  if [ -n "$runuser_path" ]; then
+    run_as() { "$runuser_path" -u www-data -- "$@"; }
+  elif [ -x /bin/su ] && [ -x /bin/bash ]; then
+    # Legacy util-linux lacks runuser; pass a fully quoted command to su.
+    run_as() {
+      local command
+      printf -v command '%q ' "$@"
+      /bin/su -s /bin/bash -c "exec $command" www-data
+    }
+  else
+    echo "Neither runuser nor a usable su is available to run Apache-Test as www-data" >&2
+    exit 1
+  fi
 else
-  run_as=()
+  run_as() { "$@"; }
 fi
 
 run_suite() {
   if [ "$MODE" = package ]; then
-    "${run_as[@]}" env \
+    run_as env \
       HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
       PERL5LIB="${PERL5LIB:-}" \
       APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
@@ -167,7 +195,7 @@ run_suite() {
       APACHE_TEST_HEAPTRACK_PREFIX="${APACHE_TEST_HEAPTRACK_PREFIX:-$LOG_DIR/heaptrack-main}" \
       perl "$TESTS_DIR/t/TEST" "$@"
   else
-    "${run_as[@]}" env \
+    run_as env \
       HOME="$TESTS_DIR" RANDFILE="$TESTS_DIR/.rnd" \
       PERL5LIB="${PERL5LIB:-}" \
       APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD" \
