@@ -14,21 +14,25 @@ export LDFLAGS=""
 APR=/opt/deep-static/vg/apr
 APU=/opt/deep-static/vg/apr-util
 EXPAT=/opt/deep-static/vg/expat
-APU_VERSION_H="$APU/include/apr-1/apu_version.h"
-
-if [ ! -r "$APU_VERSION_H" ]; then
-  echo "APR-util version header is missing: $APU_VERSION_H" >&2
+APU_CONFIG="$APU/bin/apu-1-config"
+if [ ! -x "$APU_CONFIG" ]; then
+  echo "APR-util configuration tool is missing: $APU_CONFIG" >&2
   exit 1
 fi
-APU_MAJOR=$(awk '/#define APU_MAJOR_VERSION/ { print $3; exit }' "$APU_VERSION_H")
-APU_MINOR=$(awk '/#define APU_MINOR_VERSION/ { print $3; exit }' "$APU_VERSION_H")
-if ! [[ "$APU_MAJOR" =~ ^[0-9]+$ && "$APU_MINOR" =~ ^[0-9]+$ ]] || \
+APU_VERSION=$("$APU_CONFIG" --version)
+if ! [[ "$APU_VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
+  echo "Cannot parse APR-util version from $APU_CONFIG: $APU_VERSION" >&2
+  exit 1
+fi
+APU_MAJOR=${BASH_REMATCH[1]}
+APU_MINOR=${BASH_REMATCH[2]}
+if \
   [ "$APU_MAJOR" -lt 1 ] || { [ "$APU_MAJOR" -eq 1 ] && [ "$APU_MINOR" -lt 2 ]; }; then
-  echo "APR-util 1.2.0 or later is required; found ${APU_MAJOR:-unknown}.${APU_MINOR:-unknown}" >&2
+  echo "APR-util 1.2.0 or later is required; found $APU_VERSION" >&2
   exit 1
 fi
 # Apache 2.2's legacy configure probe cannot detect this installed APR-util
-# reliably; validate its header above and seed the cache result explicitly.
+# reliably; validate the installed config tool above and seed the cache result.
 export CPPFLAGS="-I$APU/include/apr-1 ${CPPFLAGS:-}"
 export ap_cv_apuver12=yes
 
