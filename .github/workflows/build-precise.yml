@@ -38,7 +38,7 @@ permissions:
 jobs:
   build-precise:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 55
 
     steps:
       # Phase 1: pin the main commit, package timestamp, and upstream source archive snapshot.
@@ -47,6 +47,25 @@ jobs:
         with:
           persist-credentials: false
           path: repo
+
+      - name: Checkout pinned Apache httpd-tests suite
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: apache/httpd-tests
+          ref: e271a7b5beabc6810d8b8173540c1318e11bb02b
+          path: httpd-tests
+          persist-credentials: false
+
+      - name: Prepare pinned Apache-Test Perl library
+        run: |
+          set -euo pipefail
+          mkdir -p apache-test-src apache-test-artifacts
+          curl -fsSLo apache-test-src/Apache-Test-1.43.tar.gz \
+            https://cpan.metacpan.org/authors/id/S/SH/SHAY/Apache-Test-1.43.tar.gz
+          echo 'a9999f02a781a589218b589b1879c11c495a745af09575e5cbb22dfcb65680ac  apache-test-src/Apache-Test-1.43.tar.gz' \
+            | sha256sum -c -
+          tar -xzf apache-test-src/Apache-Test-1.43.tar.gz -C apache-test-src
+          sudo chown -R root:root httpd-tests
 
       - name: Derive shared package stamp from commit time
         id: package-stamp
@@ -184,9 +203,13 @@ jobs:
           sudo mount --bind /sys /srv/precise/sys || true
           sudo mount --bind /dev /srv/precise/dev || true
           sudo mount --bind /dev/pts /srv/precise/dev/pts || true
-          sudo mkdir -p /srv/precise/build/repo /srv/precise/build/tarballs /srv/precise/build/dist
+          sudo mkdir -p /srv/precise/build/repo /srv/precise/build/tarballs /srv/precise/build/dist \
+            /srv/precise/build/httpd-tests /srv/precise/build/apache-test-src /srv/precise/build/test-artifacts
           sudo mount --bind "${PWD}/repo" /srv/precise/build/repo
           sudo mount --bind "${PWD}/tarballs" /srv/precise/build/tarballs
+          sudo mount --bind "${PWD}/httpd-tests" /srv/precise/build/httpd-tests
+          sudo mount --bind "${PWD}/apache-test-src" /srv/precise/build/apache-test-src
+          sudo mount --bind "${PWD}/apache-test-artifacts" /srv/precise/build/test-artifacts
           mkdir -p "${PWD}/dist"
           sudo mount --bind "${PWD}/dist" /srv/precise/build/dist
           chmod +x "${PWD}/repo/scripts/build_precise.sh"
@@ -195,6 +218,22 @@ jobs:
           sudo chroot /srv/precise /usr/bin/env BUILD_STAMP="$BUILD_STAMP" /build/repo/scripts/build_precise.sh --stage apr-util /build/repo /build/tarballs /build/dist
           sudo chroot /srv/precise /usr/bin/env BUILD_STAMP="$BUILD_STAMP" /build/repo/scripts/build_precise.sh --stage apache2 /build/repo /build/tarballs /build/dist
           sudo chroot /srv/precise /usr/bin/env BUILD_STAMP="$BUILD_STAMP" /build/repo/scripts/build_precise.sh --stage verify /build/repo /build/tarballs /build/dist
+
+      - name: Run Apache-Test against the installed Precise package
+        id: production-apache-test
+        run: |
+          BUILD_STAMP="${{ steps.package-stamp.outputs.stamp }}"
+          sudo chroot /srv/precise /usr/bin/env BUILD_STAMP="$BUILD_STAMP" \
+            /build/repo/scripts/build_precise.sh --stage apache-test /build/repo /build/tarballs /build/dist
+
+      - name: Upload Precise production Apache-Test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: precise-production-apache-test
+          path: apache-test-artifacts/precise/
+          if-no-files-found: warn
+          retention-days: 14
 
       # Phase 5: retain exactly the package set that passed the verification stage.
       - name: Upload built .deb artifacts
@@ -212,6 +251,7 @@ jobs:
           CACHE_HIT: ${{ steps.cache-stage1.outputs.cache-hit }}
           BUILD_OUTCOME: ${{ steps.build-packages.outcome }}
           ARTIFACT_OUTCOME: ${{ steps.upload-packages.outcome }}
+          APACHE_TEST_OUTCOME: ${{ steps.production-apache-test.outcome }}
           CLEAN_CACHE: ${{ inputs.clean_cache }}
         run: |
           {
@@ -227,5 +267,6 @@ jobs:
               echo '- Stage 1: cache miss; rebuilt from pinned inputs'
             fi
             echo "- Package build and runtime verification: \`${BUILD_OUTCOME:-not reached}\`"
+            echo "- Apache-Test against installed production package: \`${APACHE_TEST_OUTCOME:-not reached}\`"
             echo "- Package artifact upload: \`${ARTIFACT_OUTCOME:-not reached}\` (\`precise-amd64-debs\`)"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -359,6 +359,7 @@ case "$STAGE" in
   apr)      run_apr ;;
   apr-util) run_apr_util ;;
   apache2)  run_apache2 ;;
+  apache-test) bash "$REPO_DIR/scripts/run_packaged_apache_test.sh" wheezy "$REPO_DIR" ;;
   packages) run_static; run_apr; run_apr_util; run_apache2 ;;
   verify)   run_verify ;;
   all)      run_static; run_apr; run_apr_util; run_apache2; run_verify ;;
