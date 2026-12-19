@@ -14,7 +14,7 @@ diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
 index 29b0fc8..338f745 100644
 --- a/modules/ssl/ssl_engine_init.c
 +++ b/modules/ssl/ssl_engine_init.c
-@@ -72,9 +72,11 @@ int ssl_init_Module(apr_pool_t *p, apr_pool_t *plog,
+@@ -72,9 +72,10 @@ int ssl_init_Module(apr_pool_t *p, apr_pool_t *plog,
      /*
       * Let us cleanup on restarts and exists
       */
@@ -24,8 +24,7 @@ index 29b0fc8..338f745 100644
 +    /* Run before pconf destroys child pools.  The SHMCB cache owns a child
 +     * pool whose APR cleanups must be removed by ssl_scache_kill() first. */
 +    apr_pool_pre_cleanup_register(p, base_server,
-+                                  ssl_init_ModuleKill,
-+                                  apr_pool_cleanup_null);
++                                  ssl_init_ModuleKill);
 
      /*
       * Any init round fixes the global config
