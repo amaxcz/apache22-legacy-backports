@@ -88,16 +88,16 @@ local $/;
 my $source = <$in>;
 close $in or die "Cannot close $path: $!\n";
 
-my $marker = '# Include configured package DSOs before generated test directives.';
+my $marker = '# Load the packaged mod_ssl DSO before generated SSL directives.';
 exit 0 if index($source, $marker) >= 0;
 
 my $needle = '    $self->get_httpd_static_modules;';
 my $replacement = <<'PATCHED';
     $self->get_httpd_static_modules;
-    # Include configured package DSOs before generated test directives.
+    # Load the packaged mod_ssl DSO before generated SSL directives.
     if (-r '/etc/apache2/mods-available/ssl.load') {
         $self->{modules}->{'mod_ssl.c'} = 1;
-        $self->preamble(Include => '/etc/apache2/mods-available/*.load');
+        $self->preamble(Include => '/etc/apache2/mods-available/ssl.load');
     }
 PATCHED
 my $count = () = $source =~ /\Q$needle\E/g;
@@ -108,19 +108,7 @@ open my $out, '>', $path or die "Cannot write $path: $!\n";
 print {$out} $source or die "Cannot write $path: $!\n";
 close $out or die "Cannot close $path: $!\n";
 PERL
-  echo "Apache-Test will load configured package DSOs before generated directives"
-  PACKAGE_HTTPD_WRAPPER="$LOG_DIR/httpd-package-wrapper"
-  cat > "$PACKAGE_HTTPD_WRAPPER" <<EOF
-#!/bin/sh
-if [ "\$#" -eq 1 ] && [ "\$1" = "-l" ]; then
-  "$HTTPD" -l
-  printf '\tmod_ssl.c\\n'
-  exit 0
-fi
-exec "$HTTPD" "\$@"
-EOF
-  chmod 755 "$PACKAGE_HTTPD_WRAPPER"
-  echo "Apache-Test will discover mod_ssl.c because the package test config loads ssl.load"
+  echo "Apache-Test will load the installed mod_ssl DSO before generated SSL directives"
 fi
 perl Makefile.PL -apxs "$APXS" 2>&1 | tee "$LOG_DIR/configure.log"
 make -j"$(nproc)" 2>&1 | tee "$LOG_DIR/build.log"
@@ -203,7 +191,6 @@ EOF
   package)
     # Run the installed production package without sanitizer or profiler.
     mode_env=()
-    HTTPD_FOR_TESTS=$PACKAGE_HTTPD_WRAPPER
     ;;
   *)
     echo "Unknown Apache-Test run mode: $MODE" >&2
