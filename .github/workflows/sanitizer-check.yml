@@ -1079,6 +1079,7 @@ jobs:
           cmake --build /tmp/heaptrack-build --parallel "$(nproc)"
           cmake --install /tmp/heaptrack-build
           echo /opt/heaptrack/bin >> "$GITHUB_PATH"
+          export PATH="/opt/heaptrack/bin:$PATH"
           heaptrack --version
           heaptrack_print --version
           heaptrack --help 2>&1 | grep -F -- '--follow-children'
