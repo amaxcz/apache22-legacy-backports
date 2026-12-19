@@ -100,6 +100,7 @@ ForensicLog $WORK/forensic.log
 SSLMutex default
 SSLSessionCache shmcb:$WORK/ssl_scache(512000)
 SSLPassPhraseDialog exec:$WORK/passphrase.sh
+SSLProtocol all +TLSv1.3
 LogFormat "%P" pid_only
 CustomLog $WORK/access-pids.log pid_only
 DocumentRoot $WORK/www
