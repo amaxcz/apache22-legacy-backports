@@ -18,8 +18,11 @@ read_header() {
 }
 
 header=$(read_header "$profile")
+raw_profile=
 case "$profile" in
-  *.raw.zst|*.raw.gz|*.raw) ;;
+  *.raw.zst|*.raw.gz|*.raw)
+    raw_profile=$profile
+    ;;
   *)
     case "$header" in
       x\ *|m\ *)
@@ -29,29 +32,31 @@ case "$profile" in
           *) raw_profile="${profile}.raw" ;;
         esac
         mv -- "$profile" "$raw_profile"
-        heaptrack --interpret "$raw_profile" >&2
-        case "$raw_profile" in
-          *.raw.zst) profile_base=${raw_profile%.raw.zst} ;;
-          *.raw.gz) profile_base=${raw_profile%.raw.gz} ;;
-          *.raw) profile_base=${raw_profile%.raw} ;;
-        esac
-        if [ -s "${profile_base}.zst" ]; then
-          profile="${profile_base}.zst"
-        elif [ -s "${profile_base}.gz" ]; then
-          profile="${profile_base}.gz"
-        else
-          echo "Heaptrack interpretation produced no compressed profile for: $raw_profile" >&2
-          exit 1
-        fi
-        [ -s "$profile" ] || { echo "Heaptrack interpretation produced no profile: $profile" >&2; exit 1; }
-        header=$(read_header "$profile")
-        case "$header" in
-          x\ *|m\ *) echo "Heaptrack profile is still raw after interpretation: $profile" >&2; exit 1 ;;
-        esac
         ;;
     esac
     ;;
 esac
+
+if [ -n "$raw_profile" ]; then
+  heaptrack --interpret "$raw_profile" >&2
+  case "$raw_profile" in
+    *.raw.zst) profile_base=${raw_profile%.raw.zst} ;;
+    *.raw.gz) profile_base=${raw_profile%.raw.gz} ;;
+    *.raw) profile_base=${raw_profile%.raw} ;;
+  esac
+  if [ -s "${profile_base}.zst" ]; then
+    profile="${profile_base}.zst"
+  elif [ -s "${profile_base}.gz" ]; then
+    profile="${profile_base}.gz"
+  else
+    echo "Heaptrack interpretation produced no compressed profile for: $raw_profile" >&2
+    exit 1
+  fi
+  header=$(read_header "$profile")
+  case "$header" in
+    x\ *|m\ *) echo "Heaptrack profile is still raw after interpretation: $profile" >&2; exit 1 ;;
+  esac
+fi
 
 # Retain the full leaked-stack export alongside the human-readable summary.
 heaptrack_print --print-leaks=1 \
