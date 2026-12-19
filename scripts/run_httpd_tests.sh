@@ -72,6 +72,11 @@ if [ "$MODE" = package ]; then
       echo "The packaged ssl.load does not load ssl_module" >&2
       exit 1
     }
+  a2enmod -q ssl
+  test -r /etc/apache2/mods-enabled/ssl.load || {
+    echo "Could not enable the packaged mod_ssl DSO for Apache-Test" >&2
+    exit 1
+  }
 
   test_config_parse="${APACHE_TEST_PERL5LIB:?APACHE_TEST_PERL5LIB must point to the pinned Apache-Test library}/Apache/TestConfigParse.pm"
   test -r "$test_config_parse" || {
@@ -97,7 +102,7 @@ my $replacement = <<'PATCHED';
     # Load the packaged mod_ssl DSO before generated SSL directives.
     if (-r '/etc/apache2/mods-available/ssl.load') {
         $self->{modules}->{'mod_ssl.c'} = 1;
-        $self->preamble(Include => '/etc/apache2/mods-available/ssl.load');
+        $self->preamble(Include => '/etc/apache2/mods-enabled/*.load');
     }
 PATCHED
 my $count = () = $source =~ /\Q$needle\E/g;
@@ -108,7 +113,7 @@ open my $out, '>', $path or die "Cannot write $path: $!\n";
 print {$out} $source or die "Cannot write $path: $!\n";
 close $out or die "Cannot close $path: $!\n";
 PERL
-  echo "Apache-Test will load the installed mod_ssl DSO before generated SSL directives"
+  echo "Apache-Test will load enabled package DSOs before generated directives"
 fi
 perl Makefile.PL -apxs "$APXS" 2>&1 | tee "$LOG_DIR/configure.log"
 make -j"$(nproc)" 2>&1 | tee "$LOG_DIR/build.log"
