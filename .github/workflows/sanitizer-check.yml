@@ -722,6 +722,25 @@ jobs:
             echo "- Dependency build: \`${BUILD_OUTCOME:-not reached}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Stage diagnostic dependency trees
+        if: success()
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/profile-dependencies"
+          mkdir -p "$stage"
+          tar -C /opt -czf "$stage/profile-dependency-trees.tar.gz" \
+            san-static deep-static/vg
+
+      - name: Upload diagnostic dependency trees
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: diagnostic-dependency-trees
+          path: ${{ runner.temp }}/profile-dependencies/profile-dependency-trees.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
   # Additional O0/O2 ASan/UBSan and Valgrind profiles are manually selectable.
   deep-checks:
     if: github.event_name == 'workflow_dispatch' && inputs.deep_checks == true
@@ -795,20 +814,21 @@ jobs:
           ref: ${{ steps.upstream.outputs.sha }} # upstream-tarballs
           path: tarballs
 
-      - name: Restore /opt/san-static cache
-        id: cache-san-static
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Download validated diagnostic dependency trees
+        id: download-dependencies
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          path: /opt/san-static
-          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
-
-      - name: Restore patched Valgrind dependency tree
-        id: cache-vg-deps
-        if: matrix.valgrind == true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: /opt/deep-static/vg
-          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+          name: diagnostic-dependency-trees
+          path: ${{ runner.temp }}/profile-dependencies
+      - name: Install diagnostic dependency trees
+        run: |
+          set -euo pipefail
+          tar -C /opt -xzf "$RUNNER_TEMP/profile-dependencies/profile-dependency-trees.tar.gz"
+          test -x /opt/san-static/openssl/bin/openssl
+          test -r /opt/deep-static/vg/apr/include/apr-1/apr.h
+          test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h
+          test -r /opt/deep-static/vg/expat/include/expat.h
+          test "$(sh /opt/deep-static/vg/apr-util/bin/apu-1-config --version)" = 1.4.1
 
       - name: Build unstripped Apache with ${{ matrix.opt }} -g2
         id: build-apache
@@ -949,15 +969,14 @@ jobs:
           APACHE_TEST_VG_OUTCOME: ${{ steps.apache-test-vg.outcome }}
           APACHE_TEST_ASAN_OUTCOME: ${{ steps.apache-test-asan.outcome }}
           VG_ARTIFACT_OUTCOME: ${{ steps.upload-vg.outcome }}
-          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
-          VG_CACHE_HIT: ${{ steps.cache-vg-deps.outputs.cache-hit }}
+          DEPENDENCY_ARTIFACT_OUTCOME: ${{ steps.download-dependencies.outcome }}
         run: |
           {
             echo '## Deep sanitizer lane'
             echo "- Lane: \`${LANE}\`; compiler: \`gcc\`; optimization: \`${OPT}\`; MPM: \`${MPM}\`"
             echo "- Patched source: \`${SOURCE_SHA}\`"
             echo "- Mode: \`$([ "$VALGRIND" = true ] && echo Valgrind || echo ASan/UBSan)\`"
-            echo "- Exact sanitizer dependency cache: \`${SAN_CACHE_HIT:-miss or unavailable}\`; patched Valgrind dependency cache: \`${VG_CACHE_HIT:-not applicable}\`"
+            echo "- Validated diagnostic dependency artifact: \`${DEPENDENCY_ARTIFACT_OUTCOME:-not available}\`"
             echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused suite: \`${FOCUSED_VG_OUTCOME:-${FOCUSED_ASAN_OUTCOME:-not applicable}}\`"
             echo "- Apache-Test: \`${APACHE_TEST_VG_OUTCOME:-${APACHE_TEST_ASAN_OUTCOME:-not applicable}}\`"
             echo "- Valgrind reports artifact upload: \`${VG_ARTIFACT_OUTCOME:-not applicable}\`"
@@ -991,7 +1010,9 @@ jobs:
           set -euo pipefail
           source_sha=$(cat repo/patched-source.sha)
           upstream_sha=$(cat repo/upstream-tarballs.sha)
-          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          case "$source_sha$upstream_sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#source_sha}" -eq 40 ]
+          [ "${#upstream_sha}" -eq 40 ]
           printf 'source_sha=%s\nupstream_sha=%s\n' "$source_sha" "$upstream_sha" >> "$GITHUB_OUTPUT"
       - name: Checkout pinned patched-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1005,18 +1026,21 @@ jobs:
           persist-credentials: false
           ref: ${{ steps.pins.outputs.upstream_sha }}
           path: tarballs
-      - name: Restore shared sanitizer dependencies
-        id: cache-san-static
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Download validated diagnostic dependency trees
+        id: download-dependencies
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          path: /opt/san-static
-          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
-      - name: Restore patched Valgrind dependencies
-        id: cache-vg-deps
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: /opt/deep-static/vg
-          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+          name: diagnostic-dependency-trees
+          path: ${{ runner.temp }}/profile-dependencies
+      - name: Install diagnostic dependency trees
+        run: |
+          set -euo pipefail
+          tar -C /opt -xzf "$RUNNER_TEMP/profile-dependencies/profile-dependency-trees.tar.gz"
+          test -x /opt/san-static/openssl/bin/openssl
+          test -r /opt/deep-static/vg/apr/include/apr-1/apr.h
+          test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h
+          test -r /opt/deep-static/vg/expat/include/expat.h
+          test "$(sh /opt/deep-static/vg/apr-util/bin/apu-1-config --version)" = 1.4.1
       - name: Build Apache for profiling
         id: build-apache
         run: TARBALL_DIR="$GITHUB_WORKSPACE/tarballs" bash repo/scripts/build_profile_httpd.sh "$GITHUB_WORKSPACE/repo" "$GITHUB_WORKSPACE/src" /tmp/profile-httpd
@@ -1062,14 +1086,13 @@ jobs:
           APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
           RENDER_OUTCOME: ${{ steps.render.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
-          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
-          VG_CACHE_HIT: ${{ steps.cache-vg-deps.outputs.cache-hit }}
+          DEPENDENCY_ARTIFACT_OUTCOME: ${{ steps.download-dependencies.outcome }}
         run: |
           {
             echo '## Massif profile'
             echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`; upstream inputs: \`${UPSTREAM_SHA:-not resolved}\`"
             echo '- Instrumentation: Valgrind Massif; Apache MPM: prefork'
-            echo "- Exact dependency caches: sanitizer \`${SAN_CACHE_HIT:-miss or unavailable}\`; patched APR pool-debug tree \`${VG_CACHE_HIT:-miss or unavailable}\`"
+            echo "- Validated diagnostic dependency artifact: \`${DEPENDENCY_ARTIFACT_OUTCOME:-not available}\`"
             echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused profile suite: \`${PROFILE_OUTCOME:-not reached}\`"
             echo "- Apache-Test under Massif: \`${APACHE_TEST_OUTCOME:-not reached}\`"
             echo "- Summary rendering: \`${RENDER_OUTCOME:-not reached}\`; profile artifact upload: \`${UPLOAD_OUTCOME:-not reached}\`"
@@ -1128,7 +1151,9 @@ jobs:
           set -euo pipefail
           source_sha=$(cat repo/patched-source.sha)
           upstream_sha=$(cat repo/upstream-tarballs.sha)
-          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          case "$source_sha$upstream_sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#source_sha}" -eq 40 ]
+          [ "${#upstream_sha}" -eq 40 ]
           printf 'source_sha=%s\nupstream_sha=%s\n' "$source_sha" "$upstream_sha" >> "$GITHUB_OUTPUT"
       - name: Checkout pinned patched-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1142,18 +1167,21 @@ jobs:
           persist-credentials: false
           ref: ${{ steps.pins.outputs.upstream_sha }}
           path: tarballs
-      - name: Restore shared sanitizer dependencies
-        id: cache-san-static
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Download validated diagnostic dependency trees
+        id: download-dependencies
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          path: /opt/san-static
-          key: ubuntu2604-san-static-v3-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/openssl/*', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
-      - name: Restore patched Valgrind dependencies
-        id: cache-vg-deps
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: /opt/deep-static/vg
-          key: ubuntu2604-deep-vg-v1-${{ hashFiles('tarballs/SHA256SUMS', 'repo/patches/apr/*', 'repo/patches/apr-util/*', 'repo/patches/expat/*', 'repo/.github/workflows/sanitizer-check.yml') }}
+          name: diagnostic-dependency-trees
+          path: ${{ runner.temp }}/profile-dependencies
+      - name: Install diagnostic dependency trees
+        run: |
+          set -euo pipefail
+          tar -C /opt -xzf "$RUNNER_TEMP/profile-dependencies/profile-dependency-trees.tar.gz"
+          test -x /opt/san-static/openssl/bin/openssl
+          test -r /opt/deep-static/vg/apr/include/apr-1/apr.h
+          test -r /opt/deep-static/vg/apr-util/include/apr-1/apu_version.h
+          test -r /opt/deep-static/vg/expat/include/expat.h
+          test "$(sh /opt/deep-static/vg/apr-util/bin/apu-1-config --version)" = 1.4.1
       - name: Build Apache for profiling
         id: build-apache
         run: TARBALL_DIR="$GITHUB_WORKSPACE/tarballs" bash repo/scripts/build_profile_httpd.sh "$GITHUB_WORKSPACE/repo" "$GITHUB_WORKSPACE/src" /tmp/profile-httpd
@@ -1220,14 +1248,13 @@ jobs:
           APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
           RENDER_OUTCOME: ${{ steps.render.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
-          SAN_CACHE_HIT: ${{ steps.cache-san-static.outputs.cache-hit }}
-          VG_CACHE_HIT: ${{ steps.cache-vg-deps.outputs.cache-hit }}
+          DEPENDENCY_ARTIFACT_OUTCOME: ${{ steps.download-dependencies.outcome }}
         run: |
           {
             echo '## Heaptrack profile'
             echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`; upstream inputs: \`${UPSTREAM_SHA:-not resolved}\`"
             echo '- Instrumentation: Heaptrack; Apache MPM: prefork'
-            echo "- Exact dependency caches: sanitizer \`${SAN_CACHE_HIT:-miss or unavailable}\`; patched APR pool-debug tree \`${VG_CACHE_HIT:-miss or unavailable}\`"
+            echo "- Validated diagnostic dependency artifact: \`${DEPENDENCY_ARTIFACT_OUTCOME:-not available}\`"
             echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused profile suite: \`${PROFILE_OUTCOME:-not reached}\`"
             echo "- Apache-Test under Heaptrack: \`${APACHE_TEST_OUTCOME:-not reached}\`"
             echo "- Summary rendering: \`${RENDER_OUTCOME:-not reached}\`; profile artifact upload: \`${UPLOAD_OUTCOME:-not reached}\`"
@@ -1261,7 +1288,9 @@ jobs:
           set -euo pipefail
           source_sha=$(cat repo/patched-source.sha)
           upstream_sha=$(cat repo/upstream-tarballs.sha)
-          [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          case "$source_sha$upstream_sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#source_sha}" -eq 40 ]
+          [ "${#upstream_sha}" -eq 40 ]
           printf 'source_sha=%s\nupstream_sha=%s\n' "$source_sha" "$upstream_sha" >> "$GITHUB_OUTPUT"
       - name: Checkout pinned patched-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
