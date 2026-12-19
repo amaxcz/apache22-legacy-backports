@@ -15,8 +15,9 @@ HTTP_PORT=18090
 PIDFILE="$WORK/httpd.pid"
 cleanup() {
   status=$?
+  trap - EXIT TERM INT
   if [ -f "$PIDFILE" ]; then
-    timeout --signal=TERM --kill-after=5 10 \
+    timeout --signal=TERM --kill-after=2s 3s \
       "$HTTPD" -f "$WORK/httpd.conf" -k stop >/dev/null 2>&1 || true
   fi
   if [ "$KEEP_WORK" = 1 ] || [ "$status" -ne 0 ]; then
@@ -221,7 +222,9 @@ wait_ready() {
     sleep 0.25
   done
   echo "ERROR: HTTPS endpoint did not become ready" >&2
-  cat "$WORK/error.log" >&2 || true
+  echo "[mod_ssl] error.log lines: $(wc -l < "$WORK/error.log" | tr -d ' ')" >&2
+  tail -n 100 "$WORK/error.log" >&2 || true
+  ps -eo pid,ppid,stat,wchan:24,args | grep -E '[a]pache2|[h]ttpd' >&2 || true
   return 1
 }
 
@@ -244,7 +247,8 @@ MASTER_PID=$(cat "$PIDFILE")
 grep -q 'mod_ssl\.so' "/proc/$MASTER_PID/maps"
 cat "/proc/$MASTER_PID/maps" > "$WORK/mod_ssl-maps.before"
 echo "[mod_ssl] Sending graceful restart while shared mod_ssl is mapped (pid=$MASTER_PID)"
-"$HTTPD" -f "$WORK/httpd.conf" -k graceful
+timeout --signal=TERM --kill-after=3s 10s \
+  "$HTTPD" -f "$WORK/httpd.conf" -k graceful
 wait_ready
 MASTER_PID=$(cat "$PIDFILE")
 cat "/proc/$MASTER_PID/maps" > "$WORK/mod_ssl-maps.after-graceful-1"
@@ -261,7 +265,8 @@ rotation_serial=$((RANDOM + 1))
 mv "$WORK/server-ecc.next.crt" "$WORK/server-ecc.crt"
 ECC_EXPECTED_FP=$(certificate_fingerprint "$WORK/server-ecc.crt")
 cat "$WORK/server-rsa.crt" "$WORK/server-ecc.crt" > "$WORK/server-ca.pem"
-"$HTTPD" -f "$WORK/httpd.conf" -k graceful
+timeout --signal=TERM --kill-after=3s 10s \
+  "$HTTPD" -f "$WORK/httpd.conf" -k graceful
 wait_ready
 MASTER_PID=$(cat "$PIDFILE")
 cat "/proc/$MASTER_PID/maps" > "$WORK/mod_ssl-maps.after-graceful-2"
@@ -314,5 +319,6 @@ echo "[DSO] TLS survived graceful; shared Digest, balancer and forensic modules 
   "$OPENSSL_CMD" version
   printf '\nApache module list:\n%s\n' "$MODULE_LIST"
 } > "$WORK/runtime-identity.txt" 2>&1
-"$HTTPD" -f "$WORK/httpd.conf" -k stop
+timeout --signal=TERM --kill-after=3s 10s \
+  "$HTTPD" -f "$WORK/httpd.conf" -k stop
 rm -f "$PIDFILE"

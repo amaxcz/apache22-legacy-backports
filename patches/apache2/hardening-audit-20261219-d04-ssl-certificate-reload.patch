@@ -1,40 +1,28 @@
 diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
-index b092597..5986c84 100644
+index b092597..650eddb 100644
 --- a/modules/ssl/ssl_engine_pphrase.c
 +++ b/modules/ssl/ssl_engine_pphrase.c
-@@ -223,6 +223,7 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
-         algoCert = SSL_ALGO_UNKNOWN;
-         algoKey  = SSL_ALGO_UNKNOWN;
-         for (i = 0, j = 0; i < SSL_AIDX_MAX && sc->server->pks->cert_files[i] != NULL; i++) {
+@@ -225,0 +226 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 +            int key_reused = 0;
- 
-             apr_cpystrn(szPath, sc->server->pks->cert_files[i], sizeof(szPath));
-             if ((rv = exists_and_readable(szPath, p, NULL)) != APR_SUCCESS) {
-@@ -381,11 +382,17 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
-                                          "%s reusing existing "
-                                          "%s private key on restart",
-                                          cpVHostID, ssl_asn1_keystr(i));
+@@ -384 +385,2 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 -                            goto next_certificate;
 +                            key_reused = 1;
 +                            break;
-                         }
-                     }
-                 }
- 
+@@ -388,0 +391,5 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 +                if (key_reused) {
 +                    algoKey |= at;
-+                    continue;
++                    break;
 +                }
 +
-                 passphrase_entered = FALSE;
-                 ssl_pphrase_server_rec = s; /* to make up for sslc flaw */
- 
-@@ -587,8 +594,6 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
-              */
-             EVP_PKEY_free(pPrivateKey);
-         }
+@@ -494,0 +502,8 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
++            /* A cached key completes this certificate without entering the
++             * normal key decoding and cache insertion path.  Continue the
++             * outer certificate loop, not the inner pass phrase retry loop.
++             */
++            if (key_reused) {
++                continue;
++            }
++
+@@ -590,2 +604,0 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 -next_certificate:
 -        ;
-     }
- 
-     /*
