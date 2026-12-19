@@ -1,0 +1,503 @@
+{
+  "generated_at": "2026-12-19T09:24:34Z",
+  "generator": {
+    "apt_repo": "2026.12.02.1314",
+    "deb_utils": "2026.12.02.1314"
+  },
+  "openpgp_fingerprint": "8DDAA69FDE6C2B8A76D1EEBC6C9703C987E8BE47",
+  "key_gpg_sha256": "f48f48984ec7baafb4ca0156c9fe9f9b800e7ede809ec72acb6d19d3e33ebd02",
+  "key_asc_sha256": "d7f3f0da42ddedc9c8b162523a2f893e838877f5a7d138b191c867c39dee47a5",
+  "suites": [
+    "wheezy",
+    "precise"
+  ],
+  "component": "main",
+  "packages": [
+    {
+      "suite": "wheezy",
+      "package": "apache2",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2/apache2_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 1452,
+      "sha256": "3e4c0ca3d1967d021571877db1ebdbfddb541bb1a150295d314f4c42838a5a31"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-dbg",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-dbg/apache2-dbg_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 1881654,
+      "sha256": "77c04320a2d2aa5025af85060dcd7813d0c266e69d1f4488704faffe615301f3"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-doc",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "all",
+      "filename": "pool/main/a/apache2-doc/apache2-doc_2.2.22-20+amaxcz.20261219.0914_all.deb",
+      "size": 1790316,
+      "sha256": "dd57ce69ac98eec41aa901217f93be0761188ada8221d93b0ca19ab014f1f4e7"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-mpm-event",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-event/apache2-mpm-event_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 2316,
+      "sha256": "395d197a6ade5d39e0350f04e6d216bb178f806ddada00afa7e7f329594af792"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-mpm-itk",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-itk/apache2-mpm-itk_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 2336,
+      "sha256": "71d27d83a1605896844eb49517b1fac9c285d21a09e4900f86a0b7481a5aebe7"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-mpm-prefork",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-prefork/apache2-mpm-prefork_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 2358,
+      "sha256": "88e398255dd2a8af72f52cb25e6e981f983ae77a07366098e1669808cfb497ad"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-mpm-worker",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-worker/apache2-mpm-worker_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 2250,
+      "sha256": "1c3fe4be93dd250b8a825c91b4a76c7ba0eb5b47ef8c10f425991988dbf08be1"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-prefork-dev",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-prefork-dev/apache2-prefork-dev_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 116074,
+      "sha256": "fbe18bc2a53e912177f05640544a6116de45b09c8f9573d6b34d2c038a649003"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-suexec",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-suexec/apache2-suexec_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 109094,
+      "sha256": "f49b7d15918d75174b707359c220adc79bdac54cb242c9024d572086e319f3f4"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-suexec-custom",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-suexec-custom/apache2-suexec-custom_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 110678,
+      "sha256": "d28059759c4d30c730380a2fbe078a310fc3683753ddbf6ec65015eb1e53999c"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-threaded-dev",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-threaded-dev/apache2-threaded-dev_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 116966,
+      "sha256": "9e0e0a0e0c944612b922d91ebf6cfb1735ccdf9287d0069e94fe22b6272e0e18"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2-utils",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-utils/apache2-utils_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 1172666,
+      "sha256": "f3e2a54c4d5367c5049d1a63d40c4c5a121c559cb7781ce5db3d1d8193adf577"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2.2-bin",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2.2-bin/apache2.2-bin_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 1923752,
+      "sha256": "37038626729f5ed7c8eba179dd77c5410ef0591c4c57aeec9120d88f343ca7cf"
+    },
+    {
+      "suite": "wheezy",
+      "package": "apache2.2-common",
+      "version": "2.2.22-20+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2.2-common/apache2.2-common_2.2.22-20+amaxcz.20261219.0914_amd64.deb",
+      "size": 295456,
+      "sha256": "6a6004c06ec8c1a262e85cb843fa1423bc57923fbf1b6a81c9a1c5cb3b2c6196"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libapache2-mod-rpaf",
+      "version": "0.8.4-2+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapache2-mod-rpaf/libapache2-mod-rpaf_0.8.4-2+amaxcz.20261219.0914_amd64.deb",
+      "size": 8032,
+      "sha256": "e9b153ecd905a3016feae4f1c8503bd61c5950fe6b516ef862bc5fadf5d373c2"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libapr1",
+      "version": "1.4.6-3+deb7u2+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapr1/libapr1_1.4.6-3+deb7u2+amaxcz.20261219.0914_amd64.deb",
+      "size": 106898,
+      "sha256": "16133d1d735e07d3d201a6d7a04f8384043fdbe7ba8fe8a85f2b72d8c9a40669"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libapr1-dbg",
+      "version": "1.4.6-3+deb7u2+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapr1-dbg/libapr1-dbg_1.4.6-3+deb7u2+amaxcz.20261219.0914_amd64.deb",
+      "size": 247678,
+      "sha256": "1f3958c07c1841f27c2da4e5421c3bc4aaab5a2b8911d5eed9e45d7865fed389"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libapr1-dev",
+      "version": "1.4.6-3+deb7u2+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapr1-dev/libapr1-dev_1.4.6-3+deb7u2+amaxcz.20261219.0914_amd64.deb",
+      "size": 1126368,
+      "sha256": "c47b31def00ec1559520fab3ffe2f40038900d4425ffa854009002e75a465088"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1/libaprutil1_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 1188348,
+      "sha256": "494bcc05558b05371fd87e2a2315915961d80131c49f29f1bff686c46984c67b"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dbd-freetds",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-freetds/libaprutil1-dbd-freetds_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 19914,
+      "sha256": "ea621001eaf76dad671d770cbeb57261b49686b1a8f28017723074ff2bc63d8d"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dbd-mysql",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-mysql/libaprutil1-dbd-mysql_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 21952,
+      "sha256": "2ac18328f07c7d57752a86d1d8ae56bd2239b6f576a5d10c9a7fef455ed5a138"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dbd-odbc",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-odbc/libaprutil1-dbd-odbc_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 25992,
+      "sha256": "af43ad67ba4cd1a85ee17ef04fbfc31987cf19c3d88b16e8ba64b3c605f8574d"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dbd-pgsql",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-pgsql/libaprutil1-dbd-pgsql_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 21768,
+      "sha256": "1e5ab3f90122f47c88c96a02173d2153bcccfe7161a100503b681da74961ff6c"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dbd-sqlite3",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-sqlite3/libaprutil1-dbd-sqlite3_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 19468,
+      "sha256": "63c72ff10050f4b526f8386888924304205cba952f5677246225ae0ffc351074"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dbg",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbg/libaprutil1-dbg_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 412140,
+      "sha256": "203c3e7491ab26dc8269b254b18c2206899460c366dacf5bf6d5b1985394ed2a"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-dev",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dev/libaprutil1-dev_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 719922,
+      "sha256": "298710199d86e4809de0cb12e308be7e60fd0862e6a2efad45b20db353e42844"
+    },
+    {
+      "suite": "wheezy",
+      "package": "libaprutil1-ldap",
+      "version": "1.4.1-3+deb7u1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-ldap/libaprutil1-ldap_1.4.1-3+deb7u1+amaxcz.20261219.0914_amd64.deb",
+      "size": 16962,
+      "sha256": "562bdb20d887fa138d0062c70c49aff47e85272f0fca1bf5b7c41d2ea9cd24e3"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2/apache2_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 1502,
+      "sha256": "be4ef3bfda82b1ac10ca9e5b0e50a735352defcbacf82809119ffdf7d119aed2"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-dbg",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-dbg/apache2-dbg_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 3163476,
+      "sha256": "6c15e8363a2b7eca281cb0c7a98ce31879497433dc04640eb6c6a237a2b74fdc"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-doc",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "all",
+      "filename": "pool/main/a/apache2-doc/apache2-doc_2.2.22-10+amaxcz.20261219.0914_all.deb",
+      "size": 2708876,
+      "sha256": "937057c0ba33c4a906f1fbeaa94ceb5991bff795feac6c3c987576849c1b4ed8"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-mpm-event",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-event/apache2-mpm-event_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 2372,
+      "sha256": "a1dd9be53dc8201adb37be5820854242acf6a11b3018b7527e30350327cb2f29"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-mpm-itk",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-itk/apache2-mpm-itk_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 2404,
+      "sha256": "49b0e54bc6ce6ad0ae78457b0f0effb0575af75c145319183ad220b3764f55ee"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-mpm-prefork",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-prefork/apache2-mpm-prefork_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 2418,
+      "sha256": "1bd2f5cf368e629302089826312e91f5839c25a482f7f42f9e3c76a6016b15dc"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-mpm-worker",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-mpm-worker/apache2-mpm-worker_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 2312,
+      "sha256": "9394c30d50147abe4e61e4f2b57d0ac724c0d2956568457db04517b2f2cea139"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-prefork-dev",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-prefork-dev/apache2-prefork-dev_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 140268,
+      "sha256": "54f23a9e9f3fac67bf3f8cc02f6de3a6084744e077e09c04aa793fd5d48233b7"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-suexec",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-suexec/apache2-suexec_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 68694,
+      "sha256": "75da6e7a1d75d3274329349b351d84abbe04a89fa590184adf31e7d5b084e513"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-suexec-custom",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-suexec-custom/apache2-suexec-custom_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 70432,
+      "sha256": "14bda69ae05543b69c9b20a13661c2d6a20ca13ef4918db9d57700ab4861403c"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-threaded-dev",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-threaded-dev/apache2-threaded-dev_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 141482,
+      "sha256": "fe28db06414845dd297714a9c6980e176636e903d77675c506e70943408921ef"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2-utils",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2-utils/apache2-utils_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 1417782,
+      "sha256": "4a665b92b8bfb9b768aacc9f8915320420aa13ea766a5f7d64de7f9da60c6e3c"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2.2-bin",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2.2-bin/apache2.2-bin_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 3098766,
+      "sha256": "fb7afcf24fcaacd5132873b8f19c2f067fe7ec6e3065638b7d07993c1f214748"
+    },
+    {
+      "suite": "precise",
+      "package": "apache2.2-common",
+      "version": "2.2.22-10+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/a/apache2.2-common/apache2.2-common_2.2.22-10+amaxcz.20261219.0914_amd64.deb",
+      "size": 325616,
+      "sha256": "03eb912f27674971f84687955b36a28a351bd640015836db3381b5314e0ff041"
+    },
+    {
+      "suite": "precise",
+      "package": "libapache2-mod-rpaf",
+      "version": "0.8.4-1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapache2-mod-rpaf/libapache2-mod-rpaf_0.8.4-1+amaxcz.20261219.0914_amd64.deb",
+      "size": 7932,
+      "sha256": "f7021e76b7b4854b371a5e9e59f31b4d57795a02ccf45f463ddf7ed2b7249281"
+    },
+    {
+      "suite": "precise",
+      "package": "libapr1",
+      "version": "1.4.6-1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapr1/libapr1_1.4.6-1+amaxcz.20261219.0914_amd64.deb",
+      "size": 101696,
+      "sha256": "4c0b855346b2e5391d3678c1005e42779e84bddf80221c168cdee7ed66a84c94"
+    },
+    {
+      "suite": "precise",
+      "package": "libapr1-dbg",
+      "version": "1.4.6-1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapr1-dbg/libapr1-dbg_1.4.6-1+amaxcz.20261219.0914_amd64.deb",
+      "size": 201084,
+      "sha256": "d5bbc07ad53aa92a31e700cf1cab1f3e1507c76a310f1f6c6a522a439e589663"
+    },
+    {
+      "suite": "precise",
+      "package": "libapr1-dev",
+      "version": "1.4.6-1+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libapr1-dev/libapr1-dev_1.4.6-1+amaxcz.20261219.0914_amd64.deb",
+      "size": 1096256,
+      "sha256": "57fa4f899f3bdf100c08280badc52aa248761e196af09c65d38858d42d138309"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1/libaprutil1_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 159434,
+      "sha256": "174f83822e29643f61cf4c875be0b5d132d1ecce78f49ec5693333b672d93781"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dbd-freetds",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-freetds/libaprutil1-dbd-freetds_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 21696,
+      "sha256": "cdd44dd542551573fddb2e86e8751e4055a22def589a17049a78b9d149d32c98"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dbd-mysql",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-mysql/libaprutil1-dbd-mysql_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 23536,
+      "sha256": "9d0d86cadd448aef2366ae99582721f32c6755de223d69f5029489e646e992f1"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dbd-odbc",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-odbc/libaprutil1-dbd-odbc_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 27728,
+      "sha256": "6ef5c68b966b8462398f26ccdf9d54e892356fecccd81ae4e1a7a9d766d06966"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dbd-pgsql",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-pgsql/libaprutil1-dbd-pgsql_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 23582,
+      "sha256": "bcea2544de05a41b89457d6055925ad23f764e96d91842303730900eaac0f37b"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dbd-sqlite3",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbd-sqlite3/libaprutil1-dbd-sqlite3_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 21232,
+      "sha256": "352fd7b0c8eeb71981a23c7670b963dddcd52f9fec01224808ab6a02840eb781"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dbg",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dbg/libaprutil1-dbg_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 259940,
+      "sha256": "5a44c664ddce42792f7d01a3095b86559dbbb27c1b0787b8511a1502bdbb149d"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-dev",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-dev/libaprutil1-dev_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 641094,
+      "sha256": "e6d06cb3c298601e4cf7372b5ac7529e1e1623ace974d0dd2b5ff6c12166f637"
+    },
+    {
+      "suite": "precise",
+      "package": "libaprutil1-ldap",
+      "version": "1.3.12+dfsg-3+amaxcz.20261219.0914",
+      "architecture": "amd64",
+      "filename": "pool/main/l/libaprutil1-ldap/libaprutil1-ldap_1.3.12+dfsg-3+amaxcz.20261219.0914_amd64.deb",
+      "size": 18818,
+      "sha256": "1cfc715e0819c02c7b11e738d22dd3b2ca144a23c7c8de753f8a1b5dd3130209"
+    }
+  ]
+}
