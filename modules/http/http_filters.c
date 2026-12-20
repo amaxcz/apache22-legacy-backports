@@ -91,6 +91,16 @@ static apr_status_t bail_out_on_error(http_ctx_t *ctx,
     apr_bucket_brigade *bb = ctx->bb;
 
     apr_brigade_cleanup(bb);
+    ctx->eos_sent = 1;
+    f->r->connection->keepalive = AP_CONN_CLOSE;
+
+    /* A proxy response reads through the backend's output chain.  Error
+     * buckets belong on the client chain and cannot report this read error. */
+    if (f->r->proxyreq == PROXYREQ_RESPONSE) {
+        return http_error == HTTP_REQUEST_ENTITY_TOO_LARGE
+             ? APR_ENOSPC : APR_EINVAL;
+    }
+
     e = ap_bucket_error_create(http_error,
                                NULL, f->r->pool,
                                f->c->bucket_alloc);
@@ -100,16 +110,18 @@ static apr_status_t bail_out_on_error(http_ctx_t *ctx,
     APR_BRIGADE_INSERT_TAIL(bb, e);
     e = apr_bucket_eos_create(f->c->bucket_alloc);
     if (e == NULL) {
+        apr_brigade_cleanup(bb);
         return APR_ENOMEM;
     }
     APR_BRIGADE_INSERT_TAIL(bb, e);
-    ctx->eos_sent = 1;
     /* If chunked encoding / content-length are corrupt, we may treat parts
      * of this request's body as the next one's headers.
      * To be safe, disable keep-alive.
      */
-    f->r->connection->keepalive = AP_CONN_CLOSE;
-    return ap_pass_brigade(f->r->output_filters, bb);
+    {
+        apr_status_t rv = ap_pass_brigade(f->r->output_filters, bb);
+        return rv == APR_SUCCESS ? AP_FILTER_ERROR : rv;
+    }
 }
 
 /**
@@ -282,13 +294,15 @@ static apr_status_t parse_chunk_size(http_ctx_t *ctx, const char *buffer,
 }
 
 static apr_status_t read_chunked_trailers(http_ctx_t *ctx, ap_filter_t *f,
-                                          apr_bucket_brigade *b, int merge)
+                                          apr_bucket_brigade *b, int merge,
+                                          int *http_error)
 {
     int rv;
     apr_bucket *e;
     request_rec *r = f->r;
     apr_table_t *saved_headers_in = r->headers_in;
     int saved_status = r->status;
+    const char *error_notes;
 
     r->status = HTTP_OK;
     r->headers_in = r->trailers_in;
@@ -303,14 +317,16 @@ static apr_status_t read_chunked_trailers(http_ctx_t *ctx, ap_filter_t *f,
         rv = APR_SUCCESS;
     }
     else {
-        const char *error_notes = apr_table_get(r->notes,
-                                                "error-notes");
+        *http_error = r->status;
+        error_notes = apr_table_get(r->notes, "error-notes");
         ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r, 
                       "Error while reading HTTP trailer: %i%s%s",
                       r->status, error_notes ? ": " : "",
                       error_notes ? error_notes : "");
         rv = APR_EINVAL;
     }
+
+    r->status = saved_status;
 
     if (!merge || rv != APR_SUCCESS) {
         r->headers_in = saved_headers_in;
@@ -550,10 +566,11 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
             if (ctx->state == BODY_CHUNK_TRAILER) {
                 /* Treat UNSET as DISABLE - trailers aren't merged by default */
                 rv = read_chunked_trailers(ctx, f, b,
-                            conf->merge_trailers == AP_MERGE_TRAILERS_ENABLE);
+                            conf->merge_trailers == AP_MERGE_TRAILERS_ENABLE,
+                            &http_error);
                 if (rv != APR_SUCCESS) {
                     return bail_out_on_error(ctx, f,
-                             f->r->status ? f->r->status : HTTP_BAD_REQUEST);
+                             http_error ? http_error : HTTP_BAD_REQUEST);
                 }
                 return rv;
             }

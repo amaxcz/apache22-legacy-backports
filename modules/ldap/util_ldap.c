@@ -864,6 +864,13 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
                             ap_get_module_config(r->server->module_config,
                                                  &ldap_module);
 
+    /* The cache key remains valid if its URL node is evicted while the LDAP
+     * comparison runs without the cache lock. */
+    memset(&the_compare_node, 0, sizeof(the_compare_node));
+    the_compare_node.dn = (char *)dn;
+    the_compare_node.attrib = (char *)attrib;
+    the_compare_node.value = (char *)value;
+
     /* get cache entry (or create one) */
     LDAP_CACHE_LOCK();
     curnode.url = url;
@@ -883,9 +890,6 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
         }
         curtime = apr_time_now();
 
-        the_compare_node.dn = (char *)dn;
-        the_compare_node.attrib = (char *)attrib;
-        the_compare_node.value = (char *)value;
         the_compare_node.result = 0;
 
         compare_nodep = util_ald_cache_fetch(curl->compare_cache,

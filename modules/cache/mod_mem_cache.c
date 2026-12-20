@@ -236,6 +236,8 @@ static apr_status_t decrement_refcount(void *arg)
      * before attempting to remove it.
      */
     if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        /* Drop the request's reference. An entry still in the cache has its
+         * own reference, so only this request's reference can be released. */
         if (!apr_atomic_dec32(&obj->refcount)) {
             cleanup_cache_object(obj);
         }
@@ -244,8 +246,14 @@ static apr_status_t decrement_refcount(void *arg)
     if (!obj->complete) {
         tobj = cache_find(sconf->cache_cache, obj->key);
         if (tobj == obj) {
-            cache_remove(sconf->cache_cache, obj);
-            apr_atomic_dec32(&obj->refcount);
+            apr_status_t rv = cache_remove(sconf->cache_cache, obj);
+            if (rv == APR_SUCCESS) {
+                apr_atomic_dec32(&obj->refcount);
+            }
+            else {
+                ap_log_error(APLOG_MARK, APLOG_ERR, rv, NULL,
+                             "mem_cache: failed to remove incomplete cache object");
+            }
         }
     }
     if (sconf->lock) {
@@ -721,6 +729,18 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
     int eos = 0;
     int cacheable = 1;
 
+    /* An aborted response must never be published as a complete cache entry. */
+    if (r->no_cache || r->connection->aborted) {
+        return APR_EGENERAL;
+    }
+    for (e = APR_BRIGADE_FIRST(b); e != APR_BRIGADE_SENTINEL(b);
+         e = APR_BUCKET_NEXT(e)) {
+        if (AP_BUCKET_IS_ERROR(e)) {
+            r->no_cache = 1;
+            return APR_EGENERAL;
+        }
+    }
+
     if (mobj->type == CACHE_TYPE_FILE) {
         apr_file_t *file = NULL;
         int fd = 0;
@@ -771,6 +791,12 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
             if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                return APR_EGENERAL;
+            }
+            if (r->no_cache || r->connection->aborted) {
+                if (sconf->lock) {
+                    apr_thread_mutex_unlock(sconf->lock);
+                }
                 return APR_EGENERAL;
             }
             obj->complete = 1;
@@ -901,6 +927,12 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached url: %s", obj->key);
             if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                return APR_EGENERAL;
+            }
+            if (r->no_cache || r->connection->aborted) {
+                if (sconf->lock) {
+                    apr_thread_mutex_unlock(sconf->lock);
+                }
                 return APR_EGENERAL;
             }
             obj->complete = 1;

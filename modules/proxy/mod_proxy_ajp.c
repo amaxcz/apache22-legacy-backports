@@ -99,6 +99,84 @@ static int proxy_ajp_canon(request_rec *r, char *url)
 #define METHOD_IDEMPOTENT           1
 #define METHOD_IDEMPOTENT_WITH_ARGS 2
 
+/* Return one bounded payload chunk while retaining unread buckets for the
+ * next AJP GET_BODY_CHUNK.  APR's AJP allocation length is payload capacity,
+ * not the total frame size. */
+static apr_status_t ajp_read_body_chunk(request_rec *r,
+                                        apr_bucket_brigade *bb,
+                                        char *buffer, apr_size_t capacity,
+                                        apr_size_t *length, int *eos)
+{
+    apr_status_t rv;
+
+    *length = 0;
+    *eos = 0;
+    if (capacity == 0) {
+        return APR_EINVAL;
+    }
+    for (;;) {
+        apr_bucket *after, *b, *eos_bucket = NULL;
+        apr_bucket_brigade *rest;
+        apr_size_t avail = capacity;
+
+        if (APR_BRIGADE_EMPTY(bb)) {
+            rv = ap_get_brigade(r->input_filters, bb, AP_MODE_READBYTES,
+                                APR_BLOCK_READ, capacity);
+            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(bb)) {
+                return rv;
+            }
+            if (APR_BRIGADE_EMPTY(bb)) {
+                return APR_EAGAIN;
+            }
+        }
+
+        rv = apr_brigade_partition(bb, capacity, &after);
+        if (rv != APR_SUCCESS && !APR_STATUS_IS_INCOMPLETE(rv)) {
+            return rv;
+        }
+        if (APR_STATUS_IS_INCOMPLETE(rv)) {
+            after = APR_BRIGADE_SENTINEL(bb);
+        }
+        rest = apr_brigade_split(bb, after);
+        for (b = APR_BRIGADE_FIRST(bb); b != APR_BRIGADE_SENTINEL(bb);
+             b = APR_BUCKET_NEXT(b)) {
+            if (APR_BUCKET_IS_EOS(b)) {
+                eos_bucket = b;
+                break;
+            }
+        }
+
+        rv = apr_brigade_flatten(bb, buffer, &avail);
+        if (rv != APR_SUCCESS) {
+            APR_BRIGADE_CONCAT(bb, rest);
+            apr_brigade_destroy(rest);
+            return rv;
+        }
+        *length = avail;
+        if (eos_bucket && avail) {
+            APR_BUCKET_REMOVE(eos_bucket);
+            APR_BRIGADE_INSERT_TAIL(rest, eos_bucket);
+        }
+        else if (eos_bucket) {
+            *eos = 1;
+        }
+
+        apr_brigade_cleanup(bb);
+        APR_BRIGADE_CONCAT(bb, rest);
+        apr_brigade_destroy(rest);
+        if (*length || *eos) {
+            return APR_SUCCESS;
+        }
+        if (APR_BRIGADE_EMPTY(bb)) {
+            /* Ignore metadata-only brigades and continue looking for body
+             * bytes or EOS. A payload capacity is the AJP data allowance,
+             * excluding the frame header allocated by ajp_alloc_data_msg(). */
+            continue;
+        }
+        /* Discard metadata-only input such as FLUSH, but never signal EOF. */
+    }
+}
+
 static int is_idempotent(request_rec *r)
 {
     /*
@@ -181,6 +259,7 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
     apr_bucket_brigade *output_brigade;
     ajp_msg_t *msg;
     apr_size_t bufsiz = 0;
+    apr_size_t payload_capacity = 0;
     char *buff;
     char *send_body_chunk_buff;
     apr_uint16_t size;
@@ -264,6 +343,7 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
                      "proxy: ajp_alloc_data_msg failed");
         return HTTP_INTERNAL_SERVER_ERROR;
     }
+    payload_capacity = bufsiz;
 
     /* read the first bloc of data */
     input_brigade = apr_brigade_create(p, r->connection->bucket_alloc);
@@ -284,40 +364,23 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
     } else {
         /* Get client provided Content-Length header */
         content_length = get_content_length(r);
-        status = ap_get_brigade(r->input_filters, input_brigade,
-                                AP_MODE_READBYTES, APR_BLOCK_READ,
-                                maxsize - AJP_HEADER_SZ);
-
-        if (status != APR_SUCCESS) {
-            /* We had a failure: Close connection to backend */
-            conn->close++;
-            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                         "proxy: ap_get_brigade failed");
-            apr_brigade_destroy(input_brigade);
-            return HTTP_BAD_REQUEST;
+        {
+            int body_eos;
+            status = ajp_read_body_chunk(r, input_brigade, buff,
+                                         payload_capacity, &bufsiz, &body_eos);
+            if (status != APR_SUCCESS) {
+                /* We had a failure: Close connection to backend */
+                conn->close++;
+                ap_log_error(APLOG_MARK, APLOG_DEBUG, status, r->server,
+                             "proxy: request body read failed");
+                apr_brigade_destroy(input_brigade);
+                return HTTP_BAD_REQUEST;
+            }
+            if (body_eos) {
+                ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                             "proxy: request body ended before AJP response");
+            }
         }
-
-        /* have something */
-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
-            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                         "proxy: APR_BUCKET_IS_EOS");
-        }
-
-        /* Try to send something */
-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
-                     "proxy: data to read (max %" APR_SIZE_T_FMT
-                     " at %" APR_SIZE_T_FMT ")", bufsiz, msg->pos);
-
-        status = apr_brigade_flatten(input_brigade, buff, &bufsiz);
-        if (status != APR_SUCCESS) {
-            /* We had a failure: Close connection to backend */
-            conn->close++;
-            apr_brigade_destroy(input_brigade);
-            ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
-                         "proxy: apr_brigade_flatten");
-            return HTTP_INTERNAL_SERVER_ERROR;
-        }
-        apr_brigade_cleanup(input_brigade);
 
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                      "proxy: got %" APR_SIZE_T_FMT " bytes of data", bufsiz);
@@ -410,35 +473,18 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
         switch (result) {
             case CMD_AJP13_GET_BODY_CHUNK:
                 if (havebody) {
-                    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
-                        /* This is the end */
-                        bufsiz = 0;
+                    int body_eos;
+                    status = ajp_read_body_chunk(r, input_brigade, buff,
+                                                 payload_capacity, &bufsiz,
+                                                 &body_eos);
+                    if (status != APR_SUCCESS) {
+                        ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
+                                     r->server, "request body read failed");
+                        output_failed = 1;
+                        break;
+                    }
+                    if (body_eos) {
                         havebody = 0;
-                        ap_log_error(APLOG_MARK, APLOG_DEBUG, status, r->server,
-                                     "proxy: APR_BUCKET_IS_EOS");
-                    } else {
-                        status = ap_get_brigade(r->input_filters, input_brigade,
-                                                AP_MODE_READBYTES,
-                                                APR_BLOCK_READ,
-                                                maxsize - AJP_HEADER_SZ);
-                        if (status != APR_SUCCESS) {
-                            ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
-                                         r->server,
-                                         "ap_get_brigade failed");
-                            output_failed = 1;
-                            break;
-                        }
-                        bufsiz = maxsize;
-                        status = apr_brigade_flatten(input_brigade, buff,
-                                                     &bufsiz);
-                        apr_brigade_cleanup(input_brigade);
-                        if (status != APR_SUCCESS) {
-                            ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
-                                         r->server,
-                                         "apr_brigade_flatten failed");
-                            output_failed = 1;
-                            break;
-                        }
                     }
 
                     ajp_msg_reset(msg);
@@ -539,9 +585,14 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
                 }
                 break;
             case CMD_AJP13_END_RESPONSE:
+                if (!headers_sent) {
+                    backend_failed = 1;
+                    break;
+                }
                 status = ajp_parse_reuse(r, conn->data, &conn_reuse);
                 if (status != APR_SUCCESS) {
                     backend_failed = 1;
+                    break;
                 }
                 e = apr_bucket_eos_create(r->connection->bucket_alloc);
                 APR_BRIGADE_INSERT_TAIL(output_brigade, e);

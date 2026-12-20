@@ -244,6 +244,7 @@ typedef STACK_OF(X509) X509_STACK_TYPE;
 struct connection {
     apr_pool_t *ctx;
     apr_socket_t *aprsock;
+    apr_uint32_t generation;    /* changes whenever a new socket replaces this one */
     int state;
     apr_size_t read;            /* amount of bytes read */
     apr_size_t bread;           /* amount of body read */
@@ -1238,6 +1239,8 @@ static void start_connect(struct connection * c)
     if (!(started < requests))
     return;
 
+    ++c->generation;
+
     c->read = 0;
     c->bread = 0;
     c->connect = 0;
@@ -1877,8 +1880,10 @@ static void test(void)
         for (i = 0; i < n; i++) {
             const apr_pollfd_t *next_fd = &(pollresults[i]);
             struct connection *c;
+            apr_uint32_t generation;
 
             c = next_fd->client_data;
+            generation = c->generation;
 
             /*
              * If the connection isn't connected how can we check it?
@@ -1900,7 +1905,8 @@ static void test(void)
                 else if (retry == SSL_RETRY_WRITE) {
                     write_request(c);
                 }
-                else if (retry == SSL_RETRY_READ && read_connection(c)) {
+                else if (retry == SSL_RETRY_READ &&
+                         (read_connection(c) || c->generation != generation)) {
                     continue;
                 }
                 continue;
@@ -1923,14 +1929,12 @@ static void test(void)
              * connection is done and we loop here endlessly calling
              * apr_poll().
              */
-            if (((rv & APR_POLLIN) || (rv & APR_POLLPRI) ||
-                 (rv & APR_POLLHUP)) && read_connection(c)) {
-                /*
-                 * read_connection() closed this socket and may already have
-                 * started a replacement connection.  Do not apply event bits
-                 * from the old socket to the new connection.
-                 */
-                continue;
+            if ((rv & APR_POLLIN) || (rv & APR_POLLPRI) ||
+                (rv & APR_POLLHUP)) {
+                if (read_connection(c) || c->generation != generation) {
+                    /* Do not apply an old socket's event to a replacement. */
+                    continue;
+                }
             }
             if ((rv & APR_POLLERR) || (rv & APR_POLLNVAL)) {
                 apr_pollfd_t remove_pollfd = { 0 };
@@ -1987,6 +1991,9 @@ static void test(void)
                 }
                 else {
                     write_request(c);
+                }
+                if (c->generation != generation) {
+                    continue;
                 }
             }
 

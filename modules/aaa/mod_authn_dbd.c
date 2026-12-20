@@ -155,6 +155,14 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
             return AUTH_GENERAL_ERROR;
         }
         if (dbd_password == NULL) {
+            const char *entry = apr_dbd_get_entry(dbd->driver, row, 0);
+            if (entry) {
+                /* Some drivers invalidate row values when the cursor advances. */
+                dbd_password = apr_pstrdup(r->pool, entry);
+                apr_pool_cleanup_register(r->pool, (void *)dbd_password,
+                                          authn_secure_zero_cleanup,
+                                          apr_pool_cleanup_null);
+            }
 #if APU_MAJOR_VERSION > 1 || (APU_MAJOR_VERSION == 1 && APU_MINOR_VERSION >= 3)
             /* add the rest of the columns to the environment */
             int i = 1;
@@ -181,7 +189,6 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
                 i++;
             }
 #endif
-            dbd_password = apr_dbd_get_entry(dbd->driver, row, 0);
         }
         /* we can't break out here or row won't get cleaned up */
     }
@@ -191,6 +198,7 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
     }
 
     rv = apr_password_validate(password, dbd_password);
+    authn_secure_zero((void *)dbd_password, strlen(dbd_password));
 
     if (rv != APR_SUCCESS) {
         return AUTH_DENIED;
@@ -252,6 +260,14 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
             return AUTH_GENERAL_ERROR;
         }
         if (dbd_hash == NULL) {
+            const char *entry = apr_dbd_get_entry(dbd->driver, row, 0);
+            if (entry) {
+                /* Preserve the selected value before the cursor is advanced. */
+                dbd_hash = apr_pstrdup(r->pool, entry);
+                apr_pool_cleanup_register(r->pool, (void *)dbd_hash,
+                                          authn_secure_zero_cleanup,
+                                          apr_pool_cleanup_null);
+            }
 #if APU_MAJOR_VERSION > 1 || (APU_MAJOR_VERSION == 1 && APU_MINOR_VERSION >= 3)
             /* add the rest of the columns to the environment */
             int i = 1;
@@ -278,7 +294,6 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
                 i++;
             }
 #endif
-            dbd_hash = apr_dbd_get_entry(dbd->driver, row, 0);
         }
         /* we can't break out here or row won't get cleaned up */
     }
@@ -287,10 +302,7 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
         return AUTH_USER_NOT_FOUND;
     }
 
-    *rethash = apr_pstrdup(r->pool, dbd_hash);
-    apr_pool_cleanup_register(r->pool, *rethash,
-                              authn_secure_zero_cleanup,
-                              apr_pool_cleanup_null);
+    *rethash = (char *)dbd_hash;
     return AUTH_USER_FOUND;
 }
 static void authn_dbd_hooks(apr_pool_t *p)

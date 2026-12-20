@@ -383,6 +383,8 @@ static const char *deflate_set_inflate_ratio_burst(cmd_parms *cmd,
     return NULL;
 }
 
+#define VALIDATION_SIZE 8
+
 typedef struct deflate_ctx_t
 {
     z_stream stream;
@@ -393,6 +395,13 @@ typedef struct deflate_ctx_t
     unsigned char *validation_buffer;
     apr_size_t validation_buffer_length;
     int inflate_init;
+    unsigned char input_header[10];
+    apr_size_t input_header_length;
+    unsigned char input_trailer[VALIDATION_SIZE];
+    apr_size_t input_trailer_length;
+    int input_stream_end;
+    int input_complete;
+    apr_size_t input_header_flushes;
     int ratio_hits;
     apr_off_t inflate_total;
 } deflate_ctx;
@@ -413,8 +422,6 @@ static int check_ratio(request_rec *r, deflate_ctx *ctx,
     return 1;
 }
 
-/* Number of validation bytes (CRC and length) after the compressed data */
-#define VALIDATION_SIZE 8
 /* Do not update ctx->crc, see comment in flush_libz_buffer */
 #define NO_UPDATE_CRC 0
 /* Do update ctx->crc, see comment in flush_libz_buffer */
@@ -489,6 +496,103 @@ static apr_status_t deflate_ctx_cleanup(void *data)
         ctx->libz_end_func(&ctx->stream);
         ctx->libz_end_func = NULL;
     }
+    return APR_SUCCESS;
+}
+
+static apr_status_t deflate_finish_input(ap_filter_t *f, deflate_ctx *ctx)
+{
+    unsigned long comp_crc, comp_len;
+    apr_bucket *eos;
+
+    if (ctx->input_trailer_length != VALIDATION_SIZE) {
+        return APR_INCOMPLETE;
+    }
+    comp_crc = getLong(ctx->input_trailer);
+    comp_len = getLong(ctx->input_trailer + VALIDATION_SIZE / 2);
+    if (ctx->crc != comp_crc ||
+        (ctx->stream.total_out & 0xffffffffUL) != comp_len) {
+        return APR_EGENERAL;
+    }
+    eos = apr_bucket_eos_create(f->c->bucket_alloc);
+    if (eos == NULL) {
+        return APR_ENOMEM;
+    }
+    apr_pool_cleanup_run(f->r->pool, ctx, deflate_ctx_cleanup);
+    ctx->input_complete = 1;
+    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, eos);
+    return APR_SUCCESS;
+}
+
+static apr_status_t deflate_save_input_trailer(deflate_ctx *ctx,
+                                               const unsigned char *data,
+                                               apr_size_t length)
+{
+    apr_size_t copy = VALIDATION_SIZE - ctx->input_trailer_length;
+    if (length > copy) {
+        return APR_EGENERAL;
+    }
+    if (copy > length) {
+        copy = length;
+    }
+    if (copy) {
+        memcpy(ctx->input_trailer + ctx->input_trailer_length, data, copy);
+        ctx->input_trailer_length += copy;
+    }
+    return APR_SUCCESS;
+}
+
+static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
+                                               deflate_ctx *ctx,
+                                               apr_bucket_brigade *source)
+{
+    apr_bucket_brigade *saved = NULL;
+    apr_status_t rv;
+
+    rv = ap_save_brigade(f, &saved, &source, f->r->pool);
+    apr_brigade_destroy(source);
+    if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
+        apr_brigade_destroy(saved);
+        return rv;
+    }
+    if (rv == APR_ENOTIMPL) {
+        apr_bucket *e;
+        for (e = APR_BRIGADE_FIRST(saved); e != APR_BRIGADE_SENTINEL(saved);
+             e = APR_BUCKET_NEXT(e)) {
+            const char *data;
+            apr_size_t len;
+            char *copy;
+            apr_bucket *heap;
+
+            if (APR_BUCKET_IS_METADATA(e)) {
+                continue;
+            }
+            rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                apr_brigade_destroy(saved);
+                return rv;
+            }
+            copy = malloc(len ? len : 1);
+            if (copy == NULL) {
+                apr_brigade_destroy(saved);
+                return APR_ENOMEM;
+            }
+            if (len) {
+                memcpy(copy, data, len);
+            }
+            heap = apr_bucket_heap_create(copy, len, apr_bucket_free,
+                                          f->c->bucket_alloc);
+            if (heap == NULL) {
+                free(copy);
+                apr_brigade_destroy(saved);
+                return APR_ENOMEM;
+            }
+            APR_BUCKET_INSERT_BEFORE(e, heap);
+            APR_BUCKET_REMOVE(e);
+            apr_bucket_destroy(e);
+            e = heap;
+        }
+    }
+    ctx->bb = saved;
     return APR_SUCCESS;
 }
 
@@ -906,9 +1010,6 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
     dc = ap_get_module_config(r->per_dir_config, &deflate_module);
 
     if (!ctx) {
-        char deflate_hdr[10];
-        apr_size_t len;
-
         /* only work on main request/no subrequests */
         if (!ap_is_initial_req(r)) {
             ap_remove_input_filter(f);
@@ -937,57 +1038,117 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         ctx->bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
         ctx->proc_bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
         ctx->buffer = apr_palloc(r->pool, c->bufferSize);
+        f->ctx = ctx;
+    }
 
-        rv = ap_get_brigade(f->next, ctx->bb, AP_MODE_READBYTES, block, 10);
-        if (rv != APR_SUCCESS) {
+    /* A gzip header may span multiple lower-filter reads.  Keep the bytes in
+     * request-owned storage until the complete fixed header is available. */
+    while (!ctx->libz_end_func) {
+        apr_bucket *after;
+        apr_bucket_brigade *tail;
+        apr_size_t needed = sizeof(ctx->input_header) -
+                            ctx->input_header_length;
+        apr_size_t copied = needed;
+        int saw_eos = 0;
+
+        if (APR_BRIGADE_EMPTY(ctx->bb)) {
+            rv = ap_get_brigade(f->next, ctx->bb, AP_MODE_READBYTES,
+                                block, needed);
+            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(ctx->bb)) {
+                return rv;
+            }
+            if (APR_BRIGADE_EMPTY(ctx->bb)) {
+                return APR_EAGAIN;
+            }
+        }
+
+        rv = apr_brigade_partition(ctx->bb, needed, &after);
+        if (rv != APR_SUCCESS && !APR_STATUS_IS_INCOMPLETE(rv)) {
             return rv;
+        }
+        if (APR_STATUS_IS_INCOMPLETE(rv)) {
+            after = APR_BRIGADE_SENTINEL(ctx->bb);
+            copied = needed;
+        }
+        tail = apr_brigade_split(ctx->bb, after);
+        {
+            apr_bucket *e;
+            for (e = APR_BRIGADE_FIRST(ctx->bb);
+                 e != APR_BRIGADE_SENTINEL(ctx->bb);
+                 e = APR_BUCKET_NEXT(e)) {
+                if (APR_BUCKET_IS_EOS(e)) {
+                    saw_eos = 1;
+                }
+                else if (APR_BUCKET_IS_FLUSH(e)) {
+                    ++ctx->input_header_flushes;
+                }
+            }
+        }
+        rv = apr_brigade_flatten(ctx->bb,
+                                 (char *)ctx->input_header +
+                                     ctx->input_header_length,
+                                 &copied);
+        apr_brigade_cleanup(ctx->bb);
+        if (rv != APR_SUCCESS) {
+            apr_brigade_destroy(tail);
+            return rv;
+        }
+        ctx->input_header_length += copied;
+        if (!APR_BRIGADE_EMPTY(tail)) {
+            rv = deflate_save_input_brigade(f, ctx, tail);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
+        }
+        else {
+            apr_brigade_destroy(tail);
+        }
+        if (ctx->input_header_length < sizeof(ctx->input_header)) {
+            if (saw_eos) {
+                ap_remove_input_filter(f);
+                return APR_INCOMPLETE;
+            }
+            if (copied == 0 || block == APR_NONBLOCK_READ) {
+                return APR_EAGAIN;
+            }
+            continue;
+        }
+
+        if (ctx->input_header[0] != deflate_magic[0] ||
+            ctx->input_header[1] != deflate_magic[1] ||
+            ctx->input_header[3] != 0) {
+            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                          "Failed to inflate input: invalid gzip header");
+            ap_remove_input_filter(f);
+            return APR_EGENERAL;
+        }
+        zRC = inflateInit2(&ctx->stream, c->windowSize);
+        if (zRC != Z_OK) {
+            inflateEnd(&ctx->stream);
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                          "unable to init Zlib: inflateInit2 returned %d: URL %s",
+                          zRC, r->uri);
+            ap_remove_input_filter(f);
+            return zRC == Z_MEM_ERROR ? APR_ENOMEM : APR_EGENERAL;
         }
 
         apr_table_unset(r->headers_in, "Content-Length");
         apr_table_unset(r->headers_in, "Content-MD5");
-
-        len = 10;
-        rv = apr_brigade_flatten(ctx->bb, deflate_hdr, &len);
-        if (rv != APR_SUCCESS) {
-            return rv;
-        }
-
-        /* We didn't get the magic bytes. */
-        if (len != 10 ||
-            deflate_hdr[0] != deflate_magic[0] ||
-            deflate_hdr[1] != deflate_magic[1]) {
-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "Failed to inflate input: wrong/partial magic bytes");
-            return APR_EGENERAL;
-        }
-
-        /* We can't handle flags for now. */
-        if (deflate_hdr[3] != 0) {
-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "Failed to inflate input: cannot handle deflate flags");
-            return APR_EGENERAL;
-        }
-
-        zRC = inflateInit2(&ctx->stream, c->windowSize);
-
-        if (zRC != Z_OK) {
-            inflateEnd(&ctx->stream);
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                          "unable to init Zlib: "
-                          "inflateInit2 returned %d: URL %s",
-                          zRC, r->uri);
-            ap_remove_input_filter(f);
-            return ap_get_brigade(f->next, bb, mode, block, readbytes);
-        }
-
-        f->ctx = ctx;
-
-        /* initialize deflate output buffer */
         ctx->stream.next_out = ctx->buffer;
         ctx->stream.avail_out = c->bufferSize;
         ctx->libz_end_func = inflateEnd;
         apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
                                   apr_pool_cleanup_null);
-
-        apr_brigade_cleanup(ctx->bb);
+        while (ctx->input_header_flushes) {
+            apr_bucket *flush = apr_bucket_flush_create(f->c->bucket_alloc);
+            if (flush == NULL) {
+                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                ap_remove_input_filter(f);
+                return APR_ENOMEM;
+            }
+            APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, flush);
+            --ctx->input_header_flushes;
+        }
     }
 
     inflate_limit = dc->inflate_limit; 
@@ -996,7 +1157,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         inflate_limit = ap_get_limit_req_body(f->r);
     }
 
-    if (APR_BRIGADE_EMPTY(ctx->proc_bb)) {
+    if (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
         if (APR_BRIGADE_EMPTY(ctx->bb)) {
             rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
 
@@ -1015,11 +1176,48 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             const char *data;
             apr_size_t len;
 
-            /* If we actually see the EOS, that means we screwed up! */
+            if (ctx->input_complete) {
+                break;
+            }
+
+            /* A valid gzip member must include its complete trailer first. */
             if (APR_BUCKET_IS_EOS(bkt)) {
                 apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                 ap_remove_input_filter(f);
                 return APR_EGENERAL;
+            }
+
+            if (ctx->input_stream_end) {
+                if (APR_BUCKET_IS_FLUSH(bkt)) {
+                    APR_BUCKET_REMOVE(bkt);
+                    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
+                    continue;
+                }
+                rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
+                if (rv != APR_SUCCESS) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_remove_input_filter(f);
+                    return rv;
+                }
+                rv = deflate_save_input_trailer(ctx,
+                                                (const unsigned char *)data,
+                                                len);
+                if (rv != APR_SUCCESS) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_remove_input_filter(f);
+                    return rv;
+                }
+                if (ctx->input_trailer_length == VALIDATION_SIZE) {
+                    rv = deflate_finish_input(f, ctx);
+                    if (rv != APR_SUCCESS) {
+                        apr_pool_cleanup_run(r->pool, ctx,
+                                             deflate_ctx_cleanup);
+                        ap_remove_input_filter(f);
+                        return rv;
+                    }
+                    break;
+                }
+                continue;
             }
 
             if (APR_BUCKET_IS_FLUSH(bkt)) {
@@ -1085,16 +1283,12 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                  * owned by a lower filter. Save the remaining brigade using
                  * the same bucket handling as the core input filters.
                  */
-                {
-                    apr_bucket_brigade *saved_bb = NULL;
-                    rv = ap_save_brigade(f, &saved_bb, &ctx->bb, r->pool);
-                    if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
-                        apr_pool_cleanup_run(r->pool, ctx,
-                                             deflate_ctx_cleanup);
-                        ap_remove_input_filter(f);
-                        return rv;
-                    }
-                    ctx->bb = saved_bb;
+                rv = deflate_save_input_brigade(f, ctx, ctx->bb);
+                if (rv != APR_SUCCESS) {
+                    apr_pool_cleanup_run(r->pool, ctx,
+                                         deflate_ctx_cleanup);
+                    ap_remove_input_filter(f);
+                    return rv;
                 }
                 break;
             }
@@ -1173,7 +1367,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 }
             }
             if (zRC == Z_STREAM_END) {
-                apr_bucket *tmp_heap, *eos;
+                apr_bucket *tmp_heap;
 
                 len = c->bufferSize - ctx->stream.avail_out;
                 if (ctx->inflate_total < 0 ||
@@ -1220,41 +1414,29 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
                 ctx->stream.avail_out = c->bufferSize;
 
-                /* Is the remaining 8 bytes already in the avail stream? */
-                if (ctx->stream.avail_in >= 8) {
-                    unsigned long compCRC, compLen;
-                    compCRC = getLong(ctx->stream.next_in);
-                    if (ctx->crc != compCRC) {
-                        apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
-                        ap_remove_input_filter(f);
-                        return APR_EGENERAL;
-                    }
-                    ctx->stream.next_in += 4;
-                    compLen = getLong(ctx->stream.next_in);
-                    if ((ctx->stream.total_out & 0xffffffffUL) != compLen) {
-                        apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
-                        ap_remove_input_filter(f);
-                        return APR_EGENERAL;
-                    }
-                }
-                else {
-                    /* FIXME: We need to grab the 8 verification bytes
-                     * from the wire! */
+                /* Z_STREAM_END only marks the end of compressed data. The
+                 * gzip trailer may arrive in this or a later brigade, so
+                 * keep the filter and its request-owned state until all
+                 * eight validation bytes have been checked and delivered. */
+                ctx->input_stream_end = 1;
+                rv = deflate_save_input_trailer(ctx, ctx->stream.next_in,
+                                                ctx->stream.avail_in);
+                if (rv != APR_SUCCESS) {
                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                     ap_remove_input_filter(f);
-                    return APR_EGENERAL;
+                    return rv;
                 }
-
-                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
-
-                /* The core body filter will report EOS again on the next
-                 * read.  This filter treats an early EOS as a truncated
-                 * gzip member, so remove it after validating the member. */
-                ap_remove_input_filter(f);
-
-                eos = apr_bucket_eos_create(f->c->bucket_alloc);
-                APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, eos);
-                break;
+                if (ctx->input_trailer_length == VALIDATION_SIZE) {
+                    rv = deflate_finish_input(f, ctx);
+                    if (rv != APR_SUCCESS) {
+                        apr_pool_cleanup_run(r->pool, ctx,
+                                             deflate_ctx_cleanup);
+                        ap_remove_input_filter(f);
+                        return rv;
+                    }
+                    break;
+                }
+                continue;
             }
 
         }
@@ -1311,6 +1493,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         APR_BRIGADE_CONCAT(bb, ctx->proc_bb);
         APR_BRIGADE_CONCAT(ctx->proc_bb, newbb);
         apr_brigade_destroy(newbb);
+    }
+
+    if (ctx->input_complete && APR_BRIGADE_EMPTY(ctx->proc_bb)) {
+        ap_remove_input_filter(f);
     }
 
     return APR_SUCCESS;

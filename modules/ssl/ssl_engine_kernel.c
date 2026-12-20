@@ -854,6 +854,7 @@ static int ssl_hook_Access_inner(request_rec *r)
                               "Re-negotiation request failed");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
                 ERR_clear_error();
+                sslconn->client_cert_expected = 0;
                 sslconn->reneg_state = RENEG_REJECT;
                 r->connection->aborted = 1;
                 return HTTP_FORBIDDEN;
@@ -864,6 +865,8 @@ static int ssl_hook_Access_inner(request_rec *r)
                               "Re-negotiation request failed");
                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
 
+                sslconn->client_cert_expected = 0;
+                sslconn->reneg_state = RENEG_REJECT;
                 r->connection->aborted = 1;
                 return HTTP_FORBIDDEN;
             }
@@ -895,6 +898,7 @@ static int ssl_hook_Access_inner(request_rec *r)
                 SSL_set_mode(ssl, mode);
                 if (peek_error != SSL_ERROR_NONE &&
                     peek_error != SSL_ERROR_WANT_READ) {
+                    sslconn->client_cert_expected = 0;
                     sslconn->reneg_state = RENEG_REJECT;
                     r->connection->aborted = 1;
                     ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);

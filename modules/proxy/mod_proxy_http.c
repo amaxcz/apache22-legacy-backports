@@ -1329,6 +1329,12 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
      * the connection closes (EOF), or we timeout.
      */
     while ((len = ap_getline(buffer, size, rr, 1)) >= 0) {
+        /* ap_getline() returns the buffer size when its line buffer fills;
+         * reject it before parsing or inserting a truncated header. */
+        if (len >= size) {
+            r->headers_out = NULL;
+            return;
+        }
         if (len == 0) {
             break;
         }

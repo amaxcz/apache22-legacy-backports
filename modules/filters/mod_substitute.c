@@ -641,7 +641,9 @@ static const char *set_pattern(cmd_parms *cmd, void *cfg, const char *line)
         from = ++ourline;
     if (from) {
         if (*ourline != delim) {
-            while (*++ourline && *ourline != delim);
+            while (*ourline && *ourline != delim) {
+                ++ourline;
+            }
         }
         if (*ourline) {
             *ourline = '\0';
@@ -650,7 +652,9 @@ static const char *set_pattern(cmd_parms *cmd, void *cfg, const char *line)
     }
     if (to) {
         if (*ourline != delim) {
-            while (*++ourline && *ourline != delim);
+            while (*ourline && *ourline != delim) {
+                ++ourline;
+            }
         }
         if (*ourline) {
             *ourline = '\0';
