@@ -1114,8 +1114,8 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             continue;
         }
 
-        if (ctx->input_header[0] != deflate_magic[0] ||
-            ctx->input_header[1] != deflate_magic[1] ||
+        if (memcmp(ctx->input_header, deflate_magic,
+                   sizeof(deflate_magic)) != 0 ||
             ctx->input_header[3] != 0) {
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                           "Failed to inflate input: invalid gzip header");
