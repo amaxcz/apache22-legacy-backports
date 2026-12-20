@@ -182,12 +182,14 @@ run_apr_util() {
     add_dpatch "93_CVE-2025-49506" "$REPO_DIR/packaging/precise/apr-util-CVE-2025-49506.patch"
     add_dpatch "94_CVE-2017-12618" "$REPO_DIR/packaging/precise/apr-util-CVE-2017-12618.patch"
     add_dpatch "95_brigade-flatten-zero-length" "$REPO_DIR/patches/apr-util/brigade-flatten-zero-length.patch"
+    add_dpatch "96_bucket-allocation-oom-safety" "$REPO_DIR/patches/apr-util/bucket-allocation-oom-safety.patch"
 
     python "$REPO_DIR/scripts/prepend_debian_changelog.py" debian/changelog "$STAMP" "$(date -R)" <<'EOF'
 apr-util (1.3.12+dfsg-3+amaxcz.@STAMP@) precise; urgency=low
 
   * Security backports (CVE-2022-25147, CVE-2025-49506, CVE-2026-32327,
-    CVE-2026-34502), static expat 2.11.0, empty-bucket memcpy guard, Full RELRO.
+    CVE-2026-34502), static expat 2.11.0, empty-bucket and bucket-allocation
+    guards, Full RELRO.
 
  -- Aleksey Maximov <amaxcz@gmail.com>  @DATE@
 

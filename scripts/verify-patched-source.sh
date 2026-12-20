@@ -25,17 +25,24 @@ source_dir="$scratch/httpd-2.2.22"
 
 apply_series() {
   local patch_dir=$1
+  local target_dir=$2
   local patch_name
   while read -r patch_name; do
     case "$patch_name" in
       ''|'#'*) continue ;;
     esac
-    patch --quiet --no-backup-if-mismatch --fuzz=0 -p1       -d "$source_dir" -i "$patch_dir/$patch_name"
+    patch --quiet --no-backup-if-mismatch --fuzz=0 -p1 \
+      -d "$target_dir" -i "$patch_dir/$patch_name"
   done < "$patch_dir/series"
 }
 
-apply_series "$scratch/debian/patches"
-apply_series "$repo/patches/apache2"
+apply_series "$scratch/debian/patches" "$source_dir"
+apply_series "$repo/patches/apache2" "$source_dir"
+# This APR fix is packaged independently and is not part of the Apache patch
+# series, so apply it to the bundled APR copy for the exact-tree comparison.
+patch --quiet --no-backup-if-mismatch --fuzz=0 -p1 \
+  -d "$source_dir/srclib/apr" \
+  -i "$repo/patches/apr/recvfrom-init-address.patch"
 
 # The published branch has its own root README and legacy patch backup files.
 if [[ -f "$patched/README.md" ]]; then
