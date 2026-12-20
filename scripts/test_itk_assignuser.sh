@@ -77,6 +77,10 @@ CONF
     cat "$error_log" >&2 2>/dev/null || true
     exit 1
   fi
+  for _ in $(seq 1 40); do
+    [ -s "$pidfile" ] && break
+    sleep 0.25
+  done
   if [ ! -s "$pidfile" ]; then
     echo "[itk] Apache did not create its PID file for $assigned_user:$assigned_group" >&2
     cat "$error_log" >&2 2>/dev/null || true
