@@ -407,14 +407,11 @@ jobs:
           cd "$BUILD_DIR"
 
           if [ "${{ matrix.mpm }}" = "itk" ]; then
-            mkdir -p /tmp/itk-debian
-            tar -xzf "$GITHUB_WORKSPACE/tarballs/apache2_2.2.22-13+deb7u14.debian.tar.gz" -C /tmp/itk-debian
-            mkdir -p server/mpm/experimental/itk
-            cp server/mpm/prefork/* server/mpm/experimental/itk/
-            mv server/mpm/experimental/itk/prefork.c server/mpm/experimental/itk/itk.c
-            tail -n +2 /tmp/itk-debian/debian/mpm-itk/patches/series | while IFS= read -r p; do
-              patch --batch --forward --fuzz=0 -p1 < "/tmp/itk-debian/debian/mpm-itk/patches/$p"
-            done
+            # The pinned Debian ITK series targets an older Apache source and
+            # needs context fuzz against this patched-source tree. Use the
+            # project-rebased equivalent and require an exact zero-fuzz apply.
+            patch --batch --forward --fuzz=0 -p1 \
+              < "$GITHUB_WORKSPACE/repo/patches/sanitizer/mpm-itk-apache22-overlay.patch"
             autoheader
             autoconf
           fi
