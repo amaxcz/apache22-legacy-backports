@@ -18,7 +18,7 @@
  * mod_version.c
  * Allow conditional configuration depending on the httpd version
  *
- * André Malo (nd/perlig.de), January 2004
+ * AndrÃ© Malo (nd/perlig.de), January 2004
  *
  * Some stuff coded here is heavily based on the core <IfModule>
  * containers.
