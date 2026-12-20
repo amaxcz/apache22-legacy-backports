@@ -1553,9 +1553,16 @@ static void end_output_stream(request_rec *r, int status)
     bb = apr_brigade_create(r->pool, c->bucket_alloc);
     if (status != OK) {
         b = ap_bucket_error_create(status, NULL, r->pool, c->bucket_alloc);
+        if (b == NULL) {
+            return;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
     }
     b = apr_bucket_eos_create(c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_cleanup(bb);
+        return;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
     ap_pass_brigade(r->output_filters, bb);
     apr_brigade_cleanup(bb);

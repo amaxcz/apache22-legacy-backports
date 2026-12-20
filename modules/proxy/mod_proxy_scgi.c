@@ -99,18 +99,37 @@ static apr_status_t bucket_socket_ex_read(apr_bucket *a, const char **str,
     apr_interval_time_t timeout;
 
     if (block == APR_NONBLOCK_READ) {
-        apr_socket_timeout_get(p, &timeout);
-        apr_socket_timeout_set(p, 0);
+        rv = apr_socket_timeout_get(p, &timeout);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+        rv = apr_socket_timeout_set(p, 0);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
     }
 
     *str = NULL;
     *len = APR_BUCKET_BUFF_SIZE;
     buf = apr_bucket_alloc(*len, a->list);
+    if (buf == NULL) {
+        if (block == APR_NONBLOCK_READ) {
+            apr_status_t restore_rv = apr_socket_timeout_set(p, timeout);
+            if (restore_rv != APR_SUCCESS) {
+                return restore_rv;
+            }
+        }
+        return APR_ENOMEM;
+    }
 
     rv = apr_socket_recv(p, buf, len);
 
     if (block == APR_NONBLOCK_READ) {
-        apr_socket_timeout_set(p, timeout);
+        apr_status_t restore_rv = apr_socket_timeout_set(p, timeout);
+        if (restore_rv != APR_SUCCESS &&
+            (rv == APR_SUCCESS || rv == APR_EOF)) {
+            rv = restore_rv;
+        }
     }
 
     if (rv != APR_SUCCESS && rv != APR_EOF) {
@@ -126,10 +145,20 @@ static apr_status_t bucket_socket_ex_read(apr_bucket *a, const char **str,
 
         /* Change the current bucket to refer to what we read */
         a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);
+        if (a == NULL) {
+            apr_bucket_free(buf);
+            return APR_ENOMEM;
+        }
         h = a->data;
         h->alloc_len = APR_BUCKET_BUFF_SIZE; /* note the real buffer size */
         *str = buf;
-        APR_BUCKET_INSERT_AFTER(a, bucket_socket_ex_create(data, a->list));
+        {
+            apr_bucket *next = bucket_socket_ex_create(data, a->list);
+            if (next == NULL) {
+                return APR_ENOMEM;
+            }
+            APR_BUCKET_INSERT_AFTER(a, next);
+        }
     }
     else {
         apr_bucket_free(buf);
@@ -162,6 +191,9 @@ static apr_bucket *bucket_socket_ex_create(socket_ex_data *data,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (b == NULL) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
@@ -375,8 +407,15 @@ static int pass_response(request_rec *r, proxy_conn_rec *conn)
 
     bb = apr_brigade_create(r->pool, r->connection->bucket_alloc);
     b = bucket_socket_ex_create(sock_data, r->connection->bucket_alloc);
+    if (b == NULL) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
     b = apr_bucket_eos_create(r->connection->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_cleanup(bb);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
 
     status = ap_scan_script_header_err_brigade(r, bb, NULL);

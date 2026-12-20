@@ -185,6 +185,7 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
     apr_time_t now;
     apr_status_t rv;
     apr_interval_time_t saved_sock_timeout = -1;
+    int timeout_changed = 0;
     reqtimeout_con_cfg *ccfg = f->ctx;
 
     if (ccfg->in_keep_alive) {
@@ -225,11 +226,19 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
         return rv;
     }
 
+    if (ccfg->socket == NULL) {
+        return APR_EINVAL;
+    }
     rv = apr_socket_timeout_get(ccfg->socket, &saved_sock_timeout);
-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+    if (rv != APR_SUCCESS) {
+        goto out;
+    }
 
     rv = apr_socket_timeout_set(ccfg->socket, MIN(time_left, saved_sock_timeout));
-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+    if (rv != APR_SUCCESS) {
+        goto out;
+    }
+    timeout_changed = 1;
 
     if (mode == AP_MODE_GETLINE) {
         /*
@@ -286,7 +295,10 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
             pollset.desc_type = APR_POLL_SOCKET;
             pollset.reqevents = APR_POLLIN|APR_POLLHUP;
             pollset.desc.s = ccfg->socket;
-            apr_socket_timeout_get(ccfg->socket, &poll_timeout);
+            rv = apr_socket_timeout_get(ccfg->socket, &poll_timeout);
+            if (rv != APR_SUCCESS) {
+                break;
+            }
             rv = apr_poll(&pollset, 1, &nsds, poll_timeout);
 #else
             rv = apr_socket_wait(ccfg->socket, APR_WAIT_READ);
@@ -300,7 +312,9 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
 
             rv = apr_socket_timeout_set(ccfg->socket,
                                    MIN(time_left, saved_sock_timeout));
-            AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+            if (rv != APR_SUCCESS) {
+                break;
+            }
 
         } while (1);
 
@@ -316,9 +330,14 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
         }
     }
 
-    apr_socket_timeout_set(ccfg->socket, saved_sock_timeout);
-
 out:
+    if (timeout_changed) {
+        apr_status_t restore_rv = apr_socket_timeout_set(ccfg->socket,
+                                                          saved_sock_timeout);
+        if (rv == APR_SUCCESS && restore_rv != APR_SUCCESS) {
+            rv = restore_rv;
+        }
+    }
     if (APR_STATUS_IS_TIMEUP(rv)) {
         ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, f->c,
                       "Request %s read timeout", ccfg->type);

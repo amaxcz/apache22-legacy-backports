@@ -536,7 +536,16 @@ static util_ldap_connection_t *
 
 #if APR_HAS_THREADS
     /* mutex lock this function */
-    apr_thread_mutex_lock(st->mutex);
+    if (st == NULL || st->mutex == NULL ||
+        apr_thread_mutex_lock(st->mutex) != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_EGENERAL, r,
+                      "util_ldap: could not lock connection cache");
+        return NULL;
+    }
+#else
+    if (st == NULL || st->pool == NULL) {
+        return NULL;
+    }
 #endif
 
     if (secure < APR_LDAP_NONE) {
@@ -2058,9 +2067,19 @@ static void *util_ldap_create_config(apr_pool_t *p, server_rec *s)
     /* Create a per vhost pool for mod_ldap to use, serialized with 
      * st->mutex (also one per vhost) 
      */
-    apr_pool_create(&st->pool, p);
+    st->init_status = apr_pool_create(&st->pool, p);
+    if (st->init_status != APR_SUCCESS) {
+        st->pool = NULL;
+        return st;
+    }
 #if APR_HAS_THREADS
-    apr_thread_mutex_create(&st->mutex, APR_THREAD_MUTEX_DEFAULT, st->pool);
+    st->init_status = apr_thread_mutex_create(&st->mutex,
+                                              APR_THREAD_MUTEX_DEFAULT,
+                                              st->pool);
+    if (st->init_status != APR_SUCCESS) {
+        st->mutex = NULL;
+        return st;
+    }
 #endif
 
     st->cache_bytes = 500000;
@@ -2091,6 +2110,7 @@ static void *util_ldap_merge_config(apr_pool_t *p, void *basev,
     util_ldap_state_t *overrides = (util_ldap_state_t *) overridesv;
 
     st->pool = overrides->pool;
+    st->init_status = overrides->init_status;
 #if APR_HAS_THREADS
     st->mutex = overrides->mutex;
 #endif
@@ -2160,6 +2180,13 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
     const char *userdata_key = "util_ldap_init";
     apr_ldap_err_t *result_err = NULL;
     int rc;
+
+    if (st == NULL || st->init_status != APR_SUCCESS || st->pool == NULL) {
+        ap_log_error(APLOG_MARK, APLOG_ERR,
+                     st ? st->init_status : APR_EGENERAL, s,
+                     "LDAP: module configuration initialization failed");
+        return DONE;
+    }
 
     /* util_ldap_post_config() will be called twice. Don't bother
      * going through all of the initialization on the first call

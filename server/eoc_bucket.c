@@ -39,6 +39,9 @@ AP_DECLARE(apr_bucket *) ap_bucket_eoc_create(apr_bucket_alloc_t *list)
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (b == NULL) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;

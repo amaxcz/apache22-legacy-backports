@@ -741,6 +741,10 @@ static int proxy_match_ipaddr(struct dirconn_entry *This, request_rec *r)
         /* Try to deal with multiple IP addr's for a host */
         /* FIXME: This needs to be able to deal with IPv6 */
         while (reqaddr) {
+            if (reqaddr->family != APR_INET || reqaddr->ipaddr_ptr == NULL) {
+                reqaddr = reqaddr->next;
+                continue;
+            }
             ip = (struct in_addr *) reqaddr->ipaddr_ptr;
             if (This->addr.s_addr == (ip->s_addr & This->mask.s_addr)) {
 #if DEBUGGING
@@ -2843,8 +2847,18 @@ PROXY_DECLARE(void) ap_proxy_backend_broke(request_rec *r,
         r->main->no_cache = 1;
     e = ap_bucket_error_create(HTTP_BAD_GATEWAY, NULL, c->pool,
                                c->bucket_alloc);
+    if (e == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
+                      "proxy: unable to allocate error bucket");
+        return;
+    }
     APR_BRIGADE_INSERT_TAIL(brigade, e);
     e = apr_bucket_eos_create(c->bucket_alloc);
+    if (e == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
+                      "proxy: unable to allocate EOS bucket");
+        return;
+    }
     APR_BRIGADE_INSERT_TAIL(brigade, e);
 }
 

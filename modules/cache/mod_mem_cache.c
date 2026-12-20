@@ -235,8 +235,11 @@ static apr_status_t decrement_refcount(void *arg)
      * cache already, so make sure it is really still in the cache
      * before attempting to remove it.
      */
-    if (sconf->lock) {
-        apr_thread_mutex_lock(sconf->lock);
+    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        if (!apr_atomic_dec32(&obj->refcount)) {
+            cleanup_cache_object(obj);
+        }
+        return APR_EGENERAL;
     }
     if (!obj->complete) {
         tobj = cache_find(sconf->cache_cache, obj->key);
@@ -267,8 +270,8 @@ static apr_status_t cleanup_cache_mem(void *sconfv)
         return APR_SUCCESS;
     }
 
-    if (sconf->lock) {
-        apr_thread_mutex_lock(sconf->lock);
+    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        return APR_EGENERAL;
     }
     obj = cache_pop(co->cache_cache);
     while (obj) {
@@ -404,8 +407,9 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
      * initialized...
      * XXX Need a way to insert into the cache w/o such coarse grained locking
      */
-    if (sconf->lock) {
-        apr_thread_mutex_lock(sconf->lock);
+    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        cleanup_cache_object(obj);
+        return DECLINED;
     }
     tmp_obj = (cache_object_t *) cache_find(sconf->cache_cache, key);
     inserted = !tmp_obj &&
@@ -453,8 +457,8 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
     cache_object_t *obj;
 
     /* Look up entity keyed to 'url' */
-    if (sconf->lock) {
-        apr_thread_mutex_lock(sconf->lock);
+    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        return DECLINED;
     }
     obj = (cache_object_t *) cache_find(sconf->cache_cache, key);
     if (obj) {
@@ -509,8 +513,8 @@ static int remove_entity(cache_handle_t *h)
     cache_object_t *tobj = NULL;
     int cleanup = 0;
 
-    if (sconf->lock) {
-        apr_thread_mutex_lock(sconf->lock);
+    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        return DECLINED;
     }
 
     /* If the entity is still in the cache, remove it and decrement the
@@ -544,8 +548,8 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
     cache_object_t *tobj;
     int cleanup = 0;
 
-    if (sconf->lock) {
-        apr_thread_mutex_lock(sconf->lock);
+    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+        return DECLINED;
     }
 
     obj = h->cache_obj;
@@ -588,8 +592,8 @@ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
 {
     mem_cache_object_t *mobj = (mem_cache_object_t*) h->cache_obj->vobj;
 
-    if (mobj->lock) {
-        apr_thread_mutex_lock(mobj->lock);
+    if (mobj->lock && apr_thread_mutex_lock(mobj->lock) != APR_SUCCESS) {
+        return APR_EGENERAL;
     }
     h->req_hdrs = deep_table_copy(r->pool, mobj->req_hdrs);
     h->resp_hdrs = deep_table_copy(r->pool, mobj->header_out);
@@ -643,8 +647,8 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info 
      * - The original response headers (for returning with a cached response)
      * - The body of the message
      */
-    if (mobj->lock) {
-        apr_thread_mutex_lock(mobj->lock);
+    if (mobj->lock && apr_thread_mutex_lock(mobj->lock) != APR_SUCCESS) {
+        return APR_EGENERAL;
     }
     if (apr_pool_create(&new_header_pool, mobj->pool) != APR_SUCCESS) {
         if (mobj->lock) {
@@ -766,8 +770,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
-            if (sconf->lock) {
-                apr_thread_mutex_lock(sconf->lock);
+            if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                return APR_EGENERAL;
             }
             obj->complete = 1;
             if (sconf->lock) {
@@ -844,8 +848,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                  * to remove the object, update the size and re-add the
                  * object, all under protection of the lock.
                  */
-                if (sconf->lock) {
-                    apr_thread_mutex_lock(sconf->lock);
+                if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                    return APR_EGENERAL;
                 }
                 /* Has the object been ejected from the cache?
                  */
@@ -896,8 +900,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
             /* Open for business */
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
                          "mem_cache: Cached url: %s", obj->key);
-            if (sconf->lock) {
-                apr_thread_mutex_lock(sconf->lock);
+            if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                return APR_EGENERAL;
             }
             obj->complete = 1;
             if (sconf->lock) {
@@ -1120,8 +1124,8 @@ apr_status_t ap_mem_cache_recall_info(cache_handle_t *h, cache_info *info)
 {
     mem_cache_object_t *mobj = (mem_cache_object_t *)h->cache_obj->vobj;
 
-    if (mobj->lock) {
-        apr_thread_mutex_lock(mobj->lock);
+    if (mobj->lock && apr_thread_mutex_lock(mobj->lock) != APR_SUCCESS) {
+        return APR_EGENERAL;
     }
     *info = h->cache_obj->info;
     if (mobj->lock) {

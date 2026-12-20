@@ -45,6 +45,7 @@
 #include "apr_strings.h"
 
 #include <limits.h>
+#include <errno.h>
 #include "apr_lib.h"            /* for apr_is* */
 
 #define APR_WANT_STRFUNC
@@ -2092,7 +2093,11 @@ static int dav_method_propfind(request_rec *r)
     ctx.doc = doc;
     ctx.r = r;
     ctx.bb = apr_brigade_create(r->pool, r->connection->bucket_alloc);
-    apr_pool_create(&ctx.scratchpool, r->pool);
+    if (apr_pool_create(&ctx.scratchpool, r->pool) != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
+                      "could not create PROPFIND scratch pool");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 
     /* ### should open read-only */
     if ((err = dav_open_lockdb(r, 0, &ctx.w.lockdb)) != NULL) {
@@ -2467,14 +2472,31 @@ static int process_mkcol_body(request_rec *r)
             ++pos;
         }
 
-        if (*pos != '\0') {
+        if (*lenp == '\0' || *pos != '\0') {
             /* This supplies additional information for the default message. */
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "Invalid Content-Length %s", lenp);
             return HTTP_BAD_REQUEST;
         }
 
-        r->remaining = apr_atoi64(lenp);
+        {
+            apr_status_t rv;
+            apr_off_t remaining;
+            char *end;
+
+            errno = 0;
+            remaining = apr_strtoi64(lenp, &end, 10);
+            rv = errno ? APR_EGENERAL : APR_SUCCESS;
+            while (apr_isspace(*end)) {
+                ++end;
+            }
+            if (rv != APR_SUCCESS || end == lenp || *end != '\0' || remaining < 0) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "Invalid Content-Length %s", lenp);
+                return HTTP_BAD_REQUEST;
+            }
+            r->remaining = remaining;
+        }
     }
 
     if (r->read_chunked || r->remaining > 0) {

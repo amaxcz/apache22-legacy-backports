@@ -109,13 +109,23 @@ static apr_status_t bucketeer_out_filter(ap_filter_t *f,
         if (APR_BUCKET_IS_METADATA(e)) {
             /* metadata bucket */
             apr_bucket *cpy;
-            apr_bucket_copy(e, &cpy);
+            apr_status_t rv = apr_bucket_copy(e, &cpy);
+            if (rv != APR_SUCCESS) {
+                apr_brigade_cleanup(ctx->bb);
+                return rv;
+            }
             APR_BRIGADE_INSERT_TAIL(ctx->bb, cpy);
             continue;
         }
 
         /* read */
-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+        {
+            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
+            if (rv != APR_SUCCESS) {
+                apr_brigade_cleanup(ctx->bb);
+                return rv;
+            }
+        }
 
         if (len > 0) {
             lastpos = 0;
@@ -131,17 +141,28 @@ static apr_status_t bucketeer_out_filter(ap_filter_t *f,
                                                     i - lastpos,
                                                     f->r->pool,
                                                     f->c->bucket_alloc);
+                        if (p == NULL) {
+                            apr_brigade_cleanup(ctx->bb);
+                            return APR_ENOMEM;
+                        }
                         APR_BRIGADE_INSERT_TAIL(ctx->bb, p);
                     }
                     lastpos = i + 1;
                     if (data[i] == c->flushdelimiter) {
                         p = apr_bucket_flush_create(f->c->bucket_alloc);
+                        if (p == NULL) {
+                            apr_brigade_cleanup(ctx->bb);
+                            return APR_ENOMEM;
+                        }
                         APR_BRIGADE_INSERT_TAIL(ctx->bb, p);
                     }
                     if (data[i] == c->flushdelimiter ||
                         data[i] == c->passdelimiter) {
-                        ap_pass_brigade(f->next, ctx->bb);
-                       /* apr_brigade_cleanup(ctx->bb);*/
+                        apr_status_t rv = ap_pass_brigade(f->next, ctx->bb);
+                        if (rv != APR_SUCCESS) {
+                            apr_brigade_cleanup(ctx->bb);
+                            return rv;
+                        }
                     }
                 }
             }
@@ -155,6 +176,10 @@ static apr_status_t bucketeer_out_filter(ap_filter_t *f,
                                            f->r->pool,
                                            f->c->bucket_alloc);
                 lastpos = i;
+                if (p == NULL) {
+                    apr_brigade_cleanup(ctx->bb);
+                    return APR_ENOMEM;
+                }
                 APR_BRIGADE_INSERT_TAIL(ctx->bb, p);
             }
         }

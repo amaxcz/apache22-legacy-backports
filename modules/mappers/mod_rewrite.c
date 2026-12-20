@@ -1036,7 +1036,10 @@ static void set_cache_value(const char *name, apr_time_t t, char *key,
 
     if (cachep) {
 #if APR_HAS_THREADS
-        apr_thread_mutex_lock(cachep->lock);
+        if (cachep->lock == NULL ||
+            apr_thread_mutex_lock(cachep->lock) != APR_SUCCESS) {
+            return;
+        }
 #endif
         map = apr_hash_get(cachep->maps, name, APR_HASH_KEY_STRING);
 
@@ -1094,7 +1097,10 @@ static char *get_cache_value(const char *name, apr_time_t t, char *key,
 
     if (cachep) {
 #if APR_HAS_THREADS
-        apr_thread_mutex_lock(cachep->lock);
+        if (cachep->lock == NULL ||
+            apr_thread_mutex_lock(cachep->lock) != APR_SUCCESS) {
+            return NULL;
+        }
 #endif
         map = apr_hash_get(cachep->maps, name, APR_HASH_KEY_STRING);
 
@@ -1124,20 +1130,27 @@ static char *get_cache_value(const char *name, apr_time_t t, char *key,
     return val;
 }
 
-static int init_cache(apr_pool_t *p)
+static apr_status_t init_cache(apr_pool_t *p)
 {
+    apr_status_t rv;
+
     cachep = apr_palloc(p, sizeof(cache));
-    if (apr_pool_create(&cachep->pool, p) != APR_SUCCESS) {
+    rv = apr_pool_create(&cachep->pool, p);
+    if (rv != APR_SUCCESS) {
         cachep = NULL; /* turns off cache */
-        return 0;
+        return rv;
     }
 
     cachep->maps = apr_hash_make(cachep->pool);
 #if APR_HAS_THREADS
-    (void)apr_thread_mutex_create(&(cachep->lock), APR_THREAD_MUTEX_DEFAULT, p);
+    rv = apr_thread_mutex_create(&(cachep->lock), APR_THREAD_MUTEX_DEFAULT, p);
+    if (rv != APR_SUCCESS) {
+        cachep = NULL;
+        return rv;
+    }
 #endif
 
-    return 1;
+    return APR_SUCCESS;
 }
 
 
@@ -4622,7 +4635,8 @@ static void init_child(apr_pool_t *p, server_rec *s)
     }
 
     /* create the lookup cache */
-    if (!init_cache(p)) {
+    rv = init_cache(p);
+    if (rv != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
                      "mod_rewrite: could not init map cache in child");
     }

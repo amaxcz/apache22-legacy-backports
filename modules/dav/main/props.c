@@ -533,7 +533,10 @@ DAV_DECLARE(dav_error *)dav_open_propdb(request_rec *r, dav_lockdb *lockdb,
 #endif
 
     propdb->r = r;
-    apr_pool_create(&propdb->p, r->pool);
+    if (apr_pool_create(&propdb->p, r->pool) != APR_SUCCESS) {
+        return dav_new_error(r->pool, HTTP_INTERNAL_SERVER_ERROR, 0,
+                             "Could not create property database pool.");
+    }
     propdb->resource = resource;
     propdb->ns_xlate = ns_xlate;
 

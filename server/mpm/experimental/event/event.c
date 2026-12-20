@@ -736,7 +736,16 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
          */
         time_now = apr_time_now();
         cs->expiration_time = ap_server_conf->keep_alive_timeout + time_now;
-        apr_thread_mutex_lock(timeout_mutex);
+        rc = apr_thread_mutex_lock(timeout_mutex);
+        if (rc != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
+                         "process_socket: could not lock timeout list");
+            cs->state = CONN_STATE_LINGER;
+            ap_lingering_close(c);
+            apr_pool_clear(p);
+            ap_push_pool(worker_queue_info, p);
+            return 0;
+        }
         if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
             apr_thread_mutex_unlock(timeout_mutex);
             cs->state = CONN_STATE_LINGER;
@@ -1012,7 +1021,14 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
             if (pt->type == PT_CSD) {
                 /* one of the sockets is readable */
                 cs = (conn_state_t *) pt->baton;
-                apr_thread_mutex_lock(timeout_mutex);
+                rc = apr_thread_mutex_lock(timeout_mutex);
+                if (rc != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_CRIT, rc,
+                                 ap_server_conf,
+                                 "event_loop: could not lock timeout list");
+                    signal_threads(ST_GRACEFUL);
+                    goto listener_shutdown;
+                }
                 switch (cs->state) {
                 case CONN_STATE_CHECK_REQUEST_LINE_READABLE:
                     cs->state = CONN_STATE_READ_REQUEST_LINE;
@@ -1119,7 +1135,13 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
         time_now = apr_time_now();
 
         /* handle timed out sockets */
-        apr_thread_mutex_lock(timeout_mutex);
+        rc = apr_thread_mutex_lock(timeout_mutex);
+        if (rc != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
+                         "event_loop: could not lock timeout list");
+            signal_threads(ST_GRACEFUL);
+            goto listener_shutdown;
+        }
 
         cs = APR_RING_FIRST(&timeout_head);
         timeout_time = time_now + TIMEOUT_FUDGE_FACTOR;
@@ -1132,7 +1154,16 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
             apr_thread_mutex_unlock(timeout_mutex);
 
             if (!get_worker(&have_idle_worker)) {
-                apr_thread_mutex_lock(timeout_mutex);
+                rc = apr_thread_mutex_lock(timeout_mutex);
+                if (rc != APR_SUCCESS) {
+                    ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
+                                 "event_loop: could not relock timeout list");
+                    ap_lingering_close(cs->c);
+                    apr_pool_clear(cs->p);
+                    ap_push_pool(worker_queue_info, cs->p);
+                    signal_threads(ST_GRACEFUL);
+                    goto listener_shutdown;
+                }
                 cs->state = CONN_STATE_CHECK_REQUEST_LINE_READABLE;
                 APR_RING_INSERT_HEAD(&timeout_head, cs,
                                      conn_state_t, timeout_list);
@@ -1144,7 +1175,13 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
             if (rc == APR_SUCCESS) {
                 have_idle_worker = 0;
             }
-            apr_thread_mutex_lock(timeout_mutex);
+            rc = apr_thread_mutex_lock(timeout_mutex);
+            if (rc != APR_SUCCESS) {
+                ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
+                             "event_loop: could not relock timeout list");
+                signal_threads(ST_GRACEFUL);
+                goto listener_shutdown;
+            }
             cs = APR_RING_FIRST(&timeout_head);
         }
         apr_thread_mutex_unlock(timeout_mutex);

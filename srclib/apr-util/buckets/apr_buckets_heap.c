@@ -47,6 +47,9 @@ APU_DECLARE(apr_bucket *) apr_bucket_heap_make(apr_bucket *b, const char *buf,
     apr_bucket_heap *h;
 
     h = apr_bucket_alloc(sizeof(*h), b->list);
+    if (h == NULL) {
+        return NULL;
+    }
 
     if (!free_func) {
         h->alloc_len = length;
@@ -80,10 +83,19 @@ APU_DECLARE(apr_bucket *) apr_bucket_heap_create(const char *buf,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (b == NULL) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
-    return apr_bucket_heap_make(b, buf, length, free_func);
+    {
+        apr_bucket *made = apr_bucket_heap_make(b, buf, length, free_func);
+        if (made == NULL) {
+            apr_bucket_free(b);
+        }
+        return made;
+    }
 }
 
 APU_DECLARE_DATA const apr_bucket_type_t apr_bucket_type_heap = {

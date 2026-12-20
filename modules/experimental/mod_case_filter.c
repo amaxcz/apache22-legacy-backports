@@ -70,6 +70,7 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
         char *buf;
         apr_size_t n;
         apr_bucket *pbktOut;
+        apr_status_t rv;
 
         if(APR_BUCKET_IS_EOS(pbktIn))
             {
@@ -79,15 +80,32 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
             }
 
         /* read */
-        apr_bucket_read(pbktIn,&data,&len,APR_BLOCK_READ);
+        rv = apr_bucket_read(pbktIn, &data, &len, APR_BLOCK_READ);
+        if (rv != APR_SUCCESS) {
+            apr_brigade_cleanup(pbbOut);
+            return rv;
+        }
+
+        if (len == 0) {
+            continue;
+        }
 
         /* write */
         buf = apr_bucket_alloc(len, c->bucket_alloc);
+        if (buf == NULL) {
+            apr_brigade_cleanup(pbbOut);
+            return APR_ENOMEM;
+        }
         for(n=0 ; n < len ; ++n)
             buf[n] = apr_toupper(data[n]);
 
         pbktOut = apr_bucket_heap_create(buf, len, apr_bucket_free,
                                          c->bucket_alloc);
+        if (pbktOut == NULL) {
+            apr_bucket_free(buf);
+            apr_brigade_cleanup(pbbOut);
+            return APR_ENOMEM;
+        }
         APR_BRIGADE_INSERT_TAIL(pbbOut,pbktOut);
         }
 

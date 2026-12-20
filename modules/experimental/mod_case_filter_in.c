@@ -28,6 +28,7 @@
 #include "http_request.h"
 
 #include <ctype.h>
+#include <stdlib.h>
 
 static const char s_szCaseFilterName[] = "CaseFilterIn";
 module AP_MODULE_DECLARE_DATA case_filter_in_module;
@@ -109,11 +110,23 @@ static apr_status_t CaseFilterInFilter(ap_filter_t *f,
         if(ret != APR_SUCCESS)
             return ret;
 
+        if (len == 0) {
+            apr_bucket_delete(pbktIn);
+            continue;
+        }
+
         buf = malloc(len);
+        if (buf == NULL) {
+            return APR_ENOMEM;
+        }
         for(n=0 ; n < len ; ++n)
             buf[n] = apr_toupper(data[n]);
 
-        pbktOut = apr_bucket_heap_create(buf, len, 0, c->bucket_alloc);
+        pbktOut = apr_bucket_heap_create(buf, len, free, c->bucket_alloc);
+        if (pbktOut == NULL) {
+            free(buf);
+            return APR_ENOMEM;
+        }
         APR_BRIGADE_INSERT_TAIL(pbbOut, pbktOut);
         apr_bucket_delete(pbktIn);
     }

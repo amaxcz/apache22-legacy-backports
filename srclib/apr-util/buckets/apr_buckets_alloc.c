@@ -129,12 +129,14 @@ APU_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t size,
         else {
             endp = active->first_avail + SMALL_NODE_SIZE;
             if (endp >= active->endp) {
-                list->blocks = apr_allocator_alloc(list->allocator, ALLOC_AMT);
-                if (!list->blocks) {
+                apr_memnode_t *new_block;
+                new_block = apr_allocator_alloc(list->allocator, ALLOC_AMT);
+                if (!new_block) {
                     return NULL;
                 }
-                list->blocks->next = active;
-                active = list->blocks;
+                new_block->next = active;
+                list->blocks = new_block;
+                active = new_block;
                 endp = active->first_avail + SMALL_NODE_SIZE;
             }
             node = (node_header_t *)active->first_avail;

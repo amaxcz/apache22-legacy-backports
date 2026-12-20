@@ -241,11 +241,12 @@ apr_array_header_t *ssl_extlist_by_oid(request_rec *r, const char *oidstr)
 
             if (bio && X509V3_EXT_print(bio, ext, 0, 0) == 1) {
                 BUF_MEM *buf;
-                char **new = apr_array_push(val_array);
 
-                BIO_get_mem_ptr(bio, &buf);
-
-                *new = apr_pstrmemdup(r->pool, buf->data, buf->length);
+                if (BIO_get_mem_ptr(bio, &buf) > 0 && buf != NULL &&
+                    (buf->data != NULL || buf->length == 0)) {
+                    char **new = apr_array_push(val_array);
+                    *new = apr_pstrmemdup(r->pool, buf->data, buf->length);
+                }
             }
 
             BIO_vfree(bio);

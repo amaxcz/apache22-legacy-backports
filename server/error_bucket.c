@@ -44,6 +44,9 @@ AP_DECLARE(apr_bucket *) ap_bucket_error_make(apr_bucket *b, int error,
     ap_bucket_error *h;
 
     h = apr_bucket_alloc(sizeof(*h), b->list);
+    if (h == NULL) {
+        return NULL;
+    }
     h->status = error;
     h->data = (buf) ? apr_pstrdup(p, buf) : NULL;
 
@@ -58,10 +61,19 @@ AP_DECLARE(apr_bucket *) ap_bucket_error_create(int error, const char *buf,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (b == NULL) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
-    return ap_bucket_error_make(b, error, buf, p);
+    {
+        apr_bucket *made = ap_bucket_error_make(b, error, buf, p);
+        if (made == NULL) {
+            apr_bucket_free(b);
+        }
+        return made;
+    }
 }
 
 AP_DECLARE_DATA const apr_bucket_type_t ap_bucket_type_error = {

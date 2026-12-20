@@ -928,8 +928,15 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                 e = ap_bucket_error_create(HTTP_INTERNAL_SERVER_ERROR,
                                            NULL, r->pool,
                                            f->c->bucket_alloc);
+                if (e == NULL) {
+                    return AP_FILTER_ERROR;
+                }
                 APR_BRIGADE_INSERT_TAIL(bb, e);
                 e = apr_bucket_eos_create(f->c->bucket_alloc);
+                if (e == NULL) {
+                    apr_brigade_cleanup(bb);
+                    return AP_FILTER_ERROR;
+                }
                 APR_BRIGADE_INSERT_TAIL(bb, e);
                 ap_pass_brigade(f->next, bb);
                 return AP_FILTER_ERROR;
@@ -951,11 +958,21 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             return ap_pass_brigade(f->next, bb);
         }
         apr_brigade_cleanup(bb);
-        APR_BRIGADE_INSERT_TAIL(bb,
-            ap_bucket_error_create(HTTP_INTERNAL_SERVER_ERROR, NULL,
-                                   r->pool, f->c->bucket_alloc));
-        APR_BRIGADE_INSERT_TAIL(bb,
-            apr_bucket_eos_create(f->c->bucket_alloc));
+        {
+            apr_bucket *error_bucket = ap_bucket_error_create(
+                HTTP_INTERNAL_SERVER_ERROR, NULL, r->pool, f->c->bucket_alloc);
+            apr_bucket *eos_bucket;
+            if (error_bucket == NULL) {
+                return AP_FILTER_ERROR;
+            }
+            APR_BRIGADE_INSERT_TAIL(bb, error_bucket);
+            eos_bucket = apr_bucket_eos_create(f->c->bucket_alloc);
+            if (eos_bucket == NULL) {
+                apr_brigade_cleanup(bb);
+                return AP_FILTER_ERROR;
+            }
+            APR_BRIGADE_INSERT_TAIL(bb, eos_bucket);
+        }
         ap_pass_brigade(f->next, bb);
         return AP_FILTER_ERROR;
     }

@@ -1660,7 +1660,11 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
      * containing a setaside pool and a brigade which constrain the
      * lifetime of the buffered data. */
     ctx = apr_palloc(r->pool, sizeof *ctx);
-    apr_pool_create(&ctx->pool, r->pool);
+    if (apr_pool_create(&ctx->pool, r->pool) != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
+                      "could not create pool for SSL request buffering");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     ctx->bb = apr_brigade_create(ctx->pool, c->bucket_alloc);
 
     /* ... and a temporary brigade. */

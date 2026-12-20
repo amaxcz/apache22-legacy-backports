@@ -75,10 +75,17 @@ AP_CORE_DECLARE(void) ap_flush_conn(conn_rec *c)
 
     /* FLUSH bucket */
     b = apr_bucket_flush_create(c->bucket_alloc);
+    if (b == NULL) {
+        return;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
 
     /* End Of Connection bucket */
     b = ap_bucket_eoc_create(c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_cleanup(bb);
+        return;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
 
     ap_pass_brigade(c->output_filters, bb);

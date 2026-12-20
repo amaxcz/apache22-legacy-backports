@@ -1559,6 +1559,9 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                  * our way soon enough.
                  */
                 e = ap_bucket_eoc_create(c->bucket_alloc);
+                if (e == NULL) {
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
                 eos = APR_BRIGADE_LAST(bb);
                 while ((APR_BRIGADE_SENTINEL(bb) != eos)
                        && !APR_BUCKET_IS_EOS(eos)) {

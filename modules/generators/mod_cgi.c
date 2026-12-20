@@ -597,7 +597,16 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
     apr_status_t rv;
     apr_pollfd_t fd;
-    struct cgi_bucket_data *data = apr_palloc(r->pool, sizeof *data);
+    struct cgi_bucket_data *data;
+
+    if (b == NULL) {
+        return NULL;
+    }
+    data = apr_palloc(r->pool, sizeof *data);
+    if (data == NULL) {
+        apr_bucket_free(b);
+        return NULL;
+    }
 
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
@@ -608,8 +617,10 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
 
     /* Create the pollset */
     rv = apr_pollset_create(&data->pollset, 2, r->pool, 0);
-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
-    (void)rv;
+    if (rv != APR_SUCCESS) {
+        apr_bucket_free(b);
+        return NULL;
+    }
 
     fd.desc_type = APR_POLL_FILE;
     fd.reqevents = APR_POLLIN;
@@ -617,12 +628,18 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
     fd.desc.f = out; /* script's stdout */
     fd.client_data = (void *)1;
     rv = apr_pollset_add(data->pollset, &fd);
-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+    if (rv != APR_SUCCESS) {
+        apr_bucket_free(b);
+        return NULL;
+    }
 
     fd.desc.f = err; /* script's stderr */
     fd.client_data = (void *)2;
     rv = apr_pollset_add(data->pollset, &fd);
-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+    if (rv != APR_SUCCESS) {
+        apr_bucket_free(b);
+        return NULL;
+    }
 
     data->r = r;
     b->data = data;
@@ -634,6 +651,9 @@ static apr_bucket *cgi_bucket_dup(struct cgi_bucket_data *data,
                                   apr_bucket_alloc_t *list)
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+    if (b == NULL) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
@@ -654,7 +674,10 @@ static apr_status_t cgi_read_stdout(apr_bucket *a, apr_file_t *out,
 
     *str = NULL;
     *len = APR_BUCKET_BUFF_SIZE;
-    buf = apr_bucket_alloc(*len, a->list); /* XXX: check for failure? */
+    buf = apr_bucket_alloc(*len, a->list);
+    if (buf == NULL) {
+        return APR_ENOMEM;
+    }
 
     rv = apr_file_read(out, buf, len);
 
@@ -669,10 +692,20 @@ static apr_status_t cgi_read_stdout(apr_bucket *a, apr_file_t *out,
 
         /* Change the current bucket to refer to what we read */
         a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);
+        if (a == NULL) {
+            apr_bucket_free(buf);
+            return APR_ENOMEM;
+        }
         h = a->data;
         h->alloc_len = APR_BUCKET_BUFF_SIZE; /* note the real buffer size */
         *str = buf;
-        APR_BUCKET_INSERT_AFTER(a, cgi_bucket_dup(data, a->list));
+        {
+            apr_bucket *next = cgi_bucket_dup(data, a->list);
+            if (next == NULL) {
+                return APR_ENOMEM;
+            }
+            APR_BUCKET_INSERT_AFTER(a, next);
+        }
     }
     else {
         apr_bucket_free(buf);
@@ -966,8 +999,21 @@ static int cgi_handler(request_rec *r)
 #else
     b = apr_bucket_pipe_create(script_in, c->bucket_alloc);
 #endif
+    if (b == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
+                      "Unable to allocate CGI output bucket");
+        apr_file_close(script_in);
+        apr_file_close(script_err);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
     b = apr_bucket_eos_create(c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_cleanup(bb);
+        apr_file_close(script_in);
+        apr_file_close(script_err);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
 
     /* Handle script return... */

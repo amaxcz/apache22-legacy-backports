@@ -665,7 +665,12 @@ static int cgid_server(void *data)
     apr_hash_t *script_hash = apr_hash_make(pcgi);
     apr_status_t rv;
 
-    apr_pool_create(&ptrans, pcgi);
+    rv = apr_pool_create(&ptrans, pcgi);
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
+                     "mod_cgid: Could not create transaction pool");
+        return rv;
+    }
 
     apr_signal(SIGCHLD, SIG_IGN);
     apr_signal(SIGHUP, daemon_signal_handler);
@@ -933,8 +938,10 @@ static int cgid_start(apr_pool_t *p, server_rec *main_server,
         return DECLINED;
     }
     else if (daemon_pid == 0) {
-        if (pcgi == NULL) {
-            apr_pool_create(&pcgi, p);
+        if (pcgi == NULL && apr_pool_create(&pcgi, p) != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, APR_ENOMEM, main_server,
+                         "mod_cgid: Could not create daemon pool");
+            _exit(DAEMON_STARTUP_ERROR);
         }
         exit(cgid_server(main_server) > 0 ? DAEMON_STARTUP_ERROR : -1);
     }
