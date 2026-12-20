@@ -320,11 +320,11 @@ if [ "$MODE" = valgrind ]; then
   fi
   for vg_log in "${vg_logs[@]}"; do
     [ -s "$vg_log" ] || { echo "Empty Valgrind report: $vg_log" >&2; exit 1; }
-    grep -Eq '^ERROR SUMMARY: [0-9]+ errors?' "$vg_log" || {
+    grep -Eq '^(==[0-9]+== )?ERROR SUMMARY: [0-9]+ errors?' "$vg_log" || {
       echo "Incomplete Valgrind report (missing ERROR SUMMARY): $vg_log" >&2
       exit 1
     }
-    if grep -Eq '^ERROR SUMMARY: [1-9][0-9]* errors?' "$vg_log"; then
+    if grep -Eq '^(==[0-9]+== )?ERROR SUMMARY: [1-9][0-9]* errors?' "$vg_log"; then
       echo "Valgrind errors found in $vg_log" >&2
       exit 1
     fi
