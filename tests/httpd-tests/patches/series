@@ -1,3 +1,4 @@
 0001-apache22-compatibility.patch
 0002-apachebench-ipv4-target.patch
 0003-defer-http2-only-perl-imports.patch
+0004-dav-time-property-granularity.patch

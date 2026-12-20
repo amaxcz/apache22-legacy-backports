@@ -1,0 +1,26 @@
+Description: Allow filesystem timestamp granularity in the mod_dav test
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-20
+
+Filesystem DAV creationdate and getlastmodified values come from ctime and
+mtime. A file created at a clock-second boundary can have adjacent timestamps.
+Compare their parsed values with the filesystem's one-second granularity.
+
+diff --git a/t/modules/dav.t b/t/modules/dav.t
+index 5fa54cc1..00000000 100644
+--- a/t/modules/dav.t
++++ b/t/modules/dav.t
+@@ -65,7 +65,10 @@ print "created:     $createdate\n";
+ print "modified:    $lastmodified\n";
+ print "now:         $now\n";
+ ok $createdate ne $now;
+-ok $createdate eq $lastmodified;
++my $created_epoch = HTTP::Date::str2time($createdate);
++my $modified_epoch = HTTP::Date::str2time($lastmodified);
++ok defined($created_epoch) && defined($modified_epoch)
++    && abs($created_epoch - $modified_epoch) <= 1;
+ 
+ ## should be locked ##
+ print "resource lock status test:\n";
