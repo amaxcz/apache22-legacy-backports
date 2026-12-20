@@ -1,0 +1,666 @@
+Description: Check module lengths, parse bounded values, and propagate errors
+
+diff --git a/modules/cache/cache_cache.c b/modules/cache/cache_cache.c
+index 53ee2c7..e9fe8a0 100644
+--- a/modules/cache/cache_cache.c
++++ b/modules/cache/cache_cache.c
+@@ -118,6 +118,7 @@ apr_status_t cache_insert(cache_cache_t* c, void *entry)
+     apr_size_t size = c->size_entry(entry);
+     apr_status_t rv;
+ 
++    /* The priority calculation divides by the entry size. */
+     if (c->max_entries == 0 || size == 0 || size > c->max_size ||
+         c->current_size > c->max_size) {
+         return APR_ENOSPC;
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index 4be705b..82f2d2a 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -143,6 +143,7 @@ static void *merge_dbd_config(apr_pool_t *pool, void *basev, void *addv)
+     return svr;
+ }
+ 
++/* Validate the full decimal value against INT_MAX before callers use atoi. */
+ #define ISINT(val) do {                                                 \
+         const unsigned char *p = (const unsigned char *)(val);          \
+         unsigned int n = 0;                                             \
+diff --git a/modules/filters/mod_include.c b/modules/filters/mod_include.c
+index 56545d6..0f26f76 100644
+--- a/modules/filters/mod_include.c
++++ b/modules/filters/mod_include.c
+@@ -3451,22 +3451,31 @@ static apr_status_t send_parsed_content(ap_filter_t *f, apr_bucket_brigade *bb)
+             index = find_directive(ctx, data, len, &store, &store_len);
+ 
+             if (index) {
+-                apr_bucket_split(b, index);
++                rv = apr_bucket_split(b, index);
++                if (rv != APR_SUCCESS) {
++                    goto parse_error;
++                }
+                 newb = APR_BUCKET_NEXT(b);
+             }
+ 
+             if (store) {
+                 if (index) {
++                    rv = apr_bucket_setaside(b, r->pool);
++                    if (rv != APR_SUCCESS) {
++                        goto parse_error;
++                    }
+                     APR_BUCKET_REMOVE(b);
+-                    apr_bucket_setaside(b, r->pool);
+                     APR_BRIGADE_INSERT_TAIL(intern->tmp_bb, b);
+                     b = newb;
+                 }
+ 
+                 /* time for cleanup? */
+                 if (store != &magic) {
+-                    apr_brigade_pflatten(intern->tmp_bb, store, store_len,
+-                                         ctx->dpool);
++                    rv = apr_brigade_pflatten(intern->tmp_bb, store, store_len,
++                                              ctx->dpool);
++                    if (rv != APR_SUCCESS) {
++                        goto parse_error;
++                    }
+                     apr_brigade_cleanup(intern->tmp_bb);
+                 }
+             }
+@@ -3504,22 +3513,31 @@ static apr_status_t send_parsed_content(ap_filter_t *f, apr_bucket_brigade *bb)
+             index = find_argument(ctx, data, len, &store, &store_len);
+ 
+             if (index) {
+-                apr_bucket_split(b, index);
++                rv = apr_bucket_split(b, index);
++                if (rv != APR_SUCCESS) {
++                    goto parse_error;
++                }
+                 newb = APR_BUCKET_NEXT(b);
+             }
+ 
+             if (store) {
+                 if (index) {
++                    rv = apr_bucket_setaside(b, r->pool);
++                    if (rv != APR_SUCCESS) {
++                        goto parse_error;
++                    }
+                     APR_BUCKET_REMOVE(b);
+-                    apr_bucket_setaside(b, r->pool);
+                     APR_BRIGADE_INSERT_TAIL(intern->tmp_bb, b);
+                     b = newb;
+                 }
+ 
+                 /* time for cleanup? */
+                 if (store != &magic) {
+-                    apr_brigade_pflatten(intern->tmp_bb, store, store_len,
+-                                         ctx->dpool);
++                    rv = apr_brigade_pflatten(intern->tmp_bb, store, store_len,
++                                              ctx->dpool);
++                    if (rv != APR_SUCCESS) {
++                        goto parse_error;
++                    }
+                     apr_brigade_cleanup(intern->tmp_bb);
+                 }
+             }
+@@ -3655,6 +3673,11 @@ static apr_status_t send_parsed_content(ap_filter_t *f, apr_bucket_brigade *bb)
+         apr_brigade_destroy(pass_bb);
+     }
+     return rv;
++
++parse_error:
++    apr_brigade_cleanup(intern->tmp_bb);
++    apr_brigade_destroy(pass_bb);
++    return rv;
+ }
+ 
+ 
+diff --git a/modules/filters/mod_reqtimeout.c b/modules/filters/mod_reqtimeout.c
+index bef62de..943a9a3 100644
+--- a/modules/filters/mod_reqtimeout.c
++++ b/modules/filters/mod_reqtimeout.c
+@@ -27,6 +27,9 @@
+ #include "apr_strings.h"
+ #include "apr_version.h"
+ 
++#include <errno.h>
++#include <limits.h>
++
+ module AP_MODULE_DECLARE_DATA reqtimeout_module;
+ 
+ typedef struct
+@@ -253,7 +256,7 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+ #if APR_MAJOR_VERSION < 2
+             apr_int32_t nsds;
+             apr_interval_time_t poll_timeout;
+-            apr_pollfd_t pollset;
++            apr_pollfd_t pollset = { 0 };
+ #endif
+ 
+             rv = ap_get_brigade(f->next, bb, AP_MODE_GETLINE, APR_NONBLOCK_READ, remaining);
+@@ -472,7 +475,10 @@ static void *reqtimeout_merge_srv_config(apr_pool_t *p, void *base_, void *add_)
+ 
+ static const char *parse_int(apr_pool_t *p, const char *arg, int *val) {
+     char *endptr;
+-    *val = strtol(arg, &endptr, 10);
++    long parsed;
++
++    errno = 0;
++    parsed = strtol(arg, &endptr, 10);
+ 
+     if (arg == endptr) {
+         return apr_psprintf(p, "Value '%s' not numerical", endptr);
+@@ -480,9 +486,13 @@ static const char *parse_int(apr_pool_t *p, const char *arg, int *val) {
+     if (*endptr != '\0') {
+         return apr_psprintf(p, "Cannot parse '%s'", endptr);
+     }
+-    if (*val < 0) {
++    if (errno == ERANGE || parsed > INT_MAX) {
++        return "Value is out of range";
++    }
++    if (parsed < 0) {
+         return "Value must be non-negative";
+     }
++    *val = (int)parsed;
+     return NULL;
+ }
+ 
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index f93d3d7..3a03e08 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -596,7 +596,7 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
+ {
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+     apr_status_t rv;
+-    apr_pollfd_t fd;
++    apr_pollfd_t fd = { 0 };
+     struct cgi_bucket_data *data;
+ 
+     if (b == NULL) {
+diff --git a/modules/generators/mod_status.c b/modules/generators/mod_status.c
+index 77754c2..35c4209 100644
+--- a/modules/generators/mod_status.c
++++ b/modules/generators/mod_status.c
+@@ -62,6 +62,7 @@
+ #include "http_main.h"
+ #include "ap_mpm.h"
+ #include "util_script.h"
++#include <errno.h>
+ #include <time.h>
+ #include "scoreboard.h"
+ #include "http_log.h"
+@@ -336,8 +337,16 @@ static int status_handler(request_rec *r)
+                     apr_size_t len = strlen(status_options[i].form_data_str);
+                     long t = 0;
+ 
+-                    if (*(loc + len ) == '=') {
+-                        t = atol(loc + len + 1);
++                    if (loc[len] == '=') {
++                        const char *value = loc + len + 1;
++                        char *end;
++
++                        errno = 0;
++                        t = strtol(value, &end, 10);
++                        if (errno == ERANGE || end == value ||
++                            (*end && *end != '&')) {
++                            t = 0;
++                        }
+                     }
+                     apr_table_set(r->headers_out,
+                                   status_options[i].hdr_out_str,
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index f2ff172..d7758cd 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -1314,6 +1314,7 @@ static int read_types_multi(negotiation_state *neg)
+         clean_var_rec(&mime_info);
+     }
+ 
++    /* The type-map branch closes the directory before its early return. */
+     apr_dir_close(dirp);
+ 
+     /* We found some file names that matched.  None could be served.
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 807e8d8..a5e20b4 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1467,11 +1467,12 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
+     apr_size_t i = 0, nbytes, combined_len = 0;
+     apr_status_t rv;
+     const char *eol = APR_EOL_STR;
+-    apr_size_t eolc = 0;
++    int crlf = eol[0] == '\r' && eol[1] == '\n';
++    int trailing_cr = 0;
+     int found_nl = 0;
+     int lock_held = 0;
+     int disable_map = 0;
+-    int output_too_large = 0;
++    int invalid_output = 0;
+     int io_error = 0;
+     result_list *buflist = NULL, *curbuf = NULL;
+     apr_file_t *fpin = NULL;
+@@ -1564,43 +1565,42 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
+     do {
+         i = 0;
+         while (nbytes == 1 && (i < REWRITE_PRG_MAP_BUF)) {
+-            if (c == eol[eolc]) {
+-                if (!eol[++eolc]) {
+-                    /* remove eol from the buffer */
+-                    --eolc;
+-                    if (i < eolc) {
+-                        curbuf->len -= eolc-i;
+-                        i = 0;
++            if (c == '\n') {
++                if (trailing_cr) {
++                    if (i) {
++                        --i;
+                     }
+                     else {
+-                        i -= eolc;
++                        /* The CR filled the previous buffer. Both lengths
++                         * count it until the following LF confirms CRLF. */
++                        --curbuf->len;
++                        --combined_len;
+                     }
+-                    ++found_nl;
+-                    break;
+                 }
+-            }
+-
+-            /* only partial (invalid) eol sequence -> reset the counter */
+-            else if (eolc) {
+-                eolc = 0;
+-            }
+-
+-            /* catch binary mode, e.g. on Win32 */
+-            else if (c == '\n') {
+-                ++found_nl;
++                found_nl = 1;
+                 break;
+             }
+ 
+-            if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT ||
+-                i >= REWRITE_PRG_MAP_MAX_OUTPUT - combined_len) {
+-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                              "mod_rewrite: RewriteMap response exceeds %lu bytes",
+-                              (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
+-                output_too_large = 1;
++            trailing_cr = crlf && c == '\r';
++            /* At the limit, accept one CR provisionally as part of CRLF. */
++            if (c == '\0' ||
++                combined_len + i > REWRITE_PRG_MAP_MAX_OUTPUT ||
++                (combined_len + i == REWRITE_PRG_MAP_MAX_OUTPUT &&
++                 !trailing_cr)) {
++                if (c == '\0') {
++                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                                  "mod_rewrite: RewriteMap response contains a NUL byte");
++                }
++                else {
++                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                                  "mod_rewrite: RewriteMap response exceeds %lu bytes",
++                                  (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
++                }
++                invalid_output = 1;
+                 rv = rewrite_map_discard_line(fpout, c);
+                 if (rv != APR_SUCCESS) {
+                     ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+-                                  "mod_rewrite: failed to drain oversized "
++                                  "mod_rewrite: failed to drain invalid "
+                                   "RewriteMap response");
+                     disable_map = 1;
+                 }
+@@ -1636,20 +1636,6 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
+             if (i) {
+                 curbuf->string = buf;
+                 curbuf->len = i;
+-                if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT - i) {
+-                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                                  "mod_rewrite: RewriteMap response exceeds %lu bytes",
+-                                  (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
+-                    output_too_large = 1;
+-                    rv = rewrite_map_discard_line(fpout, c);
+-                    if (rv != APR_SUCCESS) {
+-                        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+-                                      "mod_rewrite: failed to drain oversized "
+-                                      "RewriteMap response");
+-                        disable_map = 1;
+-                    }
+-                    goto cleanup;
+-                }
+                 combined_len += i;
+                 buf = apr_palloc(r->pool, REWRITE_PRG_MAP_BUF);
+             }
+@@ -1703,7 +1689,7 @@ cleanup:
+         }
+     }
+ 
+-    if (disable_map || output_too_large) {
++    if (disable_map || invalid_output) {
+         return NULL;
+     }
+ 
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 4d74ecf..00052d7 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -876,7 +876,7 @@ static int magic_process(request_rec *r)
+         return DECLINED;
+     }
+     else {
+-        buf[nbytes++] = '\0';  /* null-terminate it */
++        buf[nbytes] = '\0';  /* keep the terminator outside the data length */
+         result = tryit(r, buf, nbytes, 1);
+         if (result != OK) {
+             return result;
+@@ -2055,18 +2055,20 @@ static int ascmagic(request_rec *r, unsigned char *buf, apr_size_t nbytes)
+      * disambiguate tar archives' ./file and other trash from real troff
+      * input.
+      */
+-    if (*buf == '.') {
+-        unsigned char *tp = buf + 1;
+-
+-        while (apr_isspace(*tp))
+-            ++tp;  /* skip leading whitespace */
+-        if ((apr_isalnum(*tp) || *tp == '\\') &&
+-             (apr_isalnum(*(tp + 1)) || *tp == '"')) {
++    if (nbytes && *buf == '.') {
++        apr_size_t pos = 1;
++
++        while (pos < nbytes && apr_isspace(buf[pos]))
++            ++pos;
++        if (pos < nbytes && nbytes - pos > 1 &&
++            ((apr_isalnum(buf[pos]) && apr_isalnum(buf[pos + 1])) ||
++             (buf[pos] == '\\' &&
++              (apr_isalnum(buf[pos + 1]) || buf[pos + 1] == '"')))) {
+             magic_rsl_puts(r, "application/x-troff");
+             return 1;
+         }
+     }
+-    if ((*buf == 'c' || *buf == 'C') && apr_isspace(*(buf + 1))) {
++    if (nbytes > 1 && (*buf == 'c' || *buf == 'C') && apr_isspace(buf[1])) {
+         /* Fortran */
+         magic_rsl_puts(r, "text/plain");
+         return 1;
+@@ -2168,7 +2170,7 @@ static int zmagic(request_rec *r, unsigned char *buf, apr_size_t nbytes)
+         /* set encoding type in the request record */
+         r->content_encoding = compr[i].encoding;
+ 
+-        newbuf[newsize-1] = '\0';  /* null-terminate uncompressed data */
++        newbuf[newsize] = '\0';
+         /* Try to detect the content type of the uncompressed data */
+         if (tryit(r, newbuf, newsize, 0) != OK) {
+             return 0;
+@@ -2252,6 +2254,13 @@ static int uncompress(request_rec *r, int method,
+     if (apr_pool_create(&sub_context, r->pool) != APR_SUCCESS)
+         return -1;
+ 
++    /* The read limit excludes the extra byte for the terminator. */
++    *newch = (unsigned char *) apr_palloc(r->pool, n + 1);
++    if (!*newch) {
++        apr_pool_destroy(sub_context);
++        return -1;
++    }
++
+     if ((rv = create_uncompress_child(&parm, sub_context, &pipe_out)) != APR_SUCCESS) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                     MODNAME ": couldn't spawn uncompress process: %s", r->uri);
+@@ -2259,7 +2268,6 @@ static int uncompress(request_rec *r, int method,
+         return -1;
+     }
+ 
+-    *newch = (unsigned char *) apr_palloc(r->pool, n);
+     rv = apr_file_read(pipe_out, *newch, &n);
+     if ((rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) || n == 0) {
+         apr_pool_destroy(sub_context);
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index bfceb54..c3c6e79 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -619,7 +619,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
+     }
+ 
+     for (This->addr.s_addr = 0, i = 0; i < quads; ++i) {
+-        This->addr.s_addr |= htonl(ip_addr[i] << (24 - 8 * i));
++        This->addr.s_addr |= htonl((apr_uint32_t)ip_addr[i] << (24 - 8 * i));
+     }
+ 
+     if (addr[0] == '/' && apr_isdigit(addr[1])) {   /* net mask follows: */
+@@ -685,10 +685,42 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
+     }
+ }
+ 
+-/* Return TRUE if addr represents an IP address (or an IP network address) */
++/* The request form is a full dotted decimal address. The configuration
++ * parser above also accepts abbreviated networks and netmasks. */
++static int proxy_parse_ipv4(const char *host, struct in_addr *addr)
++{
++    apr_uint32_t address = 0;
++    int i;
++
++    for (i = 0; i < 4; ++i) {
++        unsigned int octet = 0;
++
++        if (!apr_isdigit(*host)) {
++            return 0;
++        }
++        do {
++            octet = 10 * octet + (*host++ - '0');
++            if (octet > 255) {
++                return 0;
++            }
++        } while (apr_isdigit(*host));
++
++        address = (address << 8) | octet;
++        if (i < 3 && *host++ != '.') {
++            return 0;
++        }
++    }
++    if (*host) {
++        return 0;
++    }
++
++    addr->s_addr = htonl(address);
++    return 1;
++}
++
++/* Return TRUE if the request host matches the configured network. */
+ static int proxy_match_ipaddr(struct dirconn_entry *This, request_rec *r)
+ {
+-    int i, ip_addr[4];
+     struct in_addr addr, *ip;
+     const char *host = proxy_get_host_of_request(r);
+ 
+@@ -696,14 +728,7 @@ static int proxy_match_ipaddr(struct dirconn_entry *This, request_rec *r)
+        return 0;
+     }
+ 
+-    memset(&addr, '\0', sizeof addr);
+-    memset(ip_addr, '\0', sizeof ip_addr);
+-
+-    if (4 == sscanf(host, "%d.%d.%d.%d", &ip_addr[0], &ip_addr[1], &ip_addr[2], &ip_addr[3])) {
+-        for (addr.s_addr = 0, i = 0; i < 4; ++i) {
+-            addr.s_addr |= htonl(ip_addr[i] << (24 - 8 * i));
+-        }
+-
++    if (proxy_parse_ipv4(host, &addr)) {
+         if (This->addr.s_addr == (addr.s_addr & This->mask.s_addr)) {
+ #if DEBUGGING
+             ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 650eddb..94de927 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -856,7 +856,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+     else if (sc->server->pphrase_dialog_type == SSL_PPTYPE_FILTER) {
+         const char *cmd = sc->server->pphrase_dialog_path;
+         const char **argv = apr_palloc(p, sizeof(char *) * 4);
+-        char *result;
++        char result[MAX_STRING_LEN];
+ 
+         ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
+                      "Init: Requesting pass phrase from dialog filter "
+@@ -867,8 +867,8 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+         argv[2] = cpAlgoType;
+         argv[3] = NULL;
+ 
+-        result = ssl_util_readfilter(s, p, cmd, argv);
+-        if (!result) {
++        if (!ssl_util_readfilter(s, p, cmd, argv, result, sizeof(result))) {
++            OPENSSL_cleanse(result, sizeof(result));
+             if (*cppPassPhraseCur) {
+                 OPENSSL_cleanse(*cppPassPhraseCur,
+                                 (unsigned int)strlen(*cppPassPhraseCur));
+@@ -878,7 +878,8 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+             return -1;
+         }
+         apr_cpystrn(buf, result, bufsize);
+-        OPENSSL_cleanse(result, strlen(result));
++        /* The helper can write bytes after an embedded NUL. */
++        OPENSSL_cleanse(result, sizeof(result));
+         len = strlen(buf);
+     }
+ 
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index d81f5aa..7e7949b 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -685,8 +685,8 @@ char        *ssl_util_vhostid(apr_pool_t *, server_rec *);
+ apr_proc_t  *ssl_util_ppopen(server_rec *, apr_pool_t *, const char *,
+                              const char * const *);
+ void         ssl_util_ppclose(server_rec *, apr_pool_t *, apr_proc_t *);
+-char        *ssl_util_readfilter(server_rec *, apr_pool_t *, const char *,
+-                                 const char * const *);
++BOOL         ssl_util_readfilter(server_rec *, apr_pool_t *, const char *,
++                                  const char * const *, char *, apr_size_t);
+ BOOL         ssl_util_path_check(ssl_pathcheck_t, const char *, apr_pool_t *);
+ ssl_algo_t   ssl_util_algotypeof(X509 *, EVP_PKEY *); 
+ char        *ssl_util_algotypestr(ssl_algo_t);
+diff --git a/modules/ssl/ssl_util.c b/modules/ssl/ssl_util.c
+index fdbb1ad..11abf4a 100644
+--- a/modules/ssl/ssl_util.c
++++ b/modules/ssl/ssl_util.c
+@@ -94,28 +94,34 @@ void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_proc_t *proc)
+ /*
+  * Run a filter program and read the first line of its stdout output
+  */
+-char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
+-                          const char * const *argv)
++BOOL ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
++                         const char * const *argv, char *buf, apr_size_t size)
+ {
+-    static char buf[MAX_STRING_LEN];
+     apr_proc_t *proc;
+-    apr_size_t nbytes = 1;
+-    char c;
+-    int k;
++    apr_size_t k = 0;
++    BOOL valid = TRUE;
+ 
+-    if ((proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
+-        return NULL;
+-    /* XXX: we are reading 1 byte at a time here */
+-    for (k = 0; apr_file_read(proc->out, &c, &nbytes) == APR_SUCCESS
+-                && nbytes == 1 && (k < MAX_STRING_LEN-1)     ; ) {
+-        if (c == '\n' || c == '\r')
++    if (!size || (proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
++        return FALSE;
++
++    while (k < size - 1) {
++        apr_size_t nbytes = 1;
++
++        if (apr_file_read(proc->out, &buf[k], &nbytes) != APR_SUCCESS ||
++            nbytes != 1 || buf[k] == '\n' || buf[k] == '\r') {
+             break;
+-        buf[k++] = c;
++        }
++        if (buf[k] == NUL) {
++            /* The helper returns a text line. Do not accept a prefix. */
++            valid = FALSE;
++            break;
++        }
++        ++k;
+     }
+     buf[k] = NUL;
+     ssl_util_ppclose(s, p, proc);
+ 
+-    return buf;
++    return valid;
+ }
+ 
+ BOOL ssl_util_path_check(ssl_pathcheck_t pcm, const char *path, apr_pool_t *p)
+diff --git a/server/protocol.c b/server/protocol.c
+index 943a218..e0689fc 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -1310,6 +1310,8 @@ request_rec *ap_read_request(conn_rec *conn)
+      * as necessary.
+      */
+     csd = ap_get_module_config(conn->conn_config, &core_module);
++    /* The core pre-connection hook installs csd before reading requests.
++     * APR's Unix timeout getter reads the timeout stored on that socket. */
+     apr_socket_timeout_get(csd, &cur_timeout);
+     if (cur_timeout != conn->base_server->timeout) {
+         apr_socket_timeout_set(csd, conn->base_server->timeout);
+diff --git a/support/ab.c b/support/ab.c
+index f7587b5..5221e69 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -682,6 +682,7 @@ static void write_request(struct connection * c)
+             apr_socket_timeout_set(c->aprsock, 0);
+             c->connect = tnow;
+             c->rwrote = 0;
++            /* The request is a byte buffer. POST/PUT data may contain NULs. */
+             c->rwrite = reqlen;
+             if (posting > 0)
+                 c->rwrite += postlen;
+@@ -1807,13 +1808,11 @@ static void test(void)
+     if (posting >= 1) {
+         char *buff;
+         if (postlen > APR_SIZE_MAX - reqlen - 1) {
+-            fprintf(stderr, "request buffer size overflow\n");
+-            return;
++            err("request buffer size overflow");
+         }
+         buff = malloc(postlen + reqlen + 1);
+         if (!buff) {
+-            fprintf(stderr, "error creating request buffer: out of memory\n");
+-            return;
++            err("error creating request buffer: out of memory");
+         }
+         strcpy(buff, request);
+         memcpy(buff + reqlen, postdata, postlen);
+@@ -2022,6 +2021,16 @@ static void test(void)
+         output_html_results();
+     else
+         output_results(0);
++
++    apr_pollset_destroy(readbits);
++#ifdef USE_SSL
++    /* Timed and interrupted runs can still have live TLS connections. */
++    for (i = 0; i < concurrency; i++) {
++        if (con[i].ssl) {
++            SSL_free(con[i].ssl);
++        }
++    }
++#endif
+ }
+ 
+ /* ------------------------------------------------------- */
+@@ -2597,10 +2606,19 @@ int main(int argc, const char * const argv[])
+     copyright();
+     test();
+ #ifdef USE_SSL
++    SSL_CTX_free(ssl_ctx);
++    BIO_free(bio_out);
++    BIO_free(bio_err);
+     free(ssl_info);
+     ssl_info = NULL;
+ #endif
+     apr_pool_destroy(cntxt);
++    free(con);
++    free(stats);
++    if (request != _request) {
++        free(request);
++    }
++    free(postdata);
+ 
+     return 0;
+ }

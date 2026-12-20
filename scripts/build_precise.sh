@@ -183,6 +183,7 @@ run_apr_util() {
     add_dpatch "94_CVE-2017-12618" "$REPO_DIR/packaging/precise/apr-util-CVE-2017-12618.patch"
     add_dpatch "95_brigade-flatten-zero-length" "$REPO_DIR/patches/apr-util/brigade-flatten-zero-length.patch"
     add_dpatch "96_bucket-allocation-oom-safety" "$REPO_DIR/patches/apr-util/bucket-allocation-oom-safety.patch"
+    add_dpatch "97_brigade-length-and-flatten-errors" "$REPO_DIR/patches/apr-util/brigade-length-and-flatten-errors.patch"
 
     python "$REPO_DIR/scripts/prepend_debian_changelog.py" debian/changelog "$STAMP" "$(date -R)" <<'EOF'
 apr-util (1.3.12+dfsg-3+amaxcz.@STAMP@) precise; urgency=low

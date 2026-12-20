@@ -44,6 +44,13 @@ patch --quiet --no-backup-if-mismatch --fuzz=0 -p1 \
   -d "$source_dir/srclib/apr" \
   -i "$repo/patches/apr/recvfrom-init-address.patch"
 
+# Replay only the APR-util changes carried in the bundled reference tree.
+for name in brigade-flatten-zero-length brigade-length-and-flatten-errors; do
+  patch --quiet --no-backup-if-mismatch --fuzz=0 -p1 \
+    -d "$source_dir/srclib/apr-util" \
+    -i "$repo/patches/apr-util/$name.patch"
+done
+
 # The published branch has its own root README and legacy patch backup files.
 if [[ -f "$patched/README.md" ]]; then
   cp "$patched/README.md" "$source_dir/README.md"

@@ -186,3 +186,4 @@ hardening-audit-20261219-d12-shmcb-generation-lifetime.patch
 hardening-audit-20261219-d16-request-path-capacity.patch
 hardening-audit-20261219-d17-dbd-password-pointer.patch
 hardening-resource-failure-paths-20261220.patch
+hardening-module-lengths-and-error-paths.patch
