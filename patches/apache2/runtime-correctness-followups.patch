@@ -391,8 +391,8 @@ index 2b4fd93..bd3f3cb 100644
 -        /* We can't handle flags for now. */
 -        if (deflate_hdr[3] != 0) {
 -            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "Failed to inflate input: cannot handle deflate flags");
-+        if (ctx->input_header[0] != deflate_magic[0] ||
-+            ctx->input_header[1] != deflate_magic[1] ||
++        if (memcmp(ctx->input_header, deflate_magic,
++                   sizeof(deflate_magic)) != 0 ||
 +            ctx->input_header[3] != 0) {
 +            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
 +                          "Failed to inflate input: invalid gzip header");
