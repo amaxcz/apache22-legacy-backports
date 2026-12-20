@@ -52,7 +52,6 @@ User www-data
 Group www-data
 LoadModule authz_host_module $MODULE_DIR/mod_authz_host.so
 LoadModule cgi_module $MODULE_DIR/mod_cgi.so
-LoadModule mime_module $MODULE_DIR/mod_mime.so
 ErrorLog $WORK/$assigned_user.error.log
 LogLevel warn
 DocumentRoot $WORK/www
@@ -61,7 +60,7 @@ AssignUserID $assigned_user $assigned_group
     Order allow,deny
     Allow from all
     Options +ExecCGI
-    AddHandler cgi-script .cgi
+    SetHandler cgi-script
 </Directory>
 CONF
   echo "[itk] checking AssignUserID $assigned_user:$assigned_group"
