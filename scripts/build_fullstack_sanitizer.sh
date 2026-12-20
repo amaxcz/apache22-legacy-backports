@@ -11,18 +11,28 @@ SOURCE_DIR=$(cd "$2" && pwd)
 PREFIX=$3
 TARBALL_DIR=${TARBALL_DIR:-$GITHUB_WORKSPACE/tarballs}
 BUILD_ROOT=${BUILD_ROOT:-/tmp/fullstack-asan-build}
+mkdir -p "$BUILD_ROOT"
+WORK_ROOT=$(mktemp -d "$BUILD_ROOT/run.XXXXXX")
+trap 'rm -rf "$WORK_ROOT"' EXIT
 SAN_FLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -fsanitize-address-use-after-scope -fno-sanitize-recover=all"
 export CC=clang
 export CFLAGS="$SAN_FLAGS"
 export LDFLAGS="-fsanitize=address,undefined -fsanitize-address-use-after-scope -fno-sanitize-recover=all"
 
-mkdir -p "$BUILD_ROOT" "$PREFIX"
+case "$PREFIX" in
+  /|"") echo "refusing unsafe install prefix: $PREFIX" >&2; exit 2 ;;
+esac
+python3 - "$PREFIX" <<'PY_CLEAN'
+import shutil, sys
+shutil.rmtree(sys.argv[1], ignore_errors=True)
+PY_CLEAN
+mkdir -p "$PREFIX"
 cd "$TARBALL_DIR"
 sha256sum -c SHA256SUMS
 
 build_expat() {
-  tar -xzf "$TARBALL_DIR/expat-2.11.0.tar.gz" -C "$BUILD_ROOT"
-  cd "$BUILD_ROOT/expat-2.11.0"
+  tar -xzf "$TARBALL_DIR/expat-2.11.0.tar.gz" -C "$WORK_ROOT"
+  cd "$WORK_ROOT/expat-2.11.0"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/expat" "$PWD"
   ./configure --prefix="$PREFIX/expat" --disable-shared --enable-static
   make -j"$(nproc)"
@@ -30,8 +40,8 @@ build_expat() {
 }
 
 build_apr() {
-  dpkg-source -x "$TARBALL_DIR/apr_1.4.6-3+deb7u2.dsc" "$BUILD_ROOT/apr"
-  cd "$BUILD_ROOT/apr"
+  dpkg-source -x "$TARBALL_DIR/apr_1.4.6-3+deb7u2.dsc" "$WORK_ROOT/apr"
+  cd "$WORK_ROOT/apr"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/apr" "$PWD"
   ac_cv_working_getaddrinfo=yes ac_cv_working_getnameinfo=yes \
     ac_cv_sizeof_off_t=8 ac_cv_sizeof_struct_iovec=16 ac_cv_sizeof_pid_t=4 ac_cv_struct_rlimit=yes \
@@ -46,8 +56,8 @@ build_apr() {
 }
 
 build_aprutil() {
-  dpkg-source -x "$TARBALL_DIR/apr-util_1.4.1-3+deb7u1.dsc" "$BUILD_ROOT/apr-util"
-  cd "$BUILD_ROOT/apr-util"
+  dpkg-source -x "$TARBALL_DIR/apr-util_1.4.1-3+deb7u1.dsc" "$WORK_ROOT/apr-util"
+  cd "$WORK_ROOT/apr-util"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/apr-util" "$PWD"
   ./configure --prefix="$PREFIX/apr-util" --with-apr="$PREFIX/apr" \
     --with-crypto \
@@ -70,7 +80,7 @@ build_aprutil() {
   mkdir -p "$PREFIX/apr-util/build-1"
   make install installbuilddir="$PREFIX/apr-util/build-1"
 
-  mkdir -p "$BUILD_ROOT/crypto-check"
+  mkdir -p "$WORK_ROOT/crypto-check"
   clang $SAN_FLAGS \
     -I"$PREFIX/apr/include/apr-1" -I"$PREFIX/apr-util/include/apr-1" \
     "$REPO_DIR/scripts/test_apr_crypto.c" \
@@ -79,13 +89,13 @@ build_aprutil() {
     "$PREFIX/openssl/lib/libssl.a" "$PREFIX/openssl/lib/libcrypto.a" \
     "$PREFIX/zlib/lib/libz.a" "$PREFIX/expat/lib/libexpat.a" \
     -Wl,--end-group -ldl -lpthread \
-    -o "$BUILD_ROOT/crypto-check/test_apr_crypto"
-  ASAN_OPTIONS=detect_leaks=1 "$BUILD_ROOT/crypto-check/test_apr_crypto"
+    -o "$WORK_ROOT/crypto-check/test_apr_crypto"
+  ASAN_OPTIONS=detect_leaks=1 "$WORK_ROOT/crypto-check/test_apr_crypto"
 }
 
 build_pcre() {
-  tar -xzf "$TARBALL_DIR/pcre-8.45.tar.gz" -C "$BUILD_ROOT"
-  cd "$BUILD_ROOT/pcre-8.45"
+  tar -xzf "$TARBALL_DIR/pcre-8.45.tar.gz" -C "$WORK_ROOT"
+  cd "$WORK_ROOT/pcre-8.45"
   ./configure --prefix="$PREFIX/pcre" --enable-static --disable-shared \
     --enable-utf --enable-unicode-properties --disable-jit --disable-stack-for-recursion
   make -j"$(nproc)"
@@ -93,16 +103,16 @@ build_pcre() {
 }
 
 build_zlib() {
-  tar -xzf "$TARBALL_DIR/zlib-1.4.tar.gz" -C "$BUILD_ROOT"
-  cd "$BUILD_ROOT/zlib-1.4"
+  tar -xzf "$TARBALL_DIR/zlib-1.4.tar.gz" -C "$WORK_ROOT"
+  cd "$WORK_ROOT/zlib-1.4"
   ./configure --prefix="$PREFIX/zlib" --static
   make -j"$(nproc)"
   make install
 }
 
 build_openssl() {
-  tar -xzf "$TARBALL_DIR/openssl-1.1.1zh.tar.gz" -C "$BUILD_ROOT"
-  cd "$BUILD_ROOT/openssl-1.1.1-1.1.1zh"
+  tar -xzf "$TARBALL_DIR/openssl-1.1.1zh.tar.gz" -C "$WORK_ROOT"
+  cd "$WORK_ROOT/openssl-1.1.1-1.1.1zh"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/openssl" "$PWD"
   # OpenSSL 1.1.1's type-erased LHASH API casts typed callbacks to
   # OPENSSL_LH_HASHFUNC and invokes them through that generic signature.
@@ -122,7 +132,8 @@ build_openssl
 build_apr
 build_aprutil
 
-cd "$SOURCE_DIR"
+cp -a "$SOURCE_DIR" "$WORK_ROOT/httpd-src"
+cd "$WORK_ROOT/httpd-src"
 touch modules/ssl/ssl_expr_parse.c modules/ssl/ssl_expr_parse.h modules/ssl/ssl_expr_scan.c
 export LIBS="${LIBS:-} -L$PREFIX/expat/lib -lexpat"
 setarch x86_64 -R ./configure --prefix="$PREFIX/httpd" --with-mpm=prefork \
@@ -136,9 +147,9 @@ setarch x86_64 -R ./configure --prefix="$PREFIX/httpd" --with-mpm=prefork \
 make -j"$(nproc)"
 make install
 
-mkdir -p /tmp/fullstack-rpaf
-tar -xzf "$TARBALL_DIR/mod_rpaf-0.8.4.tar.gz" -C /tmp/fullstack-rpaf
-cd /tmp/fullstack-rpaf/mod_rpaf-0.8.4
+mkdir -p "$WORK_ROOT/rpaf"
+tar -xzf "$TARBALL_DIR/mod_rpaf-0.8.4.tar.gz" -C "$WORK_ROOT/rpaf"
+cd "$WORK_ROOT/rpaf/mod_rpaf-0.8.4"
 "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/mod_rpaf" "$PWD"
 read -r -a RPAF_CFLAGS <<< "$CFLAGS"
 read -r -a RPAF_LDFLAGS <<< "$LDFLAGS"

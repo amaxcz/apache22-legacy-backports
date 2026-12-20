@@ -52,3 +52,13 @@
  }
  
  APU_DECLARE_DATA const apr_bucket_type_t apr_bucket_type_heap = {
+--- a/buckets/apr_buckets_eos.c
++++ b/buckets/apr_buckets_eos.c
+@@ -27,4 +27,7 @@
+ APU_DECLARE(apr_bucket *) apr_bucket_eos_make(apr_bucket *b)
+ {
++    if (b == NULL) {
++        return NULL;
++    }
+     b->length      = 0;
+     b->start       = 0;

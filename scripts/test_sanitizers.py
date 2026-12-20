@@ -173,7 +173,7 @@ def raw_http(port: int, payload: bytes, host: str = "127.0.0.1") -> bytes:
         return b"".join(chunks)
 
 
-def test_relative_crldp_bound(work, openssl_bin):
+def test_relative_crldp_bound(work, openssl_bin, env=None):
     if not os.path.isfile(openssl_bin):
         raise AssertionError(f"patched OpenSSL CLI not found: {openssl_bin}")
 
@@ -227,7 +227,7 @@ CN = Relative Entry
 
     def openssl(*args):
         result = subprocess.run([openssl_bin, *args], cwd=directory, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         if result.returncode:
             command = " ".join([openssl_bin, *args])
             raise RuntimeError(
@@ -254,14 +254,33 @@ CN = Relative Entry
         "sys.exit(r)"
     )
     measured = subprocess.run([sys.executable, "-c", measure, *verify],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
     assert measured.returncode == 0, f"16 relative CRLDP verification failed: {measured.stderr}"
     print(measured.stdout.strip())
     over_limit = subprocess.run(
         [openssl_bin, "verify", "-crl_check", "-CAfile", "ca.pem", "-CRLfile", "ca.crl", "leaf17.pem"],
-        cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
     )
-    assert over_limit.returncode != 0, "OpenSSL accepted more than 16 relative CRL distribution points"
+    assert_expected_failure(over_limit, "OpenSSL accepted more than 16 relative CRL distribution points")
+
+
+def assert_expected_failure(result, description):
+    if result.returncode <= 0:
+        output = getattr(result, "stderr", b"")
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        raise AssertionError(
+            f"{description} did not fail with a normal nonzero exit "
+            f"(returncode={result.returncode}): {output[-2000:]}"
+        )
+    output = "\n".join(
+        item.decode(errors="replace") if isinstance(item, bytes) else (item or "")
+        for item in (getattr(result, "stdout", b""), getattr(result, "stderr", b""))
+    )
+    for marker in ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer",
+                   "runtime error:", "WARNING: ThreadSanitizer"):
+        if marker in output:
+            raise AssertionError(f"{description} triggered {marker}: {output[-2000:]}")
 
 
 def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
@@ -280,6 +299,10 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
     slow_run = use_valgrind or bool(profile_tool)
     session_cache_timeout = 10 if slow_run else 1
     work = tempfile.mkdtemp(prefix="httpd-san-test-")
+    cli_env = os.environ.copy()
+    cli_env.setdefault("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=1:halt_on_error=1")
+    cli_env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+    cli_env.setdefault("TSAN_OPTIONS", "halt_on_error=1:second_deadlock_stack=1")
     www_data = pwd.getpwnam("www-data")
     print(f"[setup] MPM={mpm}; session_cache={session_cache}; valgrind={use_valgrind}; profile={profile_tool or 'off'}", flush=True)
     vg_dir = os.path.abspath(valgrind_log_dir) if valgrind_log_dir else os.path.join(work, "valgrind-logs")
@@ -320,7 +343,7 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
             os.makedirs(os.path.join(work, d), exist_ok=True)
 
         print("[setup] exercising patched OpenSSL CRL distribution point bounds", flush=True)
-        test_relative_crldp_bound(work, openssl_bin)
+        test_relative_crldp_bound(work, openssl_bin, cli_env)
 
         regex_error_name = "a" * 100 + "!"
         for directory in ("regex-denied", "alias-denied"):
@@ -445,7 +468,8 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
             [openssl_bin, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
              "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
              "-addext", "extendedKeyUsage=serverAuth"],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=cli_env,
         )
         if os.geteuid() == 0:
             os.chown(key, 0, www_data.pw_gid)
@@ -457,13 +481,13 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
         htpasswd_bin = os.path.join(prefix, "bin/htpasswd")
         htdbm_bin = os.path.join(prefix, "bin/htdbm")
         subprocess.run([htpasswd_bin, "-cb", os.path.join(work, "basic.htpasswd"), "testuser", "testpass"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
         update_file = os.path.join(work, "update.htpasswd")
         subprocess.run([htpasswd_bin, "-cb", update_file, "updateuser", "oldpass"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
         os.chmod(update_file, 0o640)
         subprocess.run([htpasswd_bin, "-b", update_file, "updateuser", "newpass"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
         assert os.stat(update_file).st_mode & 0o7777 == 0o640, "htpasswd update changed file mode"
         htdigest_bin = os.path.join(prefix, "bin/htdigest")
         for mode in (0o600, 0o640):
@@ -474,7 +498,7 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
             htdigest_update = subprocess.run(
                 [htdigest_bin, mode_file, "TestRealm", "testuser"],
                 input=b"newpass\nnewpass\n", stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, timeout=10,
+                stderr=subprocess.PIPE, timeout=10, env=cli_env,
             )
             assert htdigest_update.returncode == 0, (
                 f"htdigest failed to update a mode-{mode:04o} file: "
@@ -489,22 +513,19 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
         os.symlink(update_file, symlink_file)
         before_link_target = open(update_file, "rb").read()
         link_update = subprocess.run([htpasswd_bin, "-b", symlink_file, "updateuser", "badpass"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        assert link_update.returncode != 0, "htpasswd should refuse symlink database paths"
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
+        assert_expected_failure(link_update, "htpasswd should refuse symlink database paths")
         assert open(update_file, "rb").read() == before_link_target, "htpasswd changed symlink target"
         if os.path.exists(htdbm_bin):
             subprocess.run([htdbm_bin, "-cb", os.path.join(work, "users.dbm"), "testuser", "testpass"],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
             for bad_args in (("-l", "-n"), ("-x", "-n", "testuser")):
                 bad_htdbm = subprocess.run(
                     [htdbm_bin, *bad_args], stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, timeout=5,
+                    stderr=subprocess.PIPE, timeout=5, env=cli_env,
                 )
-                assert bad_htdbm.returncode != 0, (
-                    f"htdbm accepted incompatible no-file command {bad_args!r}"
-                )
-                assert bad_htdbm.returncode > 0, (
-                    f"htdbm crashed for incompatible no-file command {bad_args!r}"
+                assert_expected_failure(
+                    bad_htdbm, f"htdbm incompatible no-file command {bad_args!r}"
                 )
 
         htdigest_path = os.path.join(work, "failure.htdigest")
@@ -521,10 +542,10 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
 
         htdigest_failure = subprocess.run(
             [htdigest_bin, htdigest_path, "TestRealm", "missing"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            preexec_fn=deny_file_growth,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=deny_file_growth, env=cli_env,
         )
-        assert htdigest_failure.returncode != 0, "htdigest accepted a failed temporary-file write"
+        assert_expected_failure(htdigest_failure, "htdigest accepted a failed temporary-file write")
         with open(htdigest_path, "rb") as f:
             assert f.read() == htdigest_bytes, "htdigest changed source after a temporary-file write failure"
         assert not any(name.startswith("failure.htdigest.tmp.") for name in os.listdir(work)), (
@@ -534,7 +555,7 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
         logresolve_bin = os.path.join(prefix, "bin/logresolve")
         logresolve_run = subprocess.run(
             [logresolve_bin], input=b'127.0.0.1 - - [13/Dec/2026:00:00:00 +0000] "GET / HTTP/1.0" 200 1\n',
-            capture_output=True, check=True,
+            capture_output=True, check=True, env=cli_env,
         )
         assert b"localhost" in logresolve_run.stdout, "logresolve failed to resolve localhost"
         basic_password_file = os.path.join(work, "basic.htpasswd")
@@ -984,14 +1005,13 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
         def argv_identifies_httpd(argv):
             return any(os.path.realpath(arg) == httpd_realpath for arg in argv)
 
-        env = os.environ.copy()
+        env = cli_env.copy()
         detect_leaks = 0 if (mpm == "itk" and not itk_same_user) else 1
         env["ASAN_OPTIONS"] = f"detect_leaks={detect_leaks}:abort_on_error=1:halt_on_error=1"
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
         env["TSAN_OPTIONS"] = "halt_on_error=1:second_deadlock_stack=1"
 
-        env_t = env.copy()
-        env_t["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=1:halt_on_error=1"
+        env_t = cli_env.copy()
         subprocess.run([httpd_bin, "-t", "-f", conf_path], env=env_t, check=True)
         invalid_ssl_depth_conf = os.path.join(work, "invalid-ssl-verify-depth.conf")
         with open(conf_path, "r") as source, open(invalid_ssl_depth_conf, "w") as target:
@@ -999,11 +1019,9 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             target.write("\nSSLVerifyDepth garbage\n")
         invalid_ssl_depth = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_ssl_depth_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_ssl_depth.returncode != 0, (
-            "mod_ssl accepted malformed SSLVerifyDepth"
-        )
+        assert_expected_failure(invalid_ssl_depth, "mod_ssl accepted malformed SSLVerifyDepth")
         invalid_filter_number_conf = os.path.join(work, "invalid-filter-provider-number.conf")
         with open(conf_path, "r") as source:
             filter_number_config = source.read()
@@ -1015,11 +1033,9 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             target.write(filter_number_config)
         invalid_filter_number = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_filter_number_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_filter_number.returncode != 0, (
-            "mod_filter accepted malformed integer FilterProvider match"
-        )
+        assert_expected_failure(invalid_filter_number, "mod_filter accepted malformed integer FilterProvider match")
         for directive, value in (("ListenBacklog", "12garbage"),
                                  ("SendBufferSize", "512garbage"),
                                  ("ReceiveBufferSize", "512garbage"),
@@ -1039,66 +1055,54 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                 target.write("\n%s %s\n" % (directive, value))
             invalid_listen = subprocess.run(
                 [httpd_bin, "-t", "-f", invalid_listen_conf], env=env_t,
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
-            assert invalid_listen.returncode != 0, (
-                "httpd accepted malformed %s" % directive
-            )
+            assert_expected_failure(invalid_listen, "httpd accepted malformed %s" % directive)
         invalid_proxy_remote_conf = os.path.join(work, "invalid-proxy-remote-port.conf")
         with open(conf_path, "r") as source, open(invalid_proxy_remote_conf, "w") as target:
             target.write(source.read())
             target.write("\nProxyRemote audit-proxy http://127.0.0.1:8080garbage\n")
         invalid_proxy_remote = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_proxy_remote_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_proxy_remote.returncode != 0, (
-            "Apache accepted a malformed ProxyRemote port"
-        )
+        assert_expected_failure(invalid_proxy_remote, "Apache accepted a malformed ProxyRemote port")
         invalid_ftype_conf = os.path.join(work, "invalid-ftype.conf")
         with open(conf_path, "r") as source, open(invalid_ftype_conf, "w") as target:
             target.write(source.read())
             target.write("\nExtFilterDefine invalid_ftype ftype=20garbage cmd=/bin/cat\n")
         invalid_ftype = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_ftype_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_ftype.returncode != 0, (
-            "mod_ext_filter accepted a non-numeric ftype"
-        )
+        assert_expected_failure(invalid_ftype, "mod_ext_filter accepted a non-numeric ftype")
         invalid_expires_conf = os.path.join(work, "invalid-expires.conf")
         with open(conf_path, "r") as source, open(invalid_expires_conf, "w") as target:
             target.write(source.read())
             target.write('\nExpiresDefault "access plus 2garbage days"\n')
         invalid_expires = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_expires_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_expires.returncode != 0, (
-            "mod_expires accepted a malformed numeric duration"
-        )
+        assert_expected_failure(invalid_expires, "mod_expires accepted a malformed numeric duration")
         invalid_expires_legacy_conf = os.path.join(work, "invalid-expires-legacy.conf")
         with open(conf_path, "r") as source, open(invalid_expires_legacy_conf, "w") as target:
             target.write(source.read())
             target.write("\nExpiresDefault A2garbage\n")
         invalid_expires_legacy = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_expires_legacy_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_expires_legacy.returncode != 0, (
-            "mod_expires accepted a malformed legacy numeric duration"
-        )
+        assert_expected_failure(invalid_expires_legacy, "mod_expires accepted a malformed legacy numeric duration")
         invalid_rewrite_conf = os.path.join(work, "invalid-rewrite-redirect.conf")
         with open(conf_path, "r") as source, open(invalid_rewrite_conf, "w") as target:
             target.write(source.read())
             target.write("\nRewriteRule ^/bad-redirect$ /target [R=permant]\n")
         invalid_rewrite = subprocess.run(
             [httpd_bin, "-t", "-f", invalid_rewrite_conf], env=env_t,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        assert invalid_rewrite.returncode != 0, (
-            "mod_rewrite accepted an invalid redirect status word"
-        )
+        assert_expected_failure(invalid_rewrite, "mod_rewrite accepted an invalid redirect status word")
         cmd = [httpd_bin, "-f", conf_path, "-DFOREGROUND"]
         if profile_tool == "heaptrack":
             # This profile measures request handling in one process. Real
@@ -1528,9 +1532,9 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                 bad_post = subprocess.run(
                     [ab_bin, "-n", "1", "-c", "1", "-p", bad_postfile,
                      "-T", "text/plain", f"http://127.0.0.1:{http_port}/cgi-bin/env.sh"],
-                    env=env_t, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=env_t, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
-                assert bad_post.returncode != 0, f"ab accepted invalid POST data: {bad_postfile}"
+                assert_expected_failure(bad_post, f"ab accepted invalid POST data: {bad_postfile}")
 
             interrupted_ab = subprocess.Popen(
                 [ab_bin, "-n", "1000000", "-c", "10",
@@ -1931,12 +1935,12 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
         if not os.path.exists(htcc):
             htcc = os.path.join(prefix, "sbin", "htcacheclean")
         if os.path.exists(htcc) and os.geteuid() == 0:
-            htcc_env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1:halt_on_error=1"}
+            htcc_env = cli_env.copy()
             cache_root = os.path.join(work, "htcacheclean-user")
             os.makedirs(cache_root, mode=0o755, exist_ok=True)
             os.chown(cache_root, www_data.pw_uid, www_data.pw_gid)
             r_root = subprocess.run([htcc, "-p", cache_root, "-l", "10M"], capture_output=True, env=htcc_env)
-            assert r_root.returncode != 0, "htcacheclean should refuse running as root without -u"
+            assert_expected_failure(r_root, "htcacheclean should refuse running as root without -u")
             r_user = subprocess.run([htcc, "-p", cache_root, "-l", "10M", "-u", "www-data", "-D"], capture_output=True, env=htcc_env)
             assert r_user.returncode == 0, f"htcacheclean -u www-data failed: {r_user.stderr}"
 
@@ -1950,7 +1954,8 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                 [htcc, "-p", deep_cache, "-l", "10M", "-u", "www-data", "-r", "-D"],
                 capture_output=True, env=htcc_env, cwd=deep_cache,
             )
-            assert deep_run.returncode != 0 and b"directory nesting exceeds 64 levels" in deep_run.stderr, (
+            assert_expected_failure(deep_run, "htcacheclean should reject depth 65")
+            assert b"directory nesting exceeds 64 levels" in deep_run.stderr, (
                 "htcacheclean did not stop safely at depth 65: "
                 f"returncode={deep_run.returncode}, stdout={deep_run.stdout!r}, "
                 f"stderr={deep_run.stderr!r}"
@@ -1962,7 +1967,7 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             if mpm == "prefork":
                 daemon_env = {
                     **htcc_env,
-                    "ASAN_OPTIONS": f"detect_leaks=0:abort_on_error=1:halt_on_error=1:log_path={work}/htcacheclean-asan",
+                    "ASAN_OPTIONS": f"{cli_env.get('ASAN_OPTIONS', '')}:log_path={work}/htcacheclean-asan",
                 }
                 daemon_start = subprocess.run(
                     [htcc, "-d", "1", "-p", deep_cache, "-l", "10M", "-u", "www-data"],

@@ -4,23 +4,7 @@
 name: Build Wheezy Packages (debootstrap)
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - README.md
-      - apt_repo.py
-      - docs/**
-      - .github/workflows/build-precise.yml
-      - .github/workflows/sanitizer-check.yml
-      - .github/workflows/publish-pages.yml
-  pull_request:
-    paths-ignore:
-      - README.md
-      - apt_repo.py
-      - docs/**
-      - .github/workflows/build-precise.yml
-      - .github/workflows/sanitizer-check.yml
-      - .github/workflows/publish-pages.yml
+  workflow_call:
   workflow_dispatch:
 
 permissions:

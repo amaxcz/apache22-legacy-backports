@@ -190,3 +190,4 @@ hardening-module-lengths-and-error-paths.patch
 runtime-correctness-followups.patch
 hardening-runtime-correctness-20261220-1658.patch
 hardening-audit-20261220-2024.patch
+hardening-audit-20261221-0132.patch

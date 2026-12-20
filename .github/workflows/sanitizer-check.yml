@@ -1,9 +1,31 @@
-# Required push/PR checks run focused regressions and the pinned Apache-Test suite under each
-# selected sanitizer. Manual inputs add independent O0/O2, Valgrind, Massif, Heaptrack, or
-# full-stack jobs. Dependencies are freshly built per run and passed only as same-run artifacts.
+# This workflow can be started manually or called by the optional orchestration workflow.
+# Manual inputs add independent O0/O2, Valgrind, Massif, Heaptrack, or full-stack jobs.
+# Dependencies are freshly built per run and passed only as same-run artifacts.
 name: Ubuntu 26.04 Compiler & Sanitizer Check
 
 on:
+  workflow_call:
+    inputs:
+      deep_checks:
+        required: false
+        type: boolean
+        default: false
+      deep_check_lane:
+        required: false
+        type: string
+        default: all
+      massif_profile:
+        required: false
+        type: boolean
+        default: false
+      heaptrack_profile:
+        required: false
+        type: boolean
+        default: false
+      fullstack_asan_ubsan:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       deep_checks:
@@ -36,23 +58,6 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths-ignore:
-      - README.md
-      - apt_repo.py
-      - docs/**
-      - .github/workflows/build-wheezy.yml
-      - .github/workflows/build-precise.yml
-      - .github/workflows/publish-pages.yml
-  pull_request:
-    paths-ignore:
-      - README.md
-      - apt_repo.py
-      - docs/**
-      - .github/workflows/build-wheezy.yml
-      - .github/workflows/build-precise.yml
-      - .github/workflows/publish-pages.yml
 
 permissions:
   contents: read
@@ -273,17 +278,16 @@ jobs:
           retention-days: 1
           compression-level: 1
 
-  # The required sanitizer matrix runs the complete Apache-Test suite against every build.
+  # The standard sanitizer matrix runs the complete Apache-Test suite against every build.
   sanitizers:
     name: sanitizers (${{ matrix.name }})
-    # Manual profiling/full-stack selections are standalone. Run the matrix on
-    # push/PR or a manual run without another profile selection.
+    # Manual profiling/full-stack selections are standalone. Run this matrix
+    # when the caller did not select another profile.
     # Apache-Test is part of every selected lane.
     if: >-
-      (github.event_name != 'workflow_dispatch' ||
-       (inputs.deep_checks != true &&
-        inputs.massif_profile != true &&
-        inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true))
+      inputs.deep_checks != true &&
+      inputs.massif_profile != true &&
+      inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true
     needs: static-deps
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -581,7 +585,6 @@ jobs:
   # Manual dependency builds for Memcheck and profiling use this separate patched tree.
   deep-static-deps:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       (inputs.deep_checks == true || inputs.massif_profile == true || inputs.heaptrack_profile == true)
     needs: [static-deps]
     runs-on: ubuntu-latest
@@ -740,7 +743,7 @@ jobs:
 
   # Additional O0/O2 ASan/UBSan and Valgrind profiles are manually selectable.
   deep-checks:
-    if: github.event_name == 'workflow_dispatch' && inputs.deep_checks == true
+    if: inputs.deep_checks == true
     needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -974,7 +977,7 @@ jobs:
 
   # Each profile drives both the focused tests and Apache-Test under the selected profiler.
   massif-profile:
-    if: github.event_name == 'workflow_dispatch' && inputs.massif_profile == true
+    if: inputs.massif_profile == true
     needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     # Leave room for the action's 45-minute Apache-Test limit plus build and artifact cleanup.
@@ -1090,7 +1093,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   heaptrack-profile:
-    if: github.event_name == 'workflow_dispatch' && inputs.heaptrack_profile == true
+    if: inputs.heaptrack_profile == true
     needs: [static-deps, deep-static-deps]
     runs-on: ubuntu-latest
     # Leave room for the action's 45-minute Apache-Test limit plus build and artifact cleanup.
@@ -1247,7 +1250,7 @@ jobs:
 
   # Build Apache and all patched dependencies with one Clang sanitizer runtime.
   fullstack-asan-ubsan:
-    if: github.event_name == 'workflow_dispatch' && inputs.fullstack_asan_ubsan == true
+    if: inputs.fullstack_asan_ubsan == true
     runs-on: ubuntu-latest
     # Full dependency compilation precedes Apache-Test, which has its own 45-minute limit.
     timeout-minutes: 90

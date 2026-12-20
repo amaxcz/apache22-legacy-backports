@@ -129,7 +129,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..adddf87785b6d4843f0f2ed1cea286cbcdabdbe0
 --- /dev/null
 +++ b/server/mpm/experimental/itk/itk.c
-@@ -0,0 +1,1826 @@
+@@ -0,0 +1,1872 @@
 +/* Licensed to the Apache Software Foundation (ASF) under one or more
 + * contributor license agreements.  See the NOTICE file distributed with
 + * this work for additional information regarding copyright ownership.
@@ -210,6 +210,7 @@ index 0000000000000000000000000000000000000000..adddf87785b6d4843f0f2ed1cea286cb
 +#include <signal.h>
 +#include <sys/times.h>
 +#include <limits.h>
++#include <pwd.h>
 +
 +/* Limit on the total --- clients will be locked out if more servers than
 + * this are needed.  It is intended solely to keep the server from crashing
@@ -759,10 +760,23 @@ index 0000000000000000000000000000000000000000..adddf87785b6d4843f0f2ed1cea286cb
 +     * is likely to come first.)
 +     */
 +    caps = cap_init();
-+    cap_clear(caps);
-+    cap_set_flag(caps, CAP_PERMITTED, sizeof(suidcaps)/sizeof(cap_value_t), suidcaps, CAP_SET);
-+    cap_set_flag(caps, CAP_EFFECTIVE, sizeof(suidcaps)/sizeof(cap_value_t), suidcaps, CAP_SET);
-+    cap_set_proc(caps);
++    if (caps == NULL) {
++        ap_log_error(APLOG_MARK, APLOG_CRIT, errno, ap_server_conf,
++                     "cap_init() failed; cannot restrict child capabilities");
++        clean_child_exit(APEXIT_CHILDSICK);
++    }
++    if (cap_clear(caps) < 0 ||
++        cap_set_flag(caps, CAP_PERMITTED,
++                     sizeof(suidcaps) / sizeof(cap_value_t), suidcaps, CAP_SET) < 0 ||
++        cap_set_flag(caps, CAP_EFFECTIVE,
++                     sizeof(suidcaps) / sizeof(cap_value_t), suidcaps, CAP_SET) < 0 ||
++        cap_set_proc(caps) < 0) {
++        int save_errno = errno;
++        cap_free(caps);
++        ap_log_error(APLOG_MARK, APLOG_CRIT, save_errno, ap_server_conf,
++                     "failed to restrict child capabilities");
++        clean_child_exit(APEXIT_CHILDSICK);
++    }
 +    cap_free(caps);
 +#endif
 +
@@ -907,14 +921,27 @@ index 0000000000000000000000000000000000000000..adddf87785b6d4843f0f2ed1cea286cb
 +                    child_pid = waitpid(pid, &status, 0);
 +                } while (child_pid == -1 && errno == EINTR);
 +
-+                if (child_pid != pid || !WIFEXITED(status)) {
++                if (child_pid == -1) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, errno, NULL,
++                                 "waitpid() failed");
++                    clean_child_exit(1);
++                }
++                if (child_pid != pid) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
++                                 "waitpid() returned unexpected child %ld",
++                                 (long)child_pid);
++                    clean_child_exit(1);
++                }
++                if (!WIFEXITED(status)) {
 +                    if (WIFSIGNALED(status)) {
 +                        ap_log_error(APLOG_MARK, APLOG_ERR, 0, ap_server_conf, "child died with signal %u", WTERMSIG(status));
-+                    } else if (WEXITSTATUS(status) != 0) {
-+                        ap_log_error(APLOG_MARK, APLOG_ERR, 0, ap_server_conf, "child exited with non-zero exit status %u", WEXITSTATUS(status));
-+                    } else {
-+                        ap_log_error(APLOG_MARK, APLOG_ERR, errno, NULL, "waitpid() failed");
 +                    }
++                    clean_child_exit(1);
++                }
++                if (WEXITSTATUS(status) != 0) {
++                    ap_log_error(APLOG_MARK, APLOG_ERR, 0, ap_server_conf,
++                                 "child exited with non-zero exit status %u",
++                                 WEXITSTATUS(status));
 +                    clean_child_exit(1);
 +                }
 +                break;
@@ -1658,6 +1685,17 @@ index 0000000000000000000000000000000000000000..adddf87785b6d4843f0f2ed1cea286cb
 +        wanted_username = unixd_config.user_name;
 +    }
 +
++    if (wanted_username && wanted_username[0] == '#') {
++        struct passwd *pw = getpwuid(wanted_uid);
++        if (pw == NULL) {
++            _DBG("getpwuid(%d) failed: %s", (int)wanted_uid, strerror(errno));
++            err = 1;
++        }
++        else {
++            wanted_username = apr_pstrdup(pchild, pw->pw_name);
++        }
++    }
++
 +    if (!err && wanted_uid != -1 && wanted_gid != -1 && (getuid() != wanted_uid || getgid() != wanted_gid)) {
 +        if (setgid(wanted_gid)) {
 +            _DBG("setgid(%d): %s", wanted_gid, strerror(errno));
@@ -1854,15 +1892,23 @@ index 0000000000000000000000000000000000000000..adddf87785b6d4843f0f2ed1cea286cb
 +{
 +    itk_server_conf *sconf =
 +        (itk_server_conf *) ap_get_module_config(cmd->server->module_config, &mpm_itk_module);
-+    sconf->max_clients_vhost = atoi(arg);
++    int value;
++
++    if (!prefork_parse_int(arg, 0, INT_MAX, &value)) {
++        return "MaxClientsVHost requires an integer in range";
++    }
++    sconf->max_clients_vhost = value;
 +    return NULL;
 +}
 +
 +static const char *set_nice_value (cmd_parms *cmd, void *ptr, const char *arg)
 +{
 +    itk_per_dir_conf *dconf = (itk_per_dir_conf *) ptr;
-+    int nice_value = atoi(arg);
++    int nice_value;
 +
++    if (!prefork_parse_int(arg, INT_MIN, INT_MAX, &nice_value)) {
++        return "NiceValue requires an integer in range";
++    }
 +    if (nice_value < -20) {
 +        ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
 +                     "WARNING: NiceValue of %d is below -20, increasing NiceValue to -20.",

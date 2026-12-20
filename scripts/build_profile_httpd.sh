@@ -8,6 +8,8 @@ REPO_DIR=$(cd "$1" && pwd)
 SOURCE_DIR=$(cd "$2" && pwd)
 PREFIX=$3
 TARBALL_DIR=${TARBALL_DIR:-$GITHUB_WORKSPACE/tarballs}
+WORK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/profile-httpd.XXXXXX")
+trap 'rm -rf "$WORK_ROOT"' EXIT
 export CC=gcc
 export CFLAGS="-O1 -g2 -fno-omit-frame-pointer -Wall -Wextra -Wformat=2 -Wno-unused-parameter -Wno-sign-compare"
 export LDFLAGS=""
@@ -38,8 +40,8 @@ export ap_cv_apuver12=yes
 
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX"
-cp -a "$SOURCE_DIR" /tmp/profile-httpd-src
-cd /tmp/profile-httpd-src
+cp -a "$SOURCE_DIR" "$WORK_ROOT/httpd-src"
+cd "$WORK_ROOT/httpd-src"
 touch modules/ssl/ssl_expr_parse.c modules/ssl/ssl_expr_parse.h modules/ssl/ssl_expr_scan.c
 export LIBS="${LIBS:-} -L$EXPAT/lib -lexpat"
 setarch x86_64 -R ./configure --prefix="$PREFIX" --with-mpm=prefork \
@@ -53,9 +55,9 @@ setarch x86_64 -R ./configure --prefix="$PREFIX" --with-mpm=prefork \
 make -j"$(nproc)"
 make install
 
-mkdir -p /tmp/profile-rpaf
-tar -xzf "$TARBALL_DIR/mod_rpaf-0.8.4.tar.gz" -C /tmp/profile-rpaf
-cd /tmp/profile-rpaf/mod_rpaf-0.8.4
+mkdir -p "$WORK_ROOT/rpaf"
+tar -xzf "$TARBALL_DIR/mod_rpaf-0.8.4.tar.gz" -C "$WORK_ROOT/rpaf"
+cd "$WORK_ROOT/rpaf/mod_rpaf-0.8.4"
 "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/mod_rpaf" "$PWD"
 read -r -a RPAF_CFLAGS <<< "$CFLAGS"
 gcc -shared -fPIC "${RPAF_CFLAGS[@]}" -D_REENTRANT -D_GNU_SOURCE \

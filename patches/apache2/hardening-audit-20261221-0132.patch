@@ -1,0 +1,505 @@
+diff --git a/modules/dav/main/mod_dav.c b/modules/dav/main/mod_dav.c
+index dfd9279..b83b93b 100644
+--- a/modules/dav/main/mod_dav.c
++++ b/modules/dav/main/mod_dav.c
+@@ -936,6 +936,7 @@ static int dav_method_put(request_rec *r)
+     const char *body;
+     dav_error *err;
+     dav_error *err2;
++    int input_filter_error = 0;
+     dav_stream_mode mode;
+     dav_stream *stream;
+     dav_response *multi_response;
+@@ -1040,6 +1041,9 @@ static int dav_method_put(request_rec *r)
+                                 APR_BLOCK_READ, DAV_READ_BLOCKSIZE);
+ 
+             if (rc != APR_SUCCESS) {
++                if (rc == AP_FILTER_ERROR) {
++                    input_filter_error = 1;
++                }
+                 err = dav_new_error(r->pool, HTTP_INTERNAL_SERVER_ERROR, 0,
+                                     apr_psprintf(r->pool,
+                                                  "Could not get next bucket "
+@@ -1107,6 +1111,10 @@ static int dav_method_put(request_rec *r)
+     err2 = dav_auto_checkin(r, resource, err != NULL /* undo if error */,
+                             0 /*unlock*/, &av_info);
+ 
++    if (input_filter_error) {
++        return AP_FILTER_ERROR;
++    }
++
+     /* check for errors now */
+     if (err != NULL) {
+         return dav_handle_err(r, err, NULL);
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 5dd725c..af38e23 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -1168,7 +1168,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         inflate_limit = ap_get_limit_req_body(f->r);
+     }
+ 
+-    while (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
++    while (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete &&
++           !(block == APR_BLOCK_READ &&
++             ctx->stream.avail_out < c->bufferSize)) {
+         if (APR_BRIGADE_EMPTY(ctx->bb)) {
+             rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
+ 
+@@ -1496,6 +1498,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+         tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                           NULL, f->c->bucket_alloc);
++        if (tmp_heap == NULL) {
++            apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++            ap_remove_input_filter(f);
++            return APR_ENOMEM;
++        }
+         APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
+         ctx->stream.avail_out = c->bufferSize;
+     }
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index f021c46..e27304c 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -811,6 +811,7 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+     apr_status_t rv;
+     char buf[4096];
+     apr_bucket *eos = NULL;
++    apr_bucket *error = NULL;
+     apr_bucket_brigade *bb_tmp;
+ 
+     dc = ctx->dc;
+@@ -820,6 +821,11 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+          b != APR_BRIGADE_SENTINEL(bb);
+          b = APR_BUCKET_NEXT(b))
+     {
++        if (AP_BUCKET_IS_ERROR(b)) {
++            APR_BUCKET_REMOVE(b);
++            error = b;
++            break;
++        }
+         if (APR_BUCKET_IS_EOS(b)) {
+             eos = b;
+             break;
+@@ -845,7 +851,7 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+     APR_BRIGADE_CONCAT(bb, bb_tmp);
+     apr_brigade_destroy(bb_tmp);
+ 
+-    if (eos) {
++    if (eos || error) {
+         /* close the child's stdin to signal that no more data is coming;
+          * that will cause the child to finish generating output
+          */
+@@ -878,10 +884,14 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                           !rv ? len : -1);
+         }
+         if (APR_STATUS_IS_EAGAIN(rv)) {
+-            if (eos) {
++            if (eos || error) {
+                 /* should not occur, because we have an APR timeout in place */
+                 AP_DEBUG_ASSERT(1 != 1);
+             }
++            if (error) {
++                APR_BRIGADE_INSERT_TAIL(bb, error);
++                return AP_FILTER_ERROR;
++            }
+             return APR_SUCCESS;
+         }
+ 
+@@ -892,6 +902,10 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+     } while (rv == APR_SUCCESS);
+ 
+     if (!APR_STATUS_IS_EOF(rv)) {
++        if (error) {
++            APR_BRIGADE_INSERT_TAIL(bb, error);
++            return AP_FILTER_ERROR;
++        }
+         return rv;
+     }
+ 
+@@ -900,6 +914,11 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+         APR_BRIGADE_INSERT_TAIL(bb, b);
+     }
+ 
++    if (error) {
++        APR_BRIGADE_INSERT_TAIL(bb, error);
++        return AP_FILTER_ERROR;
++    }
++
+     return APR_SUCCESS;
+ }
+ 
+@@ -951,6 +970,11 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+ 
+     rv = ef_unified_filter(f, bb);
+     if (rv != APR_SUCCESS) {
++        if (rv == AP_FILTER_ERROR) {
++            ap_remove_output_filter(f);
++            (void)ap_pass_brigade(f->next, bb);
++            return AP_FILTER_ERROR;
++        }
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                       "ef_unified_filter() failed");
+         if (ctx->dc->onfail == 1) {
+diff --git a/modules/filters/mod_filter.c b/modules/filters/mod_filter.c
+index cf647d6..cf33710 100644
+--- a/modules/filters/mod_filter.c
++++ b/modules/filters/mod_filter.c
+@@ -737,16 +737,16 @@ static const char *filter_chain(cmd_parms *cmd, void *CFG, const char *arg)
+         break;
+ 
+     case '-':        /* remove from chain */
+-        if (cfg->chain) {
+-            if (strcasecmp(cfg->chain->fname, arg+1)) {
+-                for (p = cfg->chain; p->next; p = p->next) {
+-                    if (!strcasecmp(p->next->fname, arg+1)) {
+-                        p->next = p->next->next;
+-                    }
++        {
++            mod_filter_chain **link = &cfg->chain;
++            while (*link) {
++                if ((*link)->fname != NULL &&
++                    !strcasecmp((*link)->fname, arg + 1)) {
++                    *link = (*link)->next;
++                }
++                else {
++                    link = &(*link)->next;
+                 }
+-            }
+-            else {
+-                cfg->chain = cfg->chain->next;
+             }
+         }
+         break;
+@@ -802,6 +802,7 @@ static const char *filter_debug(cmd_parms *cmd, void *CFG, const char *fname,
+ static void filter_insert(request_rec *r)
+ {
+     mod_filter_chain *p;
++    mod_filter_chain *start;
+     ap_filter_rec_t *filter;
+     mod_filter_cfg *cfg = ap_get_module_config(r->per_dir_config,
+                                                &filter_module);
+@@ -814,12 +815,13 @@ static void filter_insert(request_rec *r)
+     /** IG: Now that we've merged to the final config, go one last time
+      *  through the chain, and prune out the NULL filters */
+ 
+-    for (p = cfg->chain; p; p = p->next) {
+-        if (p->fname == NULL) 
+-            cfg->chain = p->next;
++    start = cfg->chain;
++    for (p = start; p; p = p->next) {
++        if (p->fname == NULL)
++            start = p->next;
+     }
+ 
+-    for (p = cfg->chain; p; p = p->next) {
++    for (p = start; p; p = p->next) {
+         filter = apr_hash_get(cfg->live_filters, p->fname, APR_HASH_KEY_STRING);
+         if (filter == NULL) {
+             ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index 3a03e08..4bae8ac 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -909,7 +909,7 @@ static int cgi_handler(request_rec *r)
+                 script_err = NULL;
+             }
+             apr_brigade_cleanup(bb);
+-            return HTTP_INTERNAL_SERVER_ERROR;
++            return rv == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_INTERNAL_SERVER_ERROR;
+         }
+ 
+         for (bucket = APR_BRIGADE_FIRST(bb);
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 3b0e107..f9b70e7 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -1597,7 +1597,7 @@ static int cgid_handler(request_rec *r)
+         if (rv != APR_SUCCESS) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                           "Error reading request entity data");
+-            return HTTP_INTERNAL_SERVER_ERROR;
++            return rv == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_INTERNAL_SERVER_ERROR;
+         }
+ 
+         for (bucket = APR_BRIGADE_FIRST(bb);
+diff --git a/modules/generators/mod_info.c b/modules/generators/mod_info.c
+index d924f20..fc01978 100644
+--- a/modules/generators/mod_info.c
++++ b/modules/generators/mod_info.c
+@@ -493,7 +493,7 @@ static int show_server_settings(request_rec * r)
+ #ifdef BUFFERED_LOGS
+     ap_rputs(" -D BUFFERED_LOGS\n", r);
+ #ifdef PIPE_BUF
+-    ap_rputs(" -D PIPE_BUF=%ld\n", (long) PIPE_BUF, r);
++    ap_rprintf(r, " -D PIPE_BUF=%ld\n", (long) PIPE_BUF);
+ #endif
+ #endif
+ 
+diff --git a/modules/ldap/util_ldap_cache_mgr.c b/modules/ldap/util_ldap_cache_mgr.c
+index 30d4ec2..6080c61 100644
+--- a/modules/ldap/util_ldap_cache_mgr.c
++++ b/modules/ldap/util_ldap_cache_mgr.c
+@@ -1022,7 +1022,6 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+                 ap_rputs(util_ald_cache_display_stats(r, n->dn_compare_cache, t3, id3), r);
+             }
+         }
+-        ap_rputs(buf, r);
+         ap_rputs("</table>\n</p>\n", r);
+     }
+ 
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 970a733..a14ea50 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1493,7 +1493,7 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
+      * after the \n instead of the new key etc etc - in other words,
+      * the Rewritemap falls out of sync with the requests).
+      */
+-    if (ap_strchr(key, '\n')) {
++    if (strpbrk(key, "\r\n")) {
+         return NULL;
+     }
+ 
+diff --git a/modules/metadata/mod_expires.c b/modules/metadata/mod_expires.c
+index 1bbc01b..819887d 100644
+--- a/modules/metadata/mod_expires.c
++++ b/modules/metadata/mod_expires.c
+@@ -397,7 +397,7 @@ static void *merge_expires_dir_configs(apr_pool_t *p, void *basev, void *addv)
+     else {
+         new->expiresdefault = base->expiresdefault;
+     }
+-    new->wildcards = add->wildcards;
++    new->wildcards = add->wildcards || base->wildcards;
+     new->expiresbytype = apr_table_overlay(p, add->expiresbytype,
+                                         base->expiresbytype);
+     return new;
+diff --git a/modules/metadata/mod_headers.c b/modules/metadata/mod_headers.c
+index 35ad307..4d0310f 100644
+--- a/modules/metadata/mod_headers.c
++++ b/modules/metadata/mod_headers.c
+@@ -799,15 +799,25 @@ static int do_headers_fixup(request_rec *r, apr_table_t *headers,
+     return 1;
+ }
+ 
+-static void ap_headers_drop_failed_response(ap_filter_t *f,
+-                                            apr_bucket_brigade *bb)
++static apr_status_t ap_headers_drop_failed_response(ap_filter_t *f,
++                                                    apr_bucket_brigade *bb)
+ {
++    apr_bucket *eos;
++
+     f->r->status = HTTP_INTERNAL_SERVER_ERROR;
+     f->r->status_line = NULL;
++    f->r->connection->keepalive = AP_CONN_CLOSE;
+     apr_table_unset(f->r->headers_out, "Content-Length");
+     apr_table_unset(f->r->err_headers_out, "Content-Length");
++    apr_table_unset(f->r->headers_out, "Transfer-Encoding");
++    apr_table_unset(f->r->err_headers_out, "Transfer-Encoding");
+     apr_brigade_cleanup(bb);
+-    APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_eos_create(f->c->bucket_alloc));
++    eos = apr_bucket_eos_create(f->c->bucket_alloc);
++    if (eos == NULL) {
++        return AP_FILTER_ERROR;
++    }
++    APR_BRIGADE_INSERT_TAIL(bb, eos);
++    return APR_SUCCESS;
+ }
+ 
+ static void ap_headers_insert_output_filter(request_rec *r)
+@@ -838,6 +848,8 @@ static apr_status_t ap_headers_output_filter(ap_filter_t *f,
+ {
+     headers_conf *dirconf = ap_get_module_config(f->r->per_dir_config,
+                                                  &headers_module);
++    int failed = 0;
++    apr_status_t rv;
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, f->r->server,
+                  "headers: ap_headers_output_filter()");
+@@ -847,14 +859,20 @@ static apr_status_t ap_headers_output_filter(ap_filter_t *f,
+                           dirconf->fixup_err, 0) ||
+         !do_headers_fixup(f->r, f->r->headers_out,
+                           dirconf->fixup_out, 0)) {
+-        ap_headers_drop_failed_response(f, in);
++        rv = ap_headers_drop_failed_response(f, in);
++        failed = 1;
++        if (rv != APR_SUCCESS) {
++            ap_remove_output_filter(f);
++            return rv;
++        }
+     }
+ 
+     /* remove ourselves from the filter chain */
+     ap_remove_output_filter(f);
+ 
+     /* send the data up the stack */
+-    return ap_pass_brigade(f->next,in);
++    rv = ap_pass_brigade(f->next, in);
++    return failed && rv == APR_SUCCESS ? AP_FILTER_ERROR : rv;
+ }
+ 
+ /*
+@@ -865,6 +883,8 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
+                                             apr_bucket_brigade *in)
+ {
+     headers_conf *dirconf;
++    int failed = 0;
++    apr_status_t rv;
+ 
+     dirconf = ap_get_module_config(f->r->per_dir_config,
+                                     &headers_module);
+@@ -877,7 +897,12 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
+      */
+     if (!do_headers_fixup(f->r, f->r->err_headers_out,
+                           dirconf->fixup_err, 0)) {
+-        ap_headers_drop_failed_response(f, in);
++        rv = ap_headers_drop_failed_response(f, in);
++        failed = 1;
++        if (rv != APR_SUCCESS) {
++            ap_remove_output_filter(f);
++            return rv;
++        }
+     }
+ 
+     /*
+@@ -889,7 +914,8 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
+     /*
+      * Pass the buck.  (euro?)
+      */
+-    return ap_pass_brigade(f->next, in);
++    rv = ap_pass_brigade(f->next, in);
++    return failed && rv == APR_SUCCESS ? AP_FILTER_ERROR : rv;
+ }
+ 
+ static apr_status_t ap_headers_fixup(request_rec *r)
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index dbea2f4..9785c68 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -374,6 +374,15 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+                 ap_log_error(APLOG_MARK, APLOG_DEBUG, status, r->server,
+                              "proxy: request body read failed");
+                 apr_brigade_destroy(input_brigade);
++                if (status == AP_FILTER_ERROR) {
++                    return AP_FILTER_ERROR;
++                }
++                if (APR_STATUS_IS_TIMEUP(status)) {
++                    return HTTP_REQUEST_TIME_OUT;
++                }
++                if (status == APR_ENOSPC) {
++                    return HTTP_REQUEST_ENTITY_TOO_LARGE;
++                }
+                 return HTTP_BAD_REQUEST;
+             }
+             if (body_eos) {
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 9fb213b..e027503 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -378,7 +378,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+ 
+         (void)decodeenc(path);
+ 
+-        while (path[1] == '/') /* collapse multiple leading slashes to one */
++        while (path[0] == '/' && path[1] == '/')
+             ++path;
+ 
+         reldir = strrchr(path, '/');
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index a9ff025..a0fc76c 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -353,7 +353,7 @@ static int stream_reqbody_chunked(apr_pool_t *p,
+                                     AP_MODE_READBYTES, APR_BLOCK_READ,
+                                     HUGE_STRING_LEN);
+             if (status != APR_SUCCESS) {
+-                return HTTP_BAD_REQUEST;
++                return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
+             }
+             continue;
+         }
+@@ -414,7 +414,7 @@ static int stream_reqbody_chunked(apr_pool_t *p,
+                                 HUGE_STRING_LEN);
+ 
+         if (status != APR_SUCCESS) {
+-            return HTTP_BAD_REQUEST;
++            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
+         }
+     }
+ 
+@@ -559,7 +559,7 @@ static int stream_reqbody_cl(apr_pool_t *p,
+                                 HUGE_STRING_LEN);
+ 
+         if (status != APR_SUCCESS) {
+-            return HTTP_BAD_REQUEST;
++            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
+         }
+     }
+ 
+@@ -717,7 +717,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                                 HUGE_STRING_LEN);
+ 
+         if (status != APR_SUCCESS) {
+-            return HTTP_BAD_REQUEST;
++            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
+         }
+     }
+ 
+@@ -1080,7 +1080,7 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
+                          c->remote_ip, c->remote_host ? c->remote_host: "");
+             apr_brigade_cleanup(temp_brigade);
+             apr_brigade_cleanup(input_brigade);
+-            return HTTP_BAD_REQUEST;
++            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
+         }
+ 
+         status = apr_brigade_length(temp_brigade, 1, &bytes);
+diff --git a/server/util_xml.c b/server/util_xml.c
+index 6851fd3..dbc6b11 100644
+--- a/server/util_xml.c
++++ b/server/util_xml.c
+@@ -58,6 +58,9 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
+                                 READ_BLOCKSIZE);
+ 
+         if (status != APR_SUCCESS) {
++            if (status == AP_FILTER_ERROR) {
++                result = AP_FILTER_ERROR;
++            }
+             goto read_error;
+         }
+ 
+@@ -79,6 +82,9 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
+ 
+             status = apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
+             if (status != APR_SUCCESS) {
++                if (status == AP_FILTER_ERROR) {
++                    result = AP_FILTER_ERROR;
++                }
+                 goto read_error;
+             }
+ 
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index fe95548..946ed1e 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -408,6 +408,9 @@ static void check_args(apr_pool_t *pool, int argc, const char *const argv[],
+                 *mask |= APHTP_NEWFILE;
+             }
+             else if (*arg == 'n') {
++                if (*mask & APHTP_NOFILE) {
++                    usage();
++                }
+                 *mask |= APHTP_NOFILE;
+                 args_left--;
+             }
+@@ -424,6 +427,9 @@ static void check_args(apr_pool_t *pool, int argc, const char *const argv[],
+                 *alg = ALG_CRYPT;
+             }
+             else if (*arg == 'b') {
++                if (*mask & APHTP_NONINTERACTIVE) {
++                    usage();
++                }
+                 *mask |= APHTP_NONINTERACTIVE;
+                 args_left++;
+             }

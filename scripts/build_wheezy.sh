@@ -178,6 +178,10 @@ run_apache2() {
     cd /tmp/build/apache2-work
     dpkg-source -x apache2_2.2.22-13+deb7u14.dsc src
     cd src
+    cp "$REPO_DIR/packaging/mpm-itk-audit-fixes.patch" debian/mpm-itk/patches/12-project-audit-fixes.patch
+    if ! grep -qxF "12-project-audit-fixes.patch" debian/mpm-itk/patches/series; then
+      echo "12-project-audit-fixes.patch" >> debian/mpm-itk/patches/series
+    fi
     patch -p1 --fuzz=0 < "$REPO_DIR/packaging/wheezy/apache2-debian-rules.patch"
     cp "$REPO_DIR"/patches/apache2/*.patch debian/patches/
     cat "$REPO_DIR/patches/apache2/series" >> debian/patches/series
@@ -194,7 +198,7 @@ apache2 (2.2.22-20+amaxcz.@STAMP@) wheezy; urgency=low
 
 EOF
     if ! dpkg-buildpackage -us -uc -b -j"$NPROC" > /tmp/build/apache2-build.log 2>&1; then
-      tail -n 80 /tmp/build/apache2-build.log
+      tail -n 200 /tmp/build/apache2-build.log
       exit 1
     fi
   )

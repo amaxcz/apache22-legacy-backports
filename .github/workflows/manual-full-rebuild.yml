@@ -1,0 +1,24 @@
+# Manual fan-out for the package builds and standard sanitizer matrix.
+# To enable automatic execution later, uncomment the push trigger below.
+name: Manual Full Rebuild
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  wheezy:
+    name: Build Wheezy packages
+    uses: ./.github/workflows/build-wheezy.yml
+
+  precise:
+    name: Build Precise packages
+    uses: ./.github/workflows/build-precise.yml
+
+  sanitizers:
+    name: Run standard sanitizer matrix
+    uses: ./.github/workflows/sanitizer-check.yml
