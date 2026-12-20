@@ -1,0 +1,25 @@
+Description: Initialize peer address storage before recvfrom
+ A connected stream recvfrom() may leave the peer-address buffer untouched.
+ Clear the address and port before interpreting the returned sockaddr.
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Forwarded: not-needed
+Last-Update: 2026-12-19
+
+diff --git a/network_io/unix/sendrecv.c b/network_io/unix/sendrecv.c
+index c133a26..afed2dc 100644
+--- a/network_io/unix/sendrecv.c
++++ b/network_io/unix/sendrecv.c
+@@ -148,7 +148,12 @@ apr_status_t apr_socket_recvfrom(apr_sockaddr_t *from, apr_socket_t *sock,
+                                  apr_size_t *len)
+ {
+     apr_ssize_t rv;
+-    
++
++    /* recvfrom() need not fill the peer address for a connected stream
++     * socket.  Keep the output deterministic before passing it to the
++     * system call and before interpreting it below. */
++    memset(&from->sa, 0, sizeof(from->sa));
++    from->port = 0;
+     from->salen = sizeof(from->sa);
+ 
+     do {
