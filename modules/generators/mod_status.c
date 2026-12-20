@@ -341,10 +341,11 @@ static int status_handler(request_rec *r)
                         const char *value = loc + len + 1;
                         char *end;
 
+                        /* Keep accepting a decimal prefix. Only the parsed
+                         * number is formatted into the response header. */
                         errno = 0;
                         t = strtol(value, &end, 10);
-                        if (errno == ERANGE || end == value ||
-                            (*end && *end != '&')) {
+                        if (errno == ERANGE || end == value) {
                             t = 0;
                         }
                     }
