@@ -50,11 +50,37 @@ build_aprutil() {
   cd "$BUILD_ROOT/apr-util"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/apr-util" "$PWD"
   ./configure --prefix="$PREFIX/apr-util" --with-apr="$PREFIX/apr" \
+    --with-crypto \
+    --disable-util-dso \
     --with-expat="$PREFIX/expat" --with-openssl="$PREFIX/openssl" \
     --disable-shared --enable-static
+  grep -q '^#define APU_HAVE_CRYPTO 1$' include/apu.h || {
+    echo "APR-util crypto support was not enabled" >&2
+    exit 1
+  }
+  grep -q '^#define APU_HAVE_OPENSSL 1$' include/apu.h || {
+    echo "APR-util OpenSSL driver was not enabled" >&2
+    exit 1
+  }
+  grep -q '^#define APU_DSO_BUILD 0$' include/apu.h || {
+    echo "APR-util crypto driver is not configured for static linkage" >&2
+    exit 1
+  }
   make -j"$(nproc)"
   mkdir -p "$PREFIX/apr-util/build-1"
   make install installbuilddir="$PREFIX/apr-util/build-1"
+
+  mkdir -p "$BUILD_ROOT/crypto-check"
+  clang $SAN_FLAGS \
+    -I"$PREFIX/apr/include/apr-1" -I"$PREFIX/apr-util/include/apr-1" \
+    "$REPO_DIR/scripts/test_apr_crypto.c" \
+    -Wl,--start-group \
+    "$PREFIX/apr-util/lib/libaprutil-1.a" "$PREFIX/apr/lib/libapr-1.a" \
+    "$PREFIX/openssl/lib/libssl.a" "$PREFIX/openssl/lib/libcrypto.a" \
+    "$PREFIX/zlib/lib/libz.a" "$PREFIX/expat/lib/libexpat.a" \
+    -Wl,--end-group -ldl -lpthread \
+    -o "$BUILD_ROOT/crypto-check/test_apr_crypto"
+  ASAN_OPTIONS=detect_leaks=1 "$BUILD_ROOT/crypto-check/test_apr_crypto"
 }
 
 build_pcre() {

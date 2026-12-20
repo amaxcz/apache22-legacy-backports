@@ -1,0 +1,1098 @@
+diff --git a/modules/aaa/mod_authn_dbd.c b/modules/aaa/mod_authn_dbd.c
+index 4fe91aa..0b40034 100644
+--- a/modules/aaa/mod_authn_dbd.c
++++ b/modules/aaa/mod_authn_dbd.c
+@@ -155,6 +155,14 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
+             return AUTH_GENERAL_ERROR;
+         }
+         if (dbd_password == NULL) {
++            const char *entry = apr_dbd_get_entry(dbd->driver, row, 0);
++            if (entry) {
++                /* Some drivers invalidate row values when the cursor advances. */
++                dbd_password = apr_pstrdup(r->pool, entry);
++                apr_pool_cleanup_register(r->pool, (void *)dbd_password,
++                                          authn_secure_zero_cleanup,
++                                          apr_pool_cleanup_null);
++            }
+ #if APU_MAJOR_VERSION > 1 || (APU_MAJOR_VERSION == 1 && APU_MINOR_VERSION >= 3)
+             /* add the rest of the columns to the environment */
+             int i = 1;
+@@ -181,7 +189,6 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
+                 i++;
+             }
+ #endif
+-            dbd_password = apr_dbd_get_entry(dbd->driver, row, 0);
+         }
+         /* we can't break out here or row won't get cleaned up */
+     }
+@@ -191,6 +198,7 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
+     }
+ 
+     rv = apr_password_validate(password, dbd_password);
++    authn_secure_zero((void *)dbd_password, strlen(dbd_password));
+ 
+     if (rv != APR_SUCCESS) {
+         return AUTH_DENIED;
+@@ -252,6 +260,14 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
+             return AUTH_GENERAL_ERROR;
+         }
+         if (dbd_hash == NULL) {
++            const char *entry = apr_dbd_get_entry(dbd->driver, row, 0);
++            if (entry) {
++                /* Preserve the selected value before the cursor is advanced. */
++                dbd_hash = apr_pstrdup(r->pool, entry);
++                apr_pool_cleanup_register(r->pool, (void *)dbd_hash,
++                                          authn_secure_zero_cleanup,
++                                          apr_pool_cleanup_null);
++            }
+ #if APU_MAJOR_VERSION > 1 || (APU_MAJOR_VERSION == 1 && APU_MINOR_VERSION >= 3)
+             /* add the rest of the columns to the environment */
+             int i = 1;
+@@ -278,7 +294,6 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
+                 i++;
+             }
+ #endif
+-            dbd_hash = apr_dbd_get_entry(dbd->driver, row, 0);
+         }
+         /* we can't break out here or row won't get cleaned up */
+     }
+@@ -287,10 +302,7 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
+         return AUTH_USER_NOT_FOUND;
+     }
+ 
+-    *rethash = apr_pstrdup(r->pool, dbd_hash);
+-    apr_pool_cleanup_register(r->pool, *rethash,
+-                              authn_secure_zero_cleanup,
+-                              apr_pool_cleanup_null);
++    *rethash = (char *)dbd_hash;
+     return AUTH_USER_FOUND;
+ }
+ static void authn_dbd_hooks(apr_pool_t *p)
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index d68de47..f3b3f56 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -236,6 +236,8 @@ static apr_status_t decrement_refcount(void *arg)
+      * before attempting to remove it.
+      */
+     if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        /* Drop the request's reference. An entry still in the cache has its
++         * own reference, so only this request's reference can be released. */
+         if (!apr_atomic_dec32(&obj->refcount)) {
+             cleanup_cache_object(obj);
+         }
+@@ -244,8 +246,14 @@ static apr_status_t decrement_refcount(void *arg)
+     if (!obj->complete) {
+         tobj = cache_find(sconf->cache_cache, obj->key);
+         if (tobj == obj) {
+-            cache_remove(sconf->cache_cache, obj);
+-            apr_atomic_dec32(&obj->refcount);
++            apr_status_t rv = cache_remove(sconf->cache_cache, obj);
++            if (rv == APR_SUCCESS) {
++                apr_atomic_dec32(&obj->refcount);
++            }
++            else {
++                ap_log_error(APLOG_MARK, APLOG_ERR, rv, NULL,
++                             "mem_cache: failed to remove incomplete cache object");
++            }
+         }
+     }
+     if (sconf->lock) {
+@@ -721,6 +729,18 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+     int eos = 0;
+     int cacheable = 1;
+ 
++    /* An aborted response must never be published as a complete cache entry. */
++    if (r->no_cache || r->connection->aborted) {
++        return APR_EGENERAL;
++    }
++    for (e = APR_BRIGADE_FIRST(b); e != APR_BRIGADE_SENTINEL(b);
++         e = APR_BUCKET_NEXT(e)) {
++        if (AP_BUCKET_IS_ERROR(e)) {
++            r->no_cache = 1;
++            return APR_EGENERAL;
++        }
++    }
++
+     if (mobj->type == CACHE_TYPE_FILE) {
+         apr_file_t *file = NULL;
+         int fd = 0;
+@@ -773,6 +793,12 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                 return APR_EGENERAL;
+             }
++            if (r->no_cache || r->connection->aborted) {
++                if (sconf->lock) {
++                    apr_thread_mutex_unlock(sconf->lock);
++                }
++                return APR_EGENERAL;
++            }
+             obj->complete = 1;
+             if (sconf->lock) {
+                 apr_thread_mutex_unlock(sconf->lock);
+@@ -903,6 +929,12 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+                 return APR_EGENERAL;
+             }
++            if (r->no_cache || r->connection->aborted) {
++                if (sconf->lock) {
++                    apr_thread_mutex_unlock(sconf->lock);
++                }
++                return APR_EGENERAL;
++            }
+             obj->complete = 1;
+             if (sconf->lock) {
+                 apr_thread_mutex_unlock(sconf->lock);
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 2b4fd93..bd3f3cb 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -383,6 +383,8 @@ static const char *deflate_set_inflate_ratio_burst(cmd_parms *cmd,
+     return NULL;
+ }
+ 
++#define VALIDATION_SIZE 8
++
+ typedef struct deflate_ctx_t
+ {
+     z_stream stream;
+@@ -393,6 +395,13 @@ typedef struct deflate_ctx_t
+     unsigned char *validation_buffer;
+     apr_size_t validation_buffer_length;
+     int inflate_init;
++    unsigned char input_header[10];
++    apr_size_t input_header_length;
++    unsigned char input_trailer[VALIDATION_SIZE];
++    apr_size_t input_trailer_length;
++    int input_stream_end;
++    int input_complete;
++    apr_size_t input_header_flushes;
+     int ratio_hits;
+     apr_off_t inflate_total;
+ } deflate_ctx;
+@@ -413,8 +422,6 @@ static int check_ratio(request_rec *r, deflate_ctx *ctx,
+     return 1;
+ }
+ 
+-/* Number of validation bytes (CRC and length) after the compressed data */
+-#define VALIDATION_SIZE 8
+ /* Do not update ctx->crc, see comment in flush_libz_buffer */
+ #define NO_UPDATE_CRC 0
+ /* Do update ctx->crc, see comment in flush_libz_buffer */
+@@ -492,6 +499,103 @@ static apr_status_t deflate_ctx_cleanup(void *data)
+     return APR_SUCCESS;
+ }
+ 
++static apr_status_t deflate_finish_input(ap_filter_t *f, deflate_ctx *ctx)
++{
++    unsigned long comp_crc, comp_len;
++    apr_bucket *eos;
++
++    if (ctx->input_trailer_length != VALIDATION_SIZE) {
++        return APR_INCOMPLETE;
++    }
++    comp_crc = getLong(ctx->input_trailer);
++    comp_len = getLong(ctx->input_trailer + VALIDATION_SIZE / 2);
++    if (ctx->crc != comp_crc ||
++        (ctx->stream.total_out & 0xffffffffUL) != comp_len) {
++        return APR_EGENERAL;
++    }
++    eos = apr_bucket_eos_create(f->c->bucket_alloc);
++    if (eos == NULL) {
++        return APR_ENOMEM;
++    }
++    apr_pool_cleanup_run(f->r->pool, ctx, deflate_ctx_cleanup);
++    ctx->input_complete = 1;
++    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, eos);
++    return APR_SUCCESS;
++}
++
++static apr_status_t deflate_save_input_trailer(deflate_ctx *ctx,
++                                               const unsigned char *data,
++                                               apr_size_t length)
++{
++    apr_size_t copy = VALIDATION_SIZE - ctx->input_trailer_length;
++    if (length > copy) {
++        return APR_EGENERAL;
++    }
++    if (copy > length) {
++        copy = length;
++    }
++    if (copy) {
++        memcpy(ctx->input_trailer + ctx->input_trailer_length, data, copy);
++        ctx->input_trailer_length += copy;
++    }
++    return APR_SUCCESS;
++}
++
++static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
++                                               deflate_ctx *ctx,
++                                               apr_bucket_brigade *source)
++{
++    apr_bucket_brigade *saved = NULL;
++    apr_status_t rv;
++
++    rv = ap_save_brigade(f, &saved, &source, f->r->pool);
++    apr_brigade_destroy(source);
++    if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
++        apr_brigade_destroy(saved);
++        return rv;
++    }
++    if (rv == APR_ENOTIMPL) {
++        apr_bucket *e;
++        for (e = APR_BRIGADE_FIRST(saved); e != APR_BRIGADE_SENTINEL(saved);
++             e = APR_BUCKET_NEXT(e)) {
++            const char *data;
++            apr_size_t len;
++            char *copy;
++            apr_bucket *heap;
++
++            if (APR_BUCKET_IS_METADATA(e)) {
++                continue;
++            }
++            rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                apr_brigade_destroy(saved);
++                return rv;
++            }
++            copy = malloc(len ? len : 1);
++            if (copy == NULL) {
++                apr_brigade_destroy(saved);
++                return APR_ENOMEM;
++            }
++            if (len) {
++                memcpy(copy, data, len);
++            }
++            heap = apr_bucket_heap_create(copy, len, apr_bucket_free,
++                                          f->c->bucket_alloc);
++            if (heap == NULL) {
++                free(copy);
++                apr_brigade_destroy(saved);
++                return APR_ENOMEM;
++            }
++            APR_BUCKET_INSERT_BEFORE(e, heap);
++            APR_BUCKET_REMOVE(e);
++            apr_bucket_destroy(e);
++            e = heap;
++        }
++    }
++    ctx->bb = saved;
++    return APR_SUCCESS;
++}
++
+ static apr_status_t inflate_out_filter_abort(ap_filter_t *f,
+                                              deflate_ctx *ctx,
+                                              apr_status_t status)
+@@ -906,9 +1010,6 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+     dc = ap_get_module_config(r->per_dir_config, &deflate_module);
+ 
+     if (!ctx) {
+-        char deflate_hdr[10];
+-        apr_size_t len;
+-
+         /* only work on main request/no subrequests */
+         if (!ap_is_initial_req(r)) {
+             ap_remove_input_filter(f);
+@@ -937,57 +1038,117 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         ctx->bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
+         ctx->proc_bb = apr_brigade_create(r->pool, f->c->bucket_alloc);
+         ctx->buffer = apr_palloc(r->pool, c->bufferSize);
++        f->ctx = ctx;
++    }
+ 
+-        rv = ap_get_brigade(f->next, ctx->bb, AP_MODE_READBYTES, block, 10);
+-        if (rv != APR_SUCCESS) {
+-            return rv;
+-        }
++    /* A gzip header may span multiple lower-filter reads.  Keep the bytes in
++     * request-owned storage until the complete fixed header is available. */
++    while (!ctx->libz_end_func) {
++        apr_bucket *after;
++        apr_bucket_brigade *tail;
++        apr_size_t needed = sizeof(ctx->input_header) -
++                            ctx->input_header_length;
++        apr_size_t copied = needed;
++        int saw_eos = 0;
+ 
+-        apr_table_unset(r->headers_in, "Content-Length");
+-        apr_table_unset(r->headers_in, "Content-MD5");
++        if (APR_BRIGADE_EMPTY(ctx->bb)) {
++            rv = ap_get_brigade(f->next, ctx->bb, AP_MODE_READBYTES,
++                                block, needed);
++            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(ctx->bb)) {
++                return rv;
++            }
++            if (APR_BRIGADE_EMPTY(ctx->bb)) {
++                return APR_EAGAIN;
++            }
++        }
+ 
+-        len = 10;
+-        rv = apr_brigade_flatten(ctx->bb, deflate_hdr, &len);
++        rv = apr_brigade_partition(ctx->bb, needed, &after);
++        if (rv != APR_SUCCESS && !APR_STATUS_IS_INCOMPLETE(rv)) {
++            return rv;
++        }
++        if (APR_STATUS_IS_INCOMPLETE(rv)) {
++            after = APR_BRIGADE_SENTINEL(ctx->bb);
++            copied = needed;
++        }
++        tail = apr_brigade_split(ctx->bb, after);
++        {
++            apr_bucket *e;
++            for (e = APR_BRIGADE_FIRST(ctx->bb);
++                 e != APR_BRIGADE_SENTINEL(ctx->bb);
++                 e = APR_BUCKET_NEXT(e)) {
++                if (APR_BUCKET_IS_EOS(e)) {
++                    saw_eos = 1;
++                }
++                else if (APR_BUCKET_IS_FLUSH(e)) {
++                    ++ctx->input_header_flushes;
++                }
++            }
++        }
++        rv = apr_brigade_flatten(ctx->bb,
++                                 (char *)ctx->input_header +
++                                     ctx->input_header_length,
++                                 &copied);
++        apr_brigade_cleanup(ctx->bb);
+         if (rv != APR_SUCCESS) {
++            apr_brigade_destroy(tail);
+             return rv;
+         }
+-
+-        /* We didn't get the magic bytes. */
+-        if (len != 10 ||
+-            deflate_hdr[0] != deflate_magic[0] ||
+-            deflate_hdr[1] != deflate_magic[1]) {
+-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "Failed to inflate input: wrong/partial magic bytes");
+-            return APR_EGENERAL;
++        ctx->input_header_length += copied;
++        if (!APR_BRIGADE_EMPTY(tail)) {
++            rv = deflate_save_input_brigade(f, ctx, tail);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
++        }
++        else {
++            apr_brigade_destroy(tail);
++        }
++        if (ctx->input_header_length < sizeof(ctx->input_header)) {
++            if (saw_eos) {
++                ap_remove_input_filter(f);
++                return APR_INCOMPLETE;
++            }
++            if (copied == 0 || block == APR_NONBLOCK_READ) {
++                return APR_EAGAIN;
++            }
++            continue;
+         }
+ 
+-        /* We can't handle flags for now. */
+-        if (deflate_hdr[3] != 0) {
+-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, "Failed to inflate input: cannot handle deflate flags");
++        if (ctx->input_header[0] != deflate_magic[0] ||
++            ctx->input_header[1] != deflate_magic[1] ||
++            ctx->input_header[3] != 0) {
++            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                          "Failed to inflate input: invalid gzip header");
++            ap_remove_input_filter(f);
+             return APR_EGENERAL;
+         }
+-
+         zRC = inflateInit2(&ctx->stream, c->windowSize);
+-
+         if (zRC != Z_OK) {
+             inflateEnd(&ctx->stream);
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                          "unable to init Zlib: "
+-                          "inflateInit2 returned %d: URL %s",
++                          "unable to init Zlib: inflateInit2 returned %d: URL %s",
+                           zRC, r->uri);
+             ap_remove_input_filter(f);
+-            return ap_get_brigade(f->next, bb, mode, block, readbytes);
++            return zRC == Z_MEM_ERROR ? APR_ENOMEM : APR_EGENERAL;
+         }
+ 
+-        f->ctx = ctx;
+-
+-        /* initialize deflate output buffer */
++        apr_table_unset(r->headers_in, "Content-Length");
++        apr_table_unset(r->headers_in, "Content-MD5");
+         ctx->stream.next_out = ctx->buffer;
+         ctx->stream.avail_out = c->bufferSize;
+         ctx->libz_end_func = inflateEnd;
+         apr_pool_cleanup_register(r->pool, ctx, deflate_ctx_cleanup,
+                                   apr_pool_cleanup_null);
+-
+-        apr_brigade_cleanup(ctx->bb);
++        while (ctx->input_header_flushes) {
++            apr_bucket *flush = apr_bucket_flush_create(f->c->bucket_alloc);
++            if (flush == NULL) {
++                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++                ap_remove_input_filter(f);
++                return APR_ENOMEM;
++            }
++            APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, flush);
++            --ctx->input_header_flushes;
++        }
+     }
+ 
+     inflate_limit = dc->inflate_limit; 
+@@ -996,7 +1157,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         inflate_limit = ap_get_limit_req_body(f->r);
+     }
+ 
+-    if (APR_BRIGADE_EMPTY(ctx->proc_bb)) {
++    if (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
+         if (APR_BRIGADE_EMPTY(ctx->bb)) {
+             rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
+ 
+@@ -1015,13 +1176,50 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+             const char *data;
+             apr_size_t len;
+ 
+-            /* If we actually see the EOS, that means we screwed up! */
++            if (ctx->input_complete) {
++                break;
++            }
++
++            /* A valid gzip member must include its complete trailer first. */
+             if (APR_BUCKET_IS_EOS(bkt)) {
+                 apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                 ap_remove_input_filter(f);
+                 return APR_EGENERAL;
+             }
+ 
++            if (ctx->input_stream_end) {
++                if (APR_BUCKET_IS_FLUSH(bkt)) {
++                    APR_BUCKET_REMOVE(bkt);
++                    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
++                    continue;
++                }
++                rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
++                if (rv != APR_SUCCESS) {
++                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++                    ap_remove_input_filter(f);
++                    return rv;
++                }
++                rv = deflate_save_input_trailer(ctx,
++                                                (const unsigned char *)data,
++                                                len);
++                if (rv != APR_SUCCESS) {
++                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++                    ap_remove_input_filter(f);
++                    return rv;
++                }
++                if (ctx->input_trailer_length == VALIDATION_SIZE) {
++                    rv = deflate_finish_input(f, ctx);
++                    if (rv != APR_SUCCESS) {
++                        apr_pool_cleanup_run(r->pool, ctx,
++                                             deflate_ctx_cleanup);
++                        ap_remove_input_filter(f);
++                        return rv;
++                    }
++                    break;
++                }
++                continue;
++            }
++
+             if (APR_BUCKET_IS_FLUSH(bkt)) {
+                 apr_bucket *tmp_heap;
+                 apr_bucket *processed, *next;
+@@ -1085,16 +1283,12 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                  * owned by a lower filter. Save the remaining brigade using
+                  * the same bucket handling as the core input filters.
+                  */
+-                {
+-                    apr_bucket_brigade *saved_bb = NULL;
+-                    rv = ap_save_brigade(f, &saved_bb, &ctx->bb, r->pool);
+-                    if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
+-                        apr_pool_cleanup_run(r->pool, ctx,
+-                                             deflate_ctx_cleanup);
+-                        ap_remove_input_filter(f);
+-                        return rv;
+-                    }
+-                    ctx->bb = saved_bb;
++                rv = deflate_save_input_brigade(f, ctx, ctx->bb);
++                if (rv != APR_SUCCESS) {
++                    apr_pool_cleanup_run(r->pool, ctx,
++                                         deflate_ctx_cleanup);
++                    ap_remove_input_filter(f);
++                    return rv;
+                 }
+                 break;
+             }
+@@ -1173,7 +1367,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                 }
+             }
+             if (zRC == Z_STREAM_END) {
+-                apr_bucket *tmp_heap, *eos;
++                apr_bucket *tmp_heap;
+ 
+                 len = c->bufferSize - ctx->stream.avail_out;
+                 if (ctx->inflate_total < 0 ||
+@@ -1220,41 +1414,29 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
+                 ctx->stream.avail_out = c->bufferSize;
+ 
+-                /* Is the remaining 8 bytes already in the avail stream? */
+-                if (ctx->stream.avail_in >= 8) {
+-                    unsigned long compCRC, compLen;
+-                    compCRC = getLong(ctx->stream.next_in);
+-                    if (ctx->crc != compCRC) {
+-                        apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+-                        ap_remove_input_filter(f);
+-                        return APR_EGENERAL;
+-                    }
+-                    ctx->stream.next_in += 4;
+-                    compLen = getLong(ctx->stream.next_in);
+-                    if ((ctx->stream.total_out & 0xffffffffUL) != compLen) {
+-                        apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+-                        ap_remove_input_filter(f);
+-                        return APR_EGENERAL;
+-                    }
+-                }
+-                else {
+-                    /* FIXME: We need to grab the 8 verification bytes
+-                     * from the wire! */
++                /* Z_STREAM_END only marks the end of compressed data. The
++                 * gzip trailer may arrive in this or a later brigade, so
++                 * keep the filter and its request-owned state until all
++                 * eight validation bytes have been checked and delivered. */
++                ctx->input_stream_end = 1;
++                rv = deflate_save_input_trailer(ctx, ctx->stream.next_in,
++                                                ctx->stream.avail_in);
++                if (rv != APR_SUCCESS) {
+                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                     ap_remove_input_filter(f);
+-                    return APR_EGENERAL;
++                    return rv;
+                 }
+-
+-                apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+-
+-                /* The core body filter will report EOS again on the next
+-                 * read.  This filter treats an early EOS as a truncated
+-                 * gzip member, so remove it after validating the member. */
+-                ap_remove_input_filter(f);
+-
+-                eos = apr_bucket_eos_create(f->c->bucket_alloc);
+-                APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, eos);
+-                break;
++                if (ctx->input_trailer_length == VALIDATION_SIZE) {
++                    rv = deflate_finish_input(f, ctx);
++                    if (rv != APR_SUCCESS) {
++                        apr_pool_cleanup_run(r->pool, ctx,
++                                             deflate_ctx_cleanup);
++                        ap_remove_input_filter(f);
++                        return rv;
++                    }
++                    break;
++                }
++                continue;
+             }
+ 
+         }
+@@ -1313,6 +1495,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         apr_brigade_destroy(newbb);
+     }
+ 
++    if (ctx->input_complete && APR_BRIGADE_EMPTY(ctx->proc_bb)) {
++        ap_remove_input_filter(f);
++    }
++
+     return APR_SUCCESS;
+ }
+ 
+diff --git a/modules/filters/mod_substitute.c b/modules/filters/mod_substitute.c
+index d4c5d23..172c2b5 100644
+--- a/modules/filters/mod_substitute.c
++++ b/modules/filters/mod_substitute.c
+@@ -641,7 +641,9 @@ static const char *set_pattern(cmd_parms *cmd, void *cfg, const char *line)
+         from = ++ourline;
+     if (from) {
+         if (*ourline != delim) {
+-            while (*++ourline && *ourline != delim);
++            while (*ourline && *ourline != delim) {
++                ++ourline;
++            }
+         }
+         if (*ourline) {
+             *ourline = '\0';
+@@ -650,7 +652,9 @@ static const char *set_pattern(cmd_parms *cmd, void *cfg, const char *line)
+     }
+     if (to) {
+         if (*ourline != delim) {
+-            while (*++ourline && *ourline != delim);
++            while (*ourline && *ourline != delim) {
++                ++ourline;
++            }
+         }
+         if (*ourline) {
+             *ourline = '\0';
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index 5320941..b6faa47 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -91,6 +91,16 @@ static apr_status_t bail_out_on_error(http_ctx_t *ctx,
+     apr_bucket_brigade *bb = ctx->bb;
+ 
+     apr_brigade_cleanup(bb);
++    ctx->eos_sent = 1;
++    f->r->connection->keepalive = AP_CONN_CLOSE;
++
++    /* A proxy response reads through the backend's output chain.  Error
++     * buckets belong on the client chain and cannot report this read error. */
++    if (f->r->proxyreq == PROXYREQ_RESPONSE) {
++        return http_error == HTTP_REQUEST_ENTITY_TOO_LARGE
++             ? APR_ENOSPC : APR_EINVAL;
++    }
++
+     e = ap_bucket_error_create(http_error,
+                                NULL, f->r->pool,
+                                f->c->bucket_alloc);
+@@ -100,16 +110,18 @@ static apr_status_t bail_out_on_error(http_ctx_t *ctx,
+     APR_BRIGADE_INSERT_TAIL(bb, e);
+     e = apr_bucket_eos_create(f->c->bucket_alloc);
+     if (e == NULL) {
++        apr_brigade_cleanup(bb);
+         return APR_ENOMEM;
+     }
+     APR_BRIGADE_INSERT_TAIL(bb, e);
+-    ctx->eos_sent = 1;
+     /* If chunked encoding / content-length are corrupt, we may treat parts
+      * of this request's body as the next one's headers.
+      * To be safe, disable keep-alive.
+      */
+-    f->r->connection->keepalive = AP_CONN_CLOSE;
+-    return ap_pass_brigade(f->r->output_filters, bb);
++    {
++        apr_status_t rv = ap_pass_brigade(f->r->output_filters, bb);
++        return rv == APR_SUCCESS ? AP_FILTER_ERROR : rv;
++    }
+ }
+ 
+ /**
+@@ -282,13 +294,15 @@ static apr_status_t parse_chunk_size(http_ctx_t *ctx, const char *buffer,
+ }
+ 
+ static apr_status_t read_chunked_trailers(http_ctx_t *ctx, ap_filter_t *f,
+-                                          apr_bucket_brigade *b, int merge)
++                                          apr_bucket_brigade *b, int merge,
++                                          int *http_error)
+ {
+     int rv;
+     apr_bucket *e;
+     request_rec *r = f->r;
+     apr_table_t *saved_headers_in = r->headers_in;
+     int saved_status = r->status;
++    const char *error_notes;
+ 
+     r->status = HTTP_OK;
+     r->headers_in = r->trailers_in;
+@@ -303,8 +317,8 @@ static apr_status_t read_chunked_trailers(http_ctx_t *ctx, ap_filter_t *f,
+         rv = APR_SUCCESS;
+     }
+     else {
+-        const char *error_notes = apr_table_get(r->notes,
+-                                                "error-notes");
++        *http_error = r->status;
++        error_notes = apr_table_get(r->notes, "error-notes");
+         ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r, 
+                       "Error while reading HTTP trailer: %i%s%s",
+                       r->status, error_notes ? ": " : "",
+@@ -312,6 +326,8 @@ static apr_status_t read_chunked_trailers(http_ctx_t *ctx, ap_filter_t *f,
+         rv = APR_EINVAL;
+     }
+ 
++    r->status = saved_status;
++
+     if (!merge || rv != APR_SUCCESS) {
+         r->headers_in = saved_headers_in;
+     }
+@@ -550,10 +566,11 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
+             if (ctx->state == BODY_CHUNK_TRAILER) {
+                 /* Treat UNSET as DISABLE - trailers aren't merged by default */
+                 rv = read_chunked_trailers(ctx, f, b,
+-                            conf->merge_trailers == AP_MERGE_TRAILERS_ENABLE);
++                            conf->merge_trailers == AP_MERGE_TRAILERS_ENABLE,
++                            &http_error);
+                 if (rv != APR_SUCCESS) {
+                     return bail_out_on_error(ctx, f,
+-                             f->r->status ? f->r->status : HTTP_BAD_REQUEST);
++                             http_error ? http_error : HTTP_BAD_REQUEST);
+                 }
+                 return rv;
+             }
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 20c6603..11569b7 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -864,6 +864,13 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
+                             ap_get_module_config(r->server->module_config,
+                                                  &ldap_module);
+ 
++    /* The cache key remains valid if its URL node is evicted while the LDAP
++     * comparison runs without the cache lock. */
++    memset(&the_compare_node, 0, sizeof(the_compare_node));
++    the_compare_node.dn = (char *)dn;
++    the_compare_node.attrib = (char *)attrib;
++    the_compare_node.value = (char *)value;
++
+     /* get cache entry (or create one) */
+     LDAP_CACHE_LOCK();
+     curnode.url = url;
+@@ -883,9 +890,6 @@ static int uldap_cache_compare(request_rec *r, util_ldap_connection_t *ldc,
+         }
+         curtime = apr_time_now();
+ 
+-        the_compare_node.dn = (char *)dn;
+-        the_compare_node.attrib = (char *)attrib;
+-        the_compare_node.value = (char *)value;
+         the_compare_node.result = 0;
+ 
+         compare_nodep = util_ald_cache_fetch(curl->compare_cache,
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index 3f8962e..270ab43 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -99,6 +99,84 @@ static int proxy_ajp_canon(request_rec *r, char *url)
+ #define METHOD_IDEMPOTENT           1
+ #define METHOD_IDEMPOTENT_WITH_ARGS 2
+ 
++/* Return one bounded payload chunk while retaining unread buckets for the
++ * next AJP GET_BODY_CHUNK.  APR's AJP allocation length is payload capacity,
++ * not the total frame size. */
++static apr_status_t ajp_read_body_chunk(request_rec *r,
++                                        apr_bucket_brigade *bb,
++                                        char *buffer, apr_size_t capacity,
++                                        apr_size_t *length, int *eos)
++{
++    apr_status_t rv;
++
++    *length = 0;
++    *eos = 0;
++    if (capacity == 0) {
++        return APR_EINVAL;
++    }
++    for (;;) {
++        apr_bucket *after, *b, *eos_bucket = NULL;
++        apr_bucket_brigade *rest;
++        apr_size_t avail = capacity;
++
++        if (APR_BRIGADE_EMPTY(bb)) {
++            rv = ap_get_brigade(r->input_filters, bb, AP_MODE_READBYTES,
++                                APR_BLOCK_READ, capacity);
++            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(bb)) {
++                return rv;
++            }
++            if (APR_BRIGADE_EMPTY(bb)) {
++                return APR_EAGAIN;
++            }
++        }
++
++        rv = apr_brigade_partition(bb, capacity, &after);
++        if (rv != APR_SUCCESS && !APR_STATUS_IS_INCOMPLETE(rv)) {
++            return rv;
++        }
++        if (APR_STATUS_IS_INCOMPLETE(rv)) {
++            after = APR_BRIGADE_SENTINEL(bb);
++        }
++        rest = apr_brigade_split(bb, after);
++        for (b = APR_BRIGADE_FIRST(bb); b != APR_BRIGADE_SENTINEL(bb);
++             b = APR_BUCKET_NEXT(b)) {
++            if (APR_BUCKET_IS_EOS(b)) {
++                eos_bucket = b;
++                break;
++            }
++        }
++
++        rv = apr_brigade_flatten(bb, buffer, &avail);
++        if (rv != APR_SUCCESS) {
++            APR_BRIGADE_CONCAT(bb, rest);
++            apr_brigade_destroy(rest);
++            return rv;
++        }
++        *length = avail;
++        if (eos_bucket && avail) {
++            APR_BUCKET_REMOVE(eos_bucket);
++            APR_BRIGADE_INSERT_TAIL(rest, eos_bucket);
++        }
++        else if (eos_bucket) {
++            *eos = 1;
++        }
++
++        apr_brigade_cleanup(bb);
++        APR_BRIGADE_CONCAT(bb, rest);
++        apr_brigade_destroy(rest);
++        if (*length || *eos) {
++            return APR_SUCCESS;
++        }
++        if (APR_BRIGADE_EMPTY(bb)) {
++            /* Ignore metadata-only brigades and continue looking for body
++             * bytes or EOS. A payload capacity is the AJP data allowance,
++             * excluding the frame header allocated by ajp_alloc_data_msg(). */
++            continue;
++        }
++        /* Discard metadata-only input such as FLUSH, but never signal EOF. */
++    }
++}
++
+ static int is_idempotent(request_rec *r)
+ {
+     /*
+@@ -181,6 +259,7 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+     apr_bucket_brigade *output_brigade;
+     ajp_msg_t *msg;
+     apr_size_t bufsiz = 0;
++    apr_size_t payload_capacity = 0;
+     char *buff;
+     char *send_body_chunk_buff;
+     apr_uint16_t size;
+@@ -264,6 +343,7 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+                      "proxy: ajp_alloc_data_msg failed");
+         return HTTP_INTERNAL_SERVER_ERROR;
+     }
++    payload_capacity = bufsiz;
+ 
+     /* read the first bloc of data */
+     input_brigade = apr_brigade_create(p, r->connection->bucket_alloc);
+@@ -284,40 +364,23 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+     } else {
+         /* Get client provided Content-Length header */
+         content_length = get_content_length(r);
+-        status = ap_get_brigade(r->input_filters, input_brigade,
+-                                AP_MODE_READBYTES, APR_BLOCK_READ,
+-                                maxsize - AJP_HEADER_SZ);
+-
+-        if (status != APR_SUCCESS) {
+-            /* We had a failure: Close connection to backend */
+-            conn->close++;
+-            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                         "proxy: ap_get_brigade failed");
+-            apr_brigade_destroy(input_brigade);
+-            return HTTP_BAD_REQUEST;
+-        }
+-
+-        /* have something */
+-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+-            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                         "proxy: APR_BUCKET_IS_EOS");
+-        }
+-
+-        /* Try to send something */
+-        ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+-                     "proxy: data to read (max %" APR_SIZE_T_FMT
+-                     " at %" APR_SIZE_T_FMT ")", bufsiz, msg->pos);
+-
+-        status = apr_brigade_flatten(input_brigade, buff, &bufsiz);
+-        if (status != APR_SUCCESS) {
+-            /* We had a failure: Close connection to backend */
+-            conn->close++;
+-            apr_brigade_destroy(input_brigade);
+-            ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+-                         "proxy: apr_brigade_flatten");
+-            return HTTP_INTERNAL_SERVER_ERROR;
++        {
++            int body_eos;
++            status = ajp_read_body_chunk(r, input_brigade, buff,
++                                         payload_capacity, &bufsiz, &body_eos);
++            if (status != APR_SUCCESS) {
++                /* We had a failure: Close connection to backend */
++                conn->close++;
++                ap_log_error(APLOG_MARK, APLOG_DEBUG, status, r->server,
++                             "proxy: request body read failed");
++                apr_brigade_destroy(input_brigade);
++                return HTTP_BAD_REQUEST;
++            }
++            if (body_eos) {
++                ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
++                             "proxy: request body ended before AJP response");
++            }
+         }
+-        apr_brigade_cleanup(input_brigade);
+ 
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                      "proxy: got %" APR_SIZE_T_FMT " bytes of data", bufsiz);
+@@ -410,35 +473,18 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+         switch (result) {
+             case CMD_AJP13_GET_BODY_CHUNK:
+                 if (havebody) {
+-                    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+-                        /* This is the end */
+-                        bufsiz = 0;
++                    int body_eos;
++                    status = ajp_read_body_chunk(r, input_brigade, buff,
++                                                 payload_capacity, &bufsiz,
++                                                 &body_eos);
++                    if (status != APR_SUCCESS) {
++                        ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
++                                     r->server, "request body read failed");
++                        output_failed = 1;
++                        break;
++                    }
++                    if (body_eos) {
+                         havebody = 0;
+-                        ap_log_error(APLOG_MARK, APLOG_DEBUG, status, r->server,
+-                                     "proxy: APR_BUCKET_IS_EOS");
+-                    } else {
+-                        status = ap_get_brigade(r->input_filters, input_brigade,
+-                                                AP_MODE_READBYTES,
+-                                                APR_BLOCK_READ,
+-                                                maxsize - AJP_HEADER_SZ);
+-                        if (status != APR_SUCCESS) {
+-                            ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
+-                                         r->server,
+-                                         "ap_get_brigade failed");
+-                            output_failed = 1;
+-                            break;
+-                        }
+-                        bufsiz = maxsize;
+-                        status = apr_brigade_flatten(input_brigade, buff,
+-                                                     &bufsiz);
+-                        apr_brigade_cleanup(input_brigade);
+-                        if (status != APR_SUCCESS) {
+-                            ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
+-                                         r->server,
+-                                         "apr_brigade_flatten failed");
+-                            output_failed = 1;
+-                            break;
+-                        }
+                     }
+ 
+                     ajp_msg_reset(msg);
+@@ -539,9 +585,14 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+                 }
+                 break;
+             case CMD_AJP13_END_RESPONSE:
++                if (!headers_sent) {
++                    backend_failed = 1;
++                    break;
++                }
+                 status = ajp_parse_reuse(r, conn->data, &conn_reuse);
+                 if (status != APR_SUCCESS) {
+                     backend_failed = 1;
++                    break;
+                 }
+                 e = apr_bucket_eos_create(r->connection->bucket_alloc);
+                 APR_BRIGADE_INSERT_TAIL(output_brigade, e);
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index 7fda6b3..69d57d7 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -1329,6 +1329,12 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
+      * the connection closes (EOF), or we timeout.
+      */
+     while ((len = ap_getline(buffer, size, rr, 1)) >= 0) {
++        /* ap_getline() returns the buffer size when its line buffer fills;
++         * reject it before parsing or inserting a truncated header. */
++        if (len >= size) {
++            r->headers_out = NULL;
++            return;
++        }
+         if (len == 0) {
+             break;
+         }
+diff --git a/modules/ssl/ssl_engine_kernel.c b/modules/ssl/ssl_engine_kernel.c
+index ae6e013..19dcad5 100644
+--- a/modules/ssl/ssl_engine_kernel.c
++++ b/modules/ssl/ssl_engine_kernel.c
+@@ -854,6 +854,7 @@ static int ssl_hook_Access_inner(request_rec *r)
+                               "Re-negotiation request failed");
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
+                 ERR_clear_error();
++                sslconn->client_cert_expected = 0;
+                 sslconn->reneg_state = RENEG_REJECT;
+                 r->connection->aborted = 1;
+                 return HTTP_FORBIDDEN;
+@@ -864,6 +865,8 @@ static int ssl_hook_Access_inner(request_rec *r)
+                               "Re-negotiation request failed");
+                 ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
+ 
++                sslconn->client_cert_expected = 0;
++                sslconn->reneg_state = RENEG_REJECT;
+                 r->connection->aborted = 1;
+                 return HTTP_FORBIDDEN;
+             }
+@@ -895,6 +898,7 @@ static int ssl_hook_Access_inner(request_rec *r)
+                 SSL_set_mode(ssl, mode);
+                 if (peek_error != SSL_ERROR_NONE &&
+                     peek_error != SSL_ERROR_WANT_READ) {
++                    sslconn->client_cert_expected = 0;
+                     sslconn->reneg_state = RENEG_REJECT;
+                     r->connection->aborted = 1;
+                     ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, r->server);
+diff --git a/support/ab.c b/support/ab.c
+index 5221e69..18b20ec 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -244,6 +244,7 @@ typedef STACK_OF(X509) X509_STACK_TYPE;
+ struct connection {
+     apr_pool_t *ctx;
+     apr_socket_t *aprsock;
++    apr_uint32_t generation;    /* changes whenever a new socket replaces this one */
+     int state;
+     apr_size_t read;            /* amount of bytes read */
+     apr_size_t bread;           /* amount of body read */
+@@ -1238,6 +1239,8 @@ static void start_connect(struct connection * c)
+     if (!(started < requests))
+     return;
+ 
++    ++c->generation;
++
+     c->read = 0;
+     c->bread = 0;
+     c->connect = 0;
+@@ -1877,8 +1880,10 @@ static void test(void)
+         for (i = 0; i < n; i++) {
+             const apr_pollfd_t *next_fd = &(pollresults[i]);
+             struct connection *c;
++            apr_uint32_t generation;
+ 
+             c = next_fd->client_data;
++            generation = c->generation;
+ 
+             /*
+              * If the connection isn't connected how can we check it?
+@@ -1900,7 +1905,8 @@ static void test(void)
+                 else if (retry == SSL_RETRY_WRITE) {
+                     write_request(c);
+                 }
+-                else if (retry == SSL_RETRY_READ && read_connection(c)) {
++                else if (retry == SSL_RETRY_READ &&
++                         (read_connection(c) || c->generation != generation)) {
+                     continue;
+                 }
+                 continue;
+@@ -1923,14 +1929,12 @@ static void test(void)
+              * connection is done and we loop here endlessly calling
+              * apr_poll().
+              */
+-            if (((rv & APR_POLLIN) || (rv & APR_POLLPRI) ||
+-                 (rv & APR_POLLHUP)) && read_connection(c)) {
+-                /*
+-                 * read_connection() closed this socket and may already have
+-                 * started a replacement connection.  Do not apply event bits
+-                 * from the old socket to the new connection.
+-                 */
+-                continue;
++            if ((rv & APR_POLLIN) || (rv & APR_POLLPRI) ||
++                (rv & APR_POLLHUP)) {
++                if (read_connection(c) || c->generation != generation) {
++                    /* Do not apply an old socket's event to a replacement. */
++                    continue;
++                }
+             }
+             if ((rv & APR_POLLERR) || (rv & APR_POLLNVAL)) {
+                 apr_pollfd_t remove_pollfd = { 0 };
+@@ -1988,6 +1992,9 @@ static void test(void)
+                 else {
+                     write_request(c);
+                 }
++                if (c->generation != generation) {
++                    continue;
++                }
+             }
+ 
+             /*

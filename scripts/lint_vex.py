@@ -106,6 +106,42 @@ def main() -> int:
                 )
             if not applied:
                 errors.append(f"{relative} is absent from {script}")
+        if suite == "precise":
+            if 'done < "$REPO_DIR/patches/apr/series"' not in build:
+                errors.append(f"{script} does not apply the shared APR series to Precise")
+            if 'add_apr_dpatch "$patch_id" "$patch_file"' not in build:
+                errors.append(f"{script} does not apply each APR series entry as a dpatch")
+            precise_aprutil = (ROOT / script).read_text(encoding="utf-8")
+            aprutil_entries = set(series["apr-util"])
+            aprutil_mapping = {
+                "CVE-2026-32327.patch": ("apply", "patches/apr-util/CVE-2026-32327.patch"),
+                "CVE-2026-34502.patch": ("apply", "patches/apr-util/CVE-2026-34502.patch"),
+                "CVE-2022-25147.patch": ("apply", "patches/apr-util/CVE-2022-25147.patch"),
+                "CVE-2025-49506.patch": ("replace", "packaging/precise/apr-util-CVE-2025-49506.patch"),
+                "openssl-1.1.1-support.patch": ("exclude", "1.1.1-only driver compatibility patch is intentionally not applied"),
+                "brigade-flatten-zero-length.patch": ("apply", "patches/apr-util/brigade-flatten-zero-length.patch"),
+                "bucket-allocation-oom-safety.patch": ("apply", "patches/apr-util/bucket-allocation-oom-safety.patch"),
+                "brigade-length-and-flatten-errors.patch": ("apply", "patches/apr-util/brigade-length-and-flatten-errors.patch"),
+            }
+            if aprutil_entries != set(aprutil_mapping):
+                errors.append("Precise APR-util mapping does not account for every shared APR-util series entry")
+            for name, (action, reference) in aprutil_mapping.items():
+                if action == "apply":
+                    applies_patch = any(
+                        re.search(r"\badd_dpatch\b", line) and reference in line
+                        for line in active_build_lines
+                    )
+                    if not applies_patch:
+                        errors.append(f"Precise APR-util does not apply shared patch {name}")
+                elif action == "replace":
+                    replacement = any(
+                        re.search(r"\badd_dpatch\b", line) and reference in line
+                        for line in active_build_lines
+                    )
+                    if not replacement:
+                        errors.append(f"Precise APR-util replacement for {name} is missing: {reference}")
+                elif action == "exclude" and reference not in precise_aprutil:
+                    errors.append(f"Precise APR-util exclusion for {name} lacks its documented reason")
         for shared_patch in (
             "packaging/apache2-htcacheclean-init.patch",
             "packaging/apache2-htcacheclean-cron.patch",

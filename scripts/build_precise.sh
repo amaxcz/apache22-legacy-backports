@@ -123,14 +123,22 @@ run_apr() {
       } > "debian/patches/${name}.dpatch"
       chmod +x "debian/patches/${name}.dpatch"
       echo "${name}" >> debian/patches/00list
+      echo "Added Precise APR dpatch: ${name}"
     }
 
     add_apr_dpatch "90_CVE-2017-12613" "$REPO_DIR/packaging/precise/apr-CVE-2017-12613.patch"
-    add_apr_dpatch "91_CVE-2023-49582" "$REPO_DIR/patches/apr/CVE-2023-49582.patch"
-    add_apr_dpatch "92_sys-getrandom-fallback" "$REPO_DIR/patches/apr/sys-getrandom-fallback.patch"
-    add_apr_dpatch "93_allocator-thread-safety" "$REPO_DIR/patches/apr/allocator-thread-safety.patch"
-    add_apr_dpatch "94_portable-offsetof" "$REPO_DIR/patches/apr/portable-offsetof.patch"
-    add_apr_dpatch "95_table-index-unsigned-shift" "$REPO_DIR/patches/apr/table-index-unsigned-shift.patch"
+    patch_number=91
+    while IFS= read -r patch_name; do
+      case "$patch_name" in ''|'#'*) continue ;; esac
+      patch_file="$REPO_DIR/patches/apr/$patch_name"
+      if [ ! -r "$patch_file" ]; then
+        echo "Missing APR patch from series: $patch_file" >&2
+        exit 1
+      fi
+      patch_id=$(printf '%02d_%s' "$patch_number" "${patch_name%.patch}")
+      add_apr_dpatch "$patch_id" "$patch_file"
+      patch_number=$((patch_number + 1))
+    done < "$REPO_DIR/patches/apr/series"
 
     python "$REPO_DIR/scripts/prepend_debian_changelog.py" debian/changelog "$STAMP" "$(date -R)" <<'EOF'
 apr (1.4.6-1+amaxcz.@STAMP@) precise; urgency=low
@@ -176,6 +184,9 @@ run_apr_util() {
       echo "${name}" >> debian/patches/00list
     }
 
+    # APR-util 1.3.12 uses the Precise OpenSSL 1.0 ABI here, so the
+    # 1.1.1-only driver compatibility patch is intentionally not applied.
+    # The 2017 SDBM and 2025 password-hash fixes use Precise-specific patches.
     add_dpatch "90_CVE-2026-32327" "$REPO_DIR/patches/apr-util/CVE-2026-32327.patch"
     add_dpatch "91_CVE-2026-34502" "$REPO_DIR/patches/apr-util/CVE-2026-34502.patch"
     add_dpatch "92_CVE-2022-25147" "$REPO_DIR/patches/apr-util/CVE-2022-25147.patch"

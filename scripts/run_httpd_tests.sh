@@ -420,7 +420,7 @@ if [ "$MODE" = heaptrack ]; then
     fi
     profile=$(bash "$REPO_DIR/scripts/render_heaptrack_profile.sh" "$profile")
     test -f "$profile.leaks.folded"
-    if grep -Eq '^[[:space:]]*[0-9][0-9,]* calls to allocation functions' "$profile.txt"; then
+    if python3 "$REPO_DIR/scripts/check_heaptrack_profile.py" "$profile.txt"; then
       allocation_profiles=$((allocation_profiles + 1))
     fi
     found=1
