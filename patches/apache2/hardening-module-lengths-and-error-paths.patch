@@ -176,7 +176,7 @@ index f93d3d7..3a03e08 100644
  
      if (b == NULL) {
 diff --git a/modules/generators/mod_status.c b/modules/generators/mod_status.c
-index 77754c2..35c4209 100644
+index 77754c2..b5a59e3 100644
 --- a/modules/generators/mod_status.c
 +++ b/modules/generators/mod_status.c
 @@ -62,6 +62,7 @@
@@ -187,7 +187,7 @@ index 77754c2..35c4209 100644
  #include <time.h>
  #include "scoreboard.h"
  #include "http_log.h"
-@@ -336,8 +337,16 @@ static int status_handler(request_rec *r)
+@@ -336,8 +337,17 @@ static int status_handler(request_rec *r)
                      apr_size_t len = strlen(status_options[i].form_data_str);
                      long t = 0;
  
@@ -197,10 +197,11 @@ index 77754c2..35c4209 100644
 +                        const char *value = loc + len + 1;
 +                        char *end;
 +
++                        /* Keep accepting a decimal prefix. Only the parsed
++                         * number is formatted into the response header. */
 +                        errno = 0;
 +                        t = strtol(value, &end, 10);
-+                        if (errno == ERANGE || end == value ||
-+                            (*end && *end != '&')) {
++                        if (errno == ERANGE || end == value) {
 +                            t = 0;
 +                        }
                      }
