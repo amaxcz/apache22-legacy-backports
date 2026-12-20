@@ -1,0 +1,1249 @@
+diff --git a/include/util_ldap.h b/include/util_ldap.h
+index 75a9d70..140f9ea 100644
+--- a/include/util_ldap.h
++++ b/include/util_ldap.h
+@@ -118,7 +118,8 @@ typedef struct util_ldap_connection_t {
+ 
+ /* LDAP cache state information */ 
+ typedef struct util_ldap_state_t {
+-    apr_pool_t *pool;           /* pool from which this state is allocated */
++    apr_pool_t *pool;
++    apr_status_t init_status;           /* pool from which this state is allocated */
+ #if APR_HAS_THREADS
+     apr_thread_mutex_t *mutex;          /* mutex lock for the connection list */
+ #endif
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index f78a985..d68de47 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -235,8 +235,11 @@ static apr_status_t decrement_refcount(void *arg)
+      * cache already, so make sure it is really still in the cache
+      * before attempting to remove it.
+      */
+-    if (sconf->lock) {
+-        apr_thread_mutex_lock(sconf->lock);
++    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        if (!apr_atomic_dec32(&obj->refcount)) {
++            cleanup_cache_object(obj);
++        }
++        return APR_EGENERAL;
+     }
+     if (!obj->complete) {
+         tobj = cache_find(sconf->cache_cache, obj->key);
+@@ -267,8 +270,8 @@ static apr_status_t cleanup_cache_mem(void *sconfv)
+         return APR_SUCCESS;
+     }
+ 
+-    if (sconf->lock) {
+-        apr_thread_mutex_lock(sconf->lock);
++    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        return APR_EGENERAL;
+     }
+     obj = cache_pop(co->cache_cache);
+     while (obj) {
+@@ -404,8 +407,9 @@ static int create_entity(cache_handle_t *h, cache_type_e type_e,
+      * initialized...
+      * XXX Need a way to insert into the cache w/o such coarse grained locking
+      */
+-    if (sconf->lock) {
+-        apr_thread_mutex_lock(sconf->lock);
++    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        cleanup_cache_object(obj);
++        return DECLINED;
+     }
+     tmp_obj = (cache_object_t *) cache_find(sconf->cache_cache, key);
+     inserted = !tmp_obj &&
+@@ -453,8 +457,8 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+     cache_object_t *obj;
+ 
+     /* Look up entity keyed to 'url' */
+-    if (sconf->lock) {
+-        apr_thread_mutex_lock(sconf->lock);
++    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        return DECLINED;
+     }
+     obj = (cache_object_t *) cache_find(sconf->cache_cache, key);
+     if (obj) {
+@@ -509,8 +513,8 @@ static int remove_entity(cache_handle_t *h)
+     cache_object_t *tobj = NULL;
+     int cleanup = 0;
+ 
+-    if (sconf->lock) {
+-        apr_thread_mutex_lock(sconf->lock);
++    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        return DECLINED;
+     }
+ 
+     /* If the entity is still in the cache, remove it and decrement the
+@@ -544,8 +548,8 @@ static int remove_url(cache_handle_t *h, apr_pool_t *p)
+     cache_object_t *tobj;
+     int cleanup = 0;
+ 
+-    if (sconf->lock) {
+-        apr_thread_mutex_lock(sconf->lock);
++    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++        return DECLINED;
+     }
+ 
+     obj = h->cache_obj;
+@@ -588,8 +592,8 @@ static apr_status_t recall_headers(cache_handle_t *h, request_rec *r)
+ {
+     mem_cache_object_t *mobj = (mem_cache_object_t*) h->cache_obj->vobj;
+ 
+-    if (mobj->lock) {
+-        apr_thread_mutex_lock(mobj->lock);
++    if (mobj->lock && apr_thread_mutex_lock(mobj->lock) != APR_SUCCESS) {
++        return APR_EGENERAL;
+     }
+     h->req_hdrs = deep_table_copy(r->pool, mobj->req_hdrs);
+     h->resp_hdrs = deep_table_copy(r->pool, mobj->header_out);
+@@ -643,8 +647,8 @@ static apr_status_t store_headers(cache_handle_t *h, request_rec *r, cache_info
+      * - The original response headers (for returning with a cached response)
+      * - The body of the message
+      */
+-    if (mobj->lock) {
+-        apr_thread_mutex_lock(mobj->lock);
++    if (mobj->lock && apr_thread_mutex_lock(mobj->lock) != APR_SUCCESS) {
++        return APR_EGENERAL;
+     }
+     if (apr_pool_create(&new_header_pool, mobj->pool) != APR_SUCCESS) {
+         if (mobj->lock) {
+@@ -766,8 +770,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached file: %s with key: %s", name, obj->key);
+-            if (sconf->lock) {
+-                apr_thread_mutex_lock(sconf->lock);
++            if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++                return APR_EGENERAL;
+             }
+             obj->complete = 1;
+             if (sconf->lock) {
+@@ -844,8 +848,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                  * to remove the object, update the size and re-add the
+                  * object, all under protection of the lock.
+                  */
+-                if (sconf->lock) {
+-                    apr_thread_mutex_lock(sconf->lock);
++                if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++                    return APR_EGENERAL;
+                 }
+                 /* Has the object been ejected from the cache?
+                  */
+@@ -896,8 +900,8 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+             /* Open for business */
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
+                          "mem_cache: Cached url: %s", obj->key);
+-            if (sconf->lock) {
+-                apr_thread_mutex_lock(sconf->lock);
++            if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++                return APR_EGENERAL;
+             }
+             obj->complete = 1;
+             if (sconf->lock) {
+@@ -1120,8 +1124,8 @@ apr_status_t ap_mem_cache_recall_info(cache_handle_t *h, cache_info *info)
+ {
+     mem_cache_object_t *mobj = (mem_cache_object_t *)h->cache_obj->vobj;
+ 
+-    if (mobj->lock) {
+-        apr_thread_mutex_lock(mobj->lock);
++    if (mobj->lock && apr_thread_mutex_lock(mobj->lock) != APR_SUCCESS) {
++        return APR_EGENERAL;
+     }
+     *info = h->cache_obj->info;
+     if (mobj->lock) {
+diff --git a/modules/dav/main/mod_dav.c b/modules/dav/main/mod_dav.c
+index 1b53e82..aa30081 100644
+--- a/modules/dav/main/mod_dav.c
++++ b/modules/dav/main/mod_dav.c
+@@ -45,6 +45,7 @@
+ #include "apr_strings.h"
+ 
+ #include <limits.h>
++#include <errno.h>
+ #include "apr_lib.h"            /* for apr_is* */
+ 
+ #define APR_WANT_STRFUNC
+@@ -2092,7 +2093,11 @@ static int dav_method_propfind(request_rec *r)
+     ctx.doc = doc;
+     ctx.r = r;
+     ctx.bb = apr_brigade_create(r->pool, r->connection->bucket_alloc);
+-    apr_pool_create(&ctx.scratchpool, r->pool);
++    if (apr_pool_create(&ctx.scratchpool, r->pool) != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
++                      "could not create PROPFIND scratch pool");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+ 
+     /* ### should open read-only */
+     if ((err = dav_open_lockdb(r, 0, &ctx.w.lockdb)) != NULL) {
+@@ -2467,14 +2472,31 @@ static int process_mkcol_body(request_rec *r)
+             ++pos;
+         }
+ 
+-        if (*pos != '\0') {
++        if (*lenp == '\0' || *pos != '\0') {
+             /* This supplies additional information for the default message. */
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                           "Invalid Content-Length %s", lenp);
+             return HTTP_BAD_REQUEST;
+         }
+ 
+-        r->remaining = apr_atoi64(lenp);
++        {
++            apr_status_t rv;
++            apr_off_t remaining;
++            char *end;
++
++            errno = 0;
++            remaining = apr_strtoi64(lenp, &end, 10);
++            rv = errno ? APR_EGENERAL : APR_SUCCESS;
++            while (apr_isspace(*end)) {
++                ++end;
++            }
++            if (rv != APR_SUCCESS || end == lenp || *end != '\0' || remaining < 0) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "Invalid Content-Length %s", lenp);
++                return HTTP_BAD_REQUEST;
++            }
++            r->remaining = remaining;
++        }
+     }
+ 
+     if (r->read_chunked || r->remaining > 0) {
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index abcfa2e..b32b005 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -533,7 +533,10 @@ DAV_DECLARE(dav_error *)dav_open_propdb(request_rec *r, dav_lockdb *lockdb,
+ #endif
+ 
+     propdb->r = r;
+-    apr_pool_create(&propdb->p, r->pool);
++    if (apr_pool_create(&propdb->p, r->pool) != APR_SUCCESS) {
++        return dav_new_error(r->pool, HTTP_INTERNAL_SERVER_ERROR, 0,
++                             "Could not create property database pool.");
++    }
+     propdb->resource = resource;
+     propdb->ns_xlate = ns_xlate;
+ 
+diff --git a/modules/debug/mod_bucketeer.c b/modules/debug/mod_bucketeer.c
+index 858f78b..3882de9 100644
+--- a/modules/debug/mod_bucketeer.c
++++ b/modules/debug/mod_bucketeer.c
+@@ -109,13 +109,23 @@ static apr_status_t bucketeer_out_filter(ap_filter_t *f,
+         if (APR_BUCKET_IS_METADATA(e)) {
+             /* metadata bucket */
+             apr_bucket *cpy;
+-            apr_bucket_copy(e, &cpy);
++            apr_status_t rv = apr_bucket_copy(e, &cpy);
++            if (rv != APR_SUCCESS) {
++                apr_brigade_cleanup(ctx->bb);
++                return rv;
++            }
+             APR_BRIGADE_INSERT_TAIL(ctx->bb, cpy);
+             continue;
+         }
+ 
+         /* read */
+-        apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++        {
++            apr_status_t rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
++            if (rv != APR_SUCCESS) {
++                apr_brigade_cleanup(ctx->bb);
++                return rv;
++            }
++        }
+ 
+         if (len > 0) {
+             lastpos = 0;
+@@ -131,17 +141,28 @@ static apr_status_t bucketeer_out_filter(ap_filter_t *f,
+                                                     i - lastpos,
+                                                     f->r->pool,
+                                                     f->c->bucket_alloc);
++                        if (p == NULL) {
++                            apr_brigade_cleanup(ctx->bb);
++                            return APR_ENOMEM;
++                        }
+                         APR_BRIGADE_INSERT_TAIL(ctx->bb, p);
+                     }
+                     lastpos = i + 1;
+                     if (data[i] == c->flushdelimiter) {
+                         p = apr_bucket_flush_create(f->c->bucket_alloc);
++                        if (p == NULL) {
++                            apr_brigade_cleanup(ctx->bb);
++                            return APR_ENOMEM;
++                        }
+                         APR_BRIGADE_INSERT_TAIL(ctx->bb, p);
+                     }
+                     if (data[i] == c->flushdelimiter ||
+                         data[i] == c->passdelimiter) {
+-                        ap_pass_brigade(f->next, ctx->bb);
+-                       /* apr_brigade_cleanup(ctx->bb);*/
++                        apr_status_t rv = ap_pass_brigade(f->next, ctx->bb);
++                        if (rv != APR_SUCCESS) {
++                            apr_brigade_cleanup(ctx->bb);
++                            return rv;
++                        }
+                     }
+                 }
+             }
+@@ -155,6 +176,10 @@ static apr_status_t bucketeer_out_filter(ap_filter_t *f,
+                                            f->r->pool,
+                                            f->c->bucket_alloc);
+                 lastpos = i;
++                if (p == NULL) {
++                    apr_brigade_cleanup(ctx->bb);
++                    return APR_ENOMEM;
++                }
+                 APR_BRIGADE_INSERT_TAIL(ctx->bb, p);
+             }
+         }
+diff --git a/modules/experimental/mod_case_filter.c b/modules/experimental/mod_case_filter.c
+index 023ebb2..c7d734b 100644
+--- a/modules/experimental/mod_case_filter.c
++++ b/modules/experimental/mod_case_filter.c
+@@ -70,6 +70,7 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
+         char *buf;
+         apr_size_t n;
+         apr_bucket *pbktOut;
++        apr_status_t rv;
+ 
+         if(APR_BUCKET_IS_EOS(pbktIn))
+             {
+@@ -79,15 +80,32 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
+             }
+ 
+         /* read */
+-        apr_bucket_read(pbktIn,&data,&len,APR_BLOCK_READ);
++        rv = apr_bucket_read(pbktIn, &data, &len, APR_BLOCK_READ);
++        if (rv != APR_SUCCESS) {
++            apr_brigade_cleanup(pbbOut);
++            return rv;
++        }
++
++        if (len == 0) {
++            continue;
++        }
+ 
+         /* write */
+         buf = apr_bucket_alloc(len, c->bucket_alloc);
++        if (buf == NULL) {
++            apr_brigade_cleanup(pbbOut);
++            return APR_ENOMEM;
++        }
+         for(n=0 ; n < len ; ++n)
+             buf[n] = apr_toupper(data[n]);
+ 
+         pbktOut = apr_bucket_heap_create(buf, len, apr_bucket_free,
+                                          c->bucket_alloc);
++        if (pbktOut == NULL) {
++            apr_bucket_free(buf);
++            apr_brigade_cleanup(pbbOut);
++            return APR_ENOMEM;
++        }
+         APR_BRIGADE_INSERT_TAIL(pbbOut,pbktOut);
+         }
+ 
+diff --git a/modules/experimental/mod_case_filter_in.c b/modules/experimental/mod_case_filter_in.c
+index d474794..0ec7bef 100644
+--- a/modules/experimental/mod_case_filter_in.c
++++ b/modules/experimental/mod_case_filter_in.c
+@@ -28,6 +28,7 @@
+ #include "http_request.h"
+ 
+ #include <ctype.h>
++#include <stdlib.h>
+ 
+ static const char s_szCaseFilterName[] = "CaseFilterIn";
+ module AP_MODULE_DECLARE_DATA case_filter_in_module;
+@@ -109,11 +110,23 @@ static apr_status_t CaseFilterInFilter(ap_filter_t *f,
+         if(ret != APR_SUCCESS)
+             return ret;
+ 
++        if (len == 0) {
++            apr_bucket_delete(pbktIn);
++            continue;
++        }
++
+         buf = malloc(len);
++        if (buf == NULL) {
++            return APR_ENOMEM;
++        }
+         for(n=0 ; n < len ; ++n)
+             buf[n] = apr_toupper(data[n]);
+ 
+-        pbktOut = apr_bucket_heap_create(buf, len, 0, c->bucket_alloc);
++        pbktOut = apr_bucket_heap_create(buf, len, free, c->bucket_alloc);
++        if (pbktOut == NULL) {
++            free(buf);
++            return APR_ENOMEM;
++        }
+         APR_BRIGADE_INSERT_TAIL(pbbOut, pbktOut);
+         apr_bucket_delete(pbktIn);
+     }
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index f6a8fe3..f021c46 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -928,8 +928,15 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                 e = ap_bucket_error_create(HTTP_INTERNAL_SERVER_ERROR,
+                                            NULL, r->pool,
+                                            f->c->bucket_alloc);
++                if (e == NULL) {
++                    return AP_FILTER_ERROR;
++                }
+                 APR_BRIGADE_INSERT_TAIL(bb, e);
+                 e = apr_bucket_eos_create(f->c->bucket_alloc);
++                if (e == NULL) {
++                    apr_brigade_cleanup(bb);
++                    return AP_FILTER_ERROR;
++                }
+                 APR_BRIGADE_INSERT_TAIL(bb, e);
+                 ap_pass_brigade(f->next, bb);
+                 return AP_FILTER_ERROR;
+@@ -951,11 +958,21 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+             return ap_pass_brigade(f->next, bb);
+         }
+         apr_brigade_cleanup(bb);
+-        APR_BRIGADE_INSERT_TAIL(bb,
+-            ap_bucket_error_create(HTTP_INTERNAL_SERVER_ERROR, NULL,
+-                                   r->pool, f->c->bucket_alloc));
+-        APR_BRIGADE_INSERT_TAIL(bb,
+-            apr_bucket_eos_create(f->c->bucket_alloc));
++        {
++            apr_bucket *error_bucket = ap_bucket_error_create(
++                HTTP_INTERNAL_SERVER_ERROR, NULL, r->pool, f->c->bucket_alloc);
++            apr_bucket *eos_bucket;
++            if (error_bucket == NULL) {
++                return AP_FILTER_ERROR;
++            }
++            APR_BRIGADE_INSERT_TAIL(bb, error_bucket);
++            eos_bucket = apr_bucket_eos_create(f->c->bucket_alloc);
++            if (eos_bucket == NULL) {
++                apr_brigade_cleanup(bb);
++                return AP_FILTER_ERROR;
++            }
++            APR_BRIGADE_INSERT_TAIL(bb, eos_bucket);
++        }
+         ap_pass_brigade(f->next, bb);
+         return AP_FILTER_ERROR;
+     }
+diff --git a/modules/filters/mod_reqtimeout.c b/modules/filters/mod_reqtimeout.c
+index a2bb374..bef62de 100644
+--- a/modules/filters/mod_reqtimeout.c
++++ b/modules/filters/mod_reqtimeout.c
+@@ -185,6 +185,7 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+     apr_time_t now;
+     apr_status_t rv;
+     apr_interval_time_t saved_sock_timeout = -1;
++    int timeout_changed = 0;
+     reqtimeout_con_cfg *ccfg = f->ctx;
+ 
+     if (ccfg->in_keep_alive) {
+@@ -225,11 +226,19 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+         return rv;
+     }
+ 
++    if (ccfg->socket == NULL) {
++        return APR_EINVAL;
++    }
+     rv = apr_socket_timeout_get(ccfg->socket, &saved_sock_timeout);
+-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
++    if (rv != APR_SUCCESS) {
++        goto out;
++    }
+ 
+     rv = apr_socket_timeout_set(ccfg->socket, MIN(time_left, saved_sock_timeout));
+-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
++    if (rv != APR_SUCCESS) {
++        goto out;
++    }
++    timeout_changed = 1;
+ 
+     if (mode == AP_MODE_GETLINE) {
+         /*
+@@ -286,7 +295,10 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+             pollset.desc_type = APR_POLL_SOCKET;
+             pollset.reqevents = APR_POLLIN|APR_POLLHUP;
+             pollset.desc.s = ccfg->socket;
+-            apr_socket_timeout_get(ccfg->socket, &poll_timeout);
++            rv = apr_socket_timeout_get(ccfg->socket, &poll_timeout);
++            if (rv != APR_SUCCESS) {
++                break;
++            }
+             rv = apr_poll(&pollset, 1, &nsds, poll_timeout);
+ #else
+             rv = apr_socket_wait(ccfg->socket, APR_WAIT_READ);
+@@ -300,7 +312,9 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+ 
+             rv = apr_socket_timeout_set(ccfg->socket,
+                                    MIN(time_left, saved_sock_timeout));
+-            AP_DEBUG_ASSERT(rv == APR_SUCCESS);
++            if (rv != APR_SUCCESS) {
++                break;
++            }
+ 
+         } while (1);
+ 
+@@ -316,9 +330,14 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+         }
+     }
+ 
+-    apr_socket_timeout_set(ccfg->socket, saved_sock_timeout);
+-
+ out:
++    if (timeout_changed) {
++        apr_status_t restore_rv = apr_socket_timeout_set(ccfg->socket,
++                                                          saved_sock_timeout);
++        if (rv == APR_SUCCESS && restore_rv != APR_SUCCESS) {
++            rv = restore_rv;
++        }
++    }
+     if (APR_STATUS_IS_TIMEUP(rv)) {
+         ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, f->c,
+                       "Request %s read timeout", ccfg->type);
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index f30ea79..f93d3d7 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -597,7 +597,16 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+     apr_status_t rv;
+     apr_pollfd_t fd;
+-    struct cgi_bucket_data *data = apr_palloc(r->pool, sizeof *data);
++    struct cgi_bucket_data *data;
++
++    if (b == NULL) {
++        return NULL;
++    }
++    data = apr_palloc(r->pool, sizeof *data);
++    if (data == NULL) {
++        apr_bucket_free(b);
++        return NULL;
++    }
+ 
+     APR_BUCKET_INIT(b);
+     b->free = apr_bucket_free;
+@@ -608,8 +617,10 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
+ 
+     /* Create the pollset */
+     rv = apr_pollset_create(&data->pollset, 2, r->pool, 0);
+-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
+-    (void)rv;
++    if (rv != APR_SUCCESS) {
++        apr_bucket_free(b);
++        return NULL;
++    }
+ 
+     fd.desc_type = APR_POLL_FILE;
+     fd.reqevents = APR_POLLIN;
+@@ -617,12 +628,18 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
+     fd.desc.f = out; /* script's stdout */
+     fd.client_data = (void *)1;
+     rv = apr_pollset_add(data->pollset, &fd);
+-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
++    if (rv != APR_SUCCESS) {
++        apr_bucket_free(b);
++        return NULL;
++    }
+ 
+     fd.desc.f = err; /* script's stderr */
+     fd.client_data = (void *)2;
+     rv = apr_pollset_add(data->pollset, &fd);
+-    AP_DEBUG_ASSERT(rv == APR_SUCCESS);
++    if (rv != APR_SUCCESS) {
++        apr_bucket_free(b);
++        return NULL;
++    }
+ 
+     data->r = r;
+     b->data = data;
+@@ -634,6 +651,9 @@ static apr_bucket *cgi_bucket_dup(struct cgi_bucket_data *data,
+                                   apr_bucket_alloc_t *list)
+ {
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
++    if (b == NULL) {
++        return NULL;
++    }
+     APR_BUCKET_INIT(b);
+     b->free = apr_bucket_free;
+     b->list = list;
+@@ -654,7 +674,10 @@ static apr_status_t cgi_read_stdout(apr_bucket *a, apr_file_t *out,
+ 
+     *str = NULL;
+     *len = APR_BUCKET_BUFF_SIZE;
+-    buf = apr_bucket_alloc(*len, a->list); /* XXX: check for failure? */
++    buf = apr_bucket_alloc(*len, a->list);
++    if (buf == NULL) {
++        return APR_ENOMEM;
++    }
+ 
+     rv = apr_file_read(out, buf, len);
+ 
+@@ -669,10 +692,20 @@ static apr_status_t cgi_read_stdout(apr_bucket *a, apr_file_t *out,
+ 
+         /* Change the current bucket to refer to what we read */
+         a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);
++        if (a == NULL) {
++            apr_bucket_free(buf);
++            return APR_ENOMEM;
++        }
+         h = a->data;
+         h->alloc_len = APR_BUCKET_BUFF_SIZE; /* note the real buffer size */
+         *str = buf;
+-        APR_BUCKET_INSERT_AFTER(a, cgi_bucket_dup(data, a->list));
++        {
++            apr_bucket *next = cgi_bucket_dup(data, a->list);
++            if (next == NULL) {
++                return APR_ENOMEM;
++            }
++            APR_BUCKET_INSERT_AFTER(a, next);
++        }
+     }
+     else {
+         apr_bucket_free(buf);
+@@ -966,8 +999,21 @@ static int cgi_handler(request_rec *r)
+ #else
+     b = apr_bucket_pipe_create(script_in, c->bucket_alloc);
+ #endif
++    if (b == NULL) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
++                      "Unable to allocate CGI output bucket");
++        apr_file_close(script_in);
++        apr_file_close(script_err);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+     b = apr_bucket_eos_create(c->bucket_alloc);
++    if (b == NULL) {
++        apr_brigade_cleanup(bb);
++        apr_file_close(script_in);
++        apr_file_close(script_err);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+ 
+     /* Handle script return... */
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index ade1927..3b0e107 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -665,7 +665,12 @@ static int cgid_server(void *data)
+     apr_hash_t *script_hash = apr_hash_make(pcgi);
+     apr_status_t rv;
+ 
+-    apr_pool_create(&ptrans, pcgi);
++    rv = apr_pool_create(&ptrans, pcgi);
++    if (rv != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
++                     "mod_cgid: Could not create transaction pool");
++        return rv;
++    }
+ 
+     apr_signal(SIGCHLD, SIG_IGN);
+     apr_signal(SIGHUP, daemon_signal_handler);
+@@ -933,8 +938,10 @@ static int cgid_start(apr_pool_t *p, server_rec *main_server,
+         return DECLINED;
+     }
+     else if (daemon_pid == 0) {
+-        if (pcgi == NULL) {
+-            apr_pool_create(&pcgi, p);
++        if (pcgi == NULL && apr_pool_create(&pcgi, p) != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, APR_ENOMEM, main_server,
++                         "mod_cgid: Could not create daemon pool");
++            _exit(DAEMON_STARTUP_ERROR);
+         }
+         exit(cgid_server(main_server) > 0 ? DAEMON_STARTUP_ERROR : -1);
+     }
+diff --git a/modules/http/byterange_filter.c b/modules/http/byterange_filter.c
+index 2bebefd..c307dca 100644
+--- a/modules/http/byterange_filter.c
++++ b/modules/http/byterange_filter.c
+@@ -202,8 +202,15 @@ static apr_status_t send_416(ap_filter_t *f, apr_bucket_brigade *tmpbb)
+     f->r->status = HTTP_OK;
+     e = ap_bucket_error_create(HTTP_RANGE_NOT_SATISFIABLE, NULL,
+                                f->r->pool, c->bucket_alloc);
++    if (e == NULL) {
++        return APR_ENOMEM;
++    }
+     APR_BRIGADE_INSERT_TAIL(tmpbb, e);
+     e = apr_bucket_eos_create(c->bucket_alloc);
++    if (e == NULL) {
++        apr_brigade_cleanup(tmpbb);
++        return APR_ENOMEM;
++    }
+     APR_BRIGADE_INSERT_TAIL(tmpbb, e);
+     return ap_pass_brigade(f->next, tmpbb);
+ }
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index 5499f8e..5320941 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -94,8 +94,14 @@ static apr_status_t bail_out_on_error(http_ctx_t *ctx,
+     e = ap_bucket_error_create(http_error,
+                                NULL, f->r->pool,
+                                f->c->bucket_alloc);
++    if (e == NULL) {
++        return APR_ENOMEM;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, e);
+     e = apr_bucket_eos_create(f->c->bucket_alloc);
++    if (e == NULL) {
++        return APR_ENOMEM;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, e);
+     ctx->eos_sent = 1;
+     /* If chunked encoding / content-length are corrupt, we may treat parts
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 70bbd52..20c6603 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -536,7 +536,16 @@ static util_ldap_connection_t *
+ 
+ #if APR_HAS_THREADS
+     /* mutex lock this function */
+-    apr_thread_mutex_lock(st->mutex);
++    if (st == NULL || st->mutex == NULL ||
++        apr_thread_mutex_lock(st->mutex) != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_EGENERAL, r,
++                      "util_ldap: could not lock connection cache");
++        return NULL;
++    }
++#else
++    if (st == NULL || st->pool == NULL) {
++        return NULL;
++    }
+ #endif
+ 
+     if (secure < APR_LDAP_NONE) {
+@@ -2058,9 +2067,19 @@ static void *util_ldap_create_config(apr_pool_t *p, server_rec *s)
+     /* Create a per vhost pool for mod_ldap to use, serialized with 
+      * st->mutex (also one per vhost) 
+      */
+-    apr_pool_create(&st->pool, p);
++    st->init_status = apr_pool_create(&st->pool, p);
++    if (st->init_status != APR_SUCCESS) {
++        st->pool = NULL;
++        return st;
++    }
+ #if APR_HAS_THREADS
+-    apr_thread_mutex_create(&st->mutex, APR_THREAD_MUTEX_DEFAULT, st->pool);
++    st->init_status = apr_thread_mutex_create(&st->mutex,
++                                              APR_THREAD_MUTEX_DEFAULT,
++                                              st->pool);
++    if (st->init_status != APR_SUCCESS) {
++        st->mutex = NULL;
++        return st;
++    }
+ #endif
+ 
+     st->cache_bytes = 500000;
+@@ -2091,6 +2110,7 @@ static void *util_ldap_merge_config(apr_pool_t *p, void *basev,
+     util_ldap_state_t *overrides = (util_ldap_state_t *) overridesv;
+ 
+     st->pool = overrides->pool;
++    st->init_status = overrides->init_status;
+ #if APR_HAS_THREADS
+     st->mutex = overrides->mutex;
+ #endif
+@@ -2161,6 +2181,13 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
+     apr_ldap_err_t *result_err = NULL;
+     int rc;
+ 
++    if (st == NULL || st->init_status != APR_SUCCESS || st->pool == NULL) {
++        ap_log_error(APLOG_MARK, APLOG_ERR,
++                     st ? st->init_status : APR_EGENERAL, s,
++                     "LDAP: module configuration initialization failed");
++        return DONE;
++    }
++
+     /* util_ldap_post_config() will be called twice. Don't bother
+      * going through all of the initialization on the first call
+      * because it will just be thrown away.*/
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index a63a44f..807e8d8 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1036,7 +1036,10 @@ static void set_cache_value(const char *name, apr_time_t t, char *key,
+ 
+     if (cachep) {
+ #if APR_HAS_THREADS
+-        apr_thread_mutex_lock(cachep->lock);
++        if (cachep->lock == NULL ||
++            apr_thread_mutex_lock(cachep->lock) != APR_SUCCESS) {
++            return;
++        }
+ #endif
+         map = apr_hash_get(cachep->maps, name, APR_HASH_KEY_STRING);
+ 
+@@ -1094,7 +1097,10 @@ static char *get_cache_value(const char *name, apr_time_t t, char *key,
+ 
+     if (cachep) {
+ #if APR_HAS_THREADS
+-        apr_thread_mutex_lock(cachep->lock);
++        if (cachep->lock == NULL ||
++            apr_thread_mutex_lock(cachep->lock) != APR_SUCCESS) {
++            return NULL;
++        }
+ #endif
+         map = apr_hash_get(cachep->maps, name, APR_HASH_KEY_STRING);
+ 
+@@ -1124,20 +1130,27 @@ static char *get_cache_value(const char *name, apr_time_t t, char *key,
+     return val;
+ }
+ 
+-static int init_cache(apr_pool_t *p)
++static apr_status_t init_cache(apr_pool_t *p)
+ {
++    apr_status_t rv;
++
+     cachep = apr_palloc(p, sizeof(cache));
+-    if (apr_pool_create(&cachep->pool, p) != APR_SUCCESS) {
++    rv = apr_pool_create(&cachep->pool, p);
++    if (rv != APR_SUCCESS) {
+         cachep = NULL; /* turns off cache */
+-        return 0;
++        return rv;
+     }
+ 
+     cachep->maps = apr_hash_make(cachep->pool);
+ #if APR_HAS_THREADS
+-    (void)apr_thread_mutex_create(&(cachep->lock), APR_THREAD_MUTEX_DEFAULT, p);
++    rv = apr_thread_mutex_create(&(cachep->lock), APR_THREAD_MUTEX_DEFAULT, p);
++    if (rv != APR_SUCCESS) {
++        cachep = NULL;
++        return rv;
++    }
+ #endif
+ 
+-    return 1;
++    return APR_SUCCESS;
+ }
+ 
+ 
+@@ -4622,7 +4635,8 @@ static void init_child(apr_pool_t *p, server_rec *s)
+     }
+ 
+     /* create the lookup cache */
+-    if (!init_cache(p)) {
++    rv = init_cache(p);
++    if (rv != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_CRIT, rv, s,
+                      "mod_rewrite: could not init map cache in child");
+     }
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index a0a2f84..7fda6b3 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -1559,6 +1559,9 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
+                  * our way soon enough.
+                  */
+                 e = ap_bucket_eoc_create(c->bucket_alloc);
++                if (e == NULL) {
++                    return HTTP_INTERNAL_SERVER_ERROR;
++                }
+                 eos = APR_BRIGADE_LAST(bb);
+                 while ((APR_BRIGADE_SENTINEL(bb) != eos)
+                        && !APR_BUCKET_IS_EOS(eos)) {
+diff --git a/modules/proxy/mod_proxy_scgi.c b/modules/proxy/mod_proxy_scgi.c
+index 23510a1..aef937f 100644
+--- a/modules/proxy/mod_proxy_scgi.c
++++ b/modules/proxy/mod_proxy_scgi.c
+@@ -99,18 +99,37 @@ static apr_status_t bucket_socket_ex_read(apr_bucket *a, const char **str,
+     apr_interval_time_t timeout;
+ 
+     if (block == APR_NONBLOCK_READ) {
+-        apr_socket_timeout_get(p, &timeout);
+-        apr_socket_timeout_set(p, 0);
++        rv = apr_socket_timeout_get(p, &timeout);
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
++        rv = apr_socket_timeout_set(p, 0);
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
+     }
+ 
+     *str = NULL;
+     *len = APR_BUCKET_BUFF_SIZE;
+     buf = apr_bucket_alloc(*len, a->list);
++    if (buf == NULL) {
++        if (block == APR_NONBLOCK_READ) {
++            apr_status_t restore_rv = apr_socket_timeout_set(p, timeout);
++            if (restore_rv != APR_SUCCESS) {
++                return restore_rv;
++            }
++        }
++        return APR_ENOMEM;
++    }
+ 
+     rv = apr_socket_recv(p, buf, len);
+ 
+     if (block == APR_NONBLOCK_READ) {
+-        apr_socket_timeout_set(p, timeout);
++        apr_status_t restore_rv = apr_socket_timeout_set(p, timeout);
++        if (restore_rv != APR_SUCCESS &&
++            (rv == APR_SUCCESS || rv == APR_EOF)) {
++            rv = restore_rv;
++        }
+     }
+ 
+     if (rv != APR_SUCCESS && rv != APR_EOF) {
+@@ -126,10 +145,20 @@ static apr_status_t bucket_socket_ex_read(apr_bucket *a, const char **str,
+ 
+         /* Change the current bucket to refer to what we read */
+         a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);
++        if (a == NULL) {
++            apr_bucket_free(buf);
++            return APR_ENOMEM;
++        }
+         h = a->data;
+         h->alloc_len = APR_BUCKET_BUFF_SIZE; /* note the real buffer size */
+         *str = buf;
+-        APR_BUCKET_INSERT_AFTER(a, bucket_socket_ex_create(data, a->list));
++        {
++            apr_bucket *next = bucket_socket_ex_create(data, a->list);
++            if (next == NULL) {
++                return APR_ENOMEM;
++            }
++            APR_BUCKET_INSERT_AFTER(a, next);
++        }
+     }
+     else {
+         apr_bucket_free(buf);
+@@ -162,6 +191,9 @@ static apr_bucket *bucket_socket_ex_create(socket_ex_data *data,
+ {
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+ 
++    if (b == NULL) {
++        return NULL;
++    }
+     APR_BUCKET_INIT(b);
+     b->free = apr_bucket_free;
+     b->list = list;
+@@ -375,8 +407,15 @@ static int pass_response(request_rec *r, proxy_conn_rec *conn)
+ 
+     bb = apr_brigade_create(r->pool, r->connection->bucket_alloc);
+     b = bucket_socket_ex_create(sock_data, r->connection->bucket_alloc);
++    if (b == NULL) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+     b = apr_bucket_eos_create(r->connection->bucket_alloc);
++    if (b == NULL) {
++        apr_brigade_cleanup(bb);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+ 
+     status = ap_scan_script_header_err_brigade(r, bb, NULL);
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index 0fbb3bc..bfceb54 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -741,6 +741,10 @@ static int proxy_match_ipaddr(struct dirconn_entry *This, request_rec *r)
+         /* Try to deal with multiple IP addr's for a host */
+         /* FIXME: This needs to be able to deal with IPv6 */
+         while (reqaddr) {
++            if (reqaddr->family != APR_INET || reqaddr->ipaddr_ptr == NULL) {
++                reqaddr = reqaddr->next;
++                continue;
++            }
+             ip = (struct in_addr *) reqaddr->ipaddr_ptr;
+             if (This->addr.s_addr == (ip->s_addr & This->mask.s_addr)) {
+ #if DEBUGGING
+@@ -2843,8 +2847,18 @@ PROXY_DECLARE(void) ap_proxy_backend_broke(request_rec *r,
+         r->main->no_cache = 1;
+     e = ap_bucket_error_create(HTTP_BAD_GATEWAY, NULL, c->pool,
+                                c->bucket_alloc);
++    if (e == NULL) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
++                      "proxy: unable to allocate error bucket");
++        return;
++    }
+     APR_BRIGADE_INSERT_TAIL(brigade, e);
+     e = apr_bucket_eos_create(c->bucket_alloc);
++    if (e == NULL) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
++                      "proxy: unable to allocate EOS bucket");
++        return;
++    }
+     APR_BRIGADE_INSERT_TAIL(brigade, e);
+ }
+ 
+diff --git a/modules/ssl/ssl_engine_io.c b/modules/ssl/ssl_engine_io.c
+index 463ae8c..ee9cf53 100644
+--- a/modules/ssl/ssl_engine_io.c
++++ b/modules/ssl/ssl_engine_io.c
+@@ -1660,7 +1660,11 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
+      * containing a setaside pool and a brigade which constrain the
+      * lifetime of the buffered data. */
+     ctx = apr_palloc(r->pool, sizeof *ctx);
+-    apr_pool_create(&ctx->pool, r->pool);
++    if (apr_pool_create(&ctx->pool, r->pool) != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
++                      "could not create pool for SSL request buffering");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     ctx->bb = apr_brigade_create(ctx->pool, c->bucket_alloc);
+ 
+     /* ... and a temporary brigade. */
+diff --git a/modules/ssl/ssl_expr_eval.c b/modules/ssl/ssl_expr_eval.c
+index 188c4dc..4dbffbe 100644
+--- a/modules/ssl/ssl_expr_eval.c
++++ b/modules/ssl/ssl_expr_eval.c
+@@ -241,11 +241,12 @@ apr_array_header_t *ssl_extlist_by_oid(request_rec *r, const char *oidstr)
+ 
+             if (bio && X509V3_EXT_print(bio, ext, 0, 0) == 1) {
+                 BUF_MEM *buf;
+-                char **new = apr_array_push(val_array);
+ 
+-                BIO_get_mem_ptr(bio, &buf);
+-
+-                *new = apr_pstrmemdup(r->pool, buf->data, buf->length);
++                if (BIO_get_mem_ptr(bio, &buf) > 0 && buf != NULL &&
++                    (buf->data != NULL || buf->length == 0)) {
++                    char **new = apr_array_push(val_array);
++                    *new = apr_pstrmemdup(r->pool, buf->data, buf->length);
++                }
+             }
+ 
+             BIO_vfree(bio);
+diff --git a/server/connection.c b/server/connection.c
+index 3db5a2e..6856612 100644
+--- a/server/connection.c
++++ b/server/connection.c
+@@ -75,10 +75,17 @@ AP_CORE_DECLARE(void) ap_flush_conn(conn_rec *c)
+ 
+     /* FLUSH bucket */
+     b = apr_bucket_flush_create(c->bucket_alloc);
++    if (b == NULL) {
++        return;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+ 
+     /* End Of Connection bucket */
+     b = ap_bucket_eoc_create(c->bucket_alloc);
++    if (b == NULL) {
++        apr_brigade_cleanup(bb);
++        return;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+ 
+     ap_pass_brigade(c->output_filters, bb);
+diff --git a/server/eoc_bucket.c b/server/eoc_bucket.c
+index 42b4e51..3848a47 100644
+--- a/server/eoc_bucket.c
++++ b/server/eoc_bucket.c
+@@ -39,6 +39,9 @@ AP_DECLARE(apr_bucket *) ap_bucket_eoc_create(apr_bucket_alloc_t *list)
+ {
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+ 
++    if (b == NULL) {
++        return NULL;
++    }
+     APR_BUCKET_INIT(b);
+     b->free = apr_bucket_free;
+     b->list = list;
+diff --git a/server/error_bucket.c b/server/error_bucket.c
+index d113c17..e3427c7 100644
+--- a/server/error_bucket.c
++++ b/server/error_bucket.c
+@@ -44,6 +44,9 @@ AP_DECLARE(apr_bucket *) ap_bucket_error_make(apr_bucket *b, int error,
+     ap_bucket_error *h;
+ 
+     h = apr_bucket_alloc(sizeof(*h), b->list);
++    if (h == NULL) {
++        return NULL;
++    }
+     h->status = error;
+     h->data = (buf) ? apr_pstrdup(p, buf) : NULL;
+ 
+@@ -58,10 +61,19 @@ AP_DECLARE(apr_bucket *) ap_bucket_error_create(int error, const char *buf,
+ {
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+ 
++    if (b == NULL) {
++        return NULL;
++    }
+     APR_BUCKET_INIT(b);
+     b->free = apr_bucket_free;
+     b->list = list;
+-    return ap_bucket_error_make(b, error, buf, p);
++    {
++        apr_bucket *made = ap_bucket_error_make(b, error, buf, p);
++        if (made == NULL) {
++            apr_bucket_free(b);
++        }
++        return made;
++    }
+ }
+ 
+ AP_DECLARE_DATA const apr_bucket_type_t ap_bucket_type_error = {
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index e75731e..d12f864 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -736,7 +736,16 @@ static int process_socket(apr_pool_t * p, apr_socket_t * sock,
+          */
+         time_now = apr_time_now();
+         cs->expiration_time = ap_server_conf->keep_alive_timeout + time_now;
+-        apr_thread_mutex_lock(timeout_mutex);
++        rc = apr_thread_mutex_lock(timeout_mutex);
++        if (rc != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
++                         "process_socket: could not lock timeout list");
++            cs->state = CONN_STATE_LINGER;
++            ap_lingering_close(c);
++            apr_pool_clear(p);
++            ap_push_pool(worker_queue_info, p);
++            return 0;
++        }
+         if (apr_atomic_cas32(&listener_may_exit, 0, 0)) {
+             apr_thread_mutex_unlock(timeout_mutex);
+             cs->state = CONN_STATE_LINGER;
+@@ -1012,7 +1021,14 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+             if (pt->type == PT_CSD) {
+                 /* one of the sockets is readable */
+                 cs = (conn_state_t *) pt->baton;
+-                apr_thread_mutex_lock(timeout_mutex);
++                rc = apr_thread_mutex_lock(timeout_mutex);
++                if (rc != APR_SUCCESS) {
++                    ap_log_error(APLOG_MARK, APLOG_CRIT, rc,
++                                 ap_server_conf,
++                                 "event_loop: could not lock timeout list");
++                    signal_threads(ST_GRACEFUL);
++                    goto listener_shutdown;
++                }
+                 switch (cs->state) {
+                 case CONN_STATE_CHECK_REQUEST_LINE_READABLE:
+                     cs->state = CONN_STATE_READ_REQUEST_LINE;
+@@ -1119,7 +1135,13 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+         time_now = apr_time_now();
+ 
+         /* handle timed out sockets */
+-        apr_thread_mutex_lock(timeout_mutex);
++        rc = apr_thread_mutex_lock(timeout_mutex);
++        if (rc != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
++                         "event_loop: could not lock timeout list");
++            signal_threads(ST_GRACEFUL);
++            goto listener_shutdown;
++        }
+ 
+         cs = APR_RING_FIRST(&timeout_head);
+         timeout_time = time_now + TIMEOUT_FUDGE_FACTOR;
+@@ -1132,7 +1154,16 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+             apr_thread_mutex_unlock(timeout_mutex);
+ 
+             if (!get_worker(&have_idle_worker)) {
+-                apr_thread_mutex_lock(timeout_mutex);
++                rc = apr_thread_mutex_lock(timeout_mutex);
++                if (rc != APR_SUCCESS) {
++                    ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
++                                 "event_loop: could not relock timeout list");
++                    ap_lingering_close(cs->c);
++                    apr_pool_clear(cs->p);
++                    ap_push_pool(worker_queue_info, cs->p);
++                    signal_threads(ST_GRACEFUL);
++                    goto listener_shutdown;
++                }
+                 cs->state = CONN_STATE_CHECK_REQUEST_LINE_READABLE;
+                 APR_RING_INSERT_HEAD(&timeout_head, cs,
+                                      conn_state_t, timeout_list);
+@@ -1144,7 +1175,13 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+             if (rc == APR_SUCCESS) {
+                 have_idle_worker = 0;
+             }
+-            apr_thread_mutex_lock(timeout_mutex);
++            rc = apr_thread_mutex_lock(timeout_mutex);
++            if (rc != APR_SUCCESS) {
++                ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
++                             "event_loop: could not relock timeout list");
++                signal_threads(ST_GRACEFUL);
++                goto listener_shutdown;
++            }
+             cs = APR_RING_FIRST(&timeout_head);
+         }
+         apr_thread_mutex_unlock(timeout_mutex);
+diff --git a/server/protocol.c b/server/protocol.c
+index bd01635..943a218 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -1553,9 +1553,16 @@ static void end_output_stream(request_rec *r, int status)
+     bb = apr_brigade_create(r->pool, c->bucket_alloc);
+     if (status != OK) {
+         b = ap_bucket_error_create(status, NULL, r->pool, c->bucket_alloc);
++        if (b == NULL) {
++            return;
++        }
+         APR_BRIGADE_INSERT_TAIL(bb, b);
+     }
+     b = apr_bucket_eos_create(c->bucket_alloc);
++    if (b == NULL) {
++        apr_brigade_cleanup(bb);
++        return;
++    }
+     APR_BRIGADE_INSERT_TAIL(bb, b);
+     ap_pass_brigade(r->output_filters, bb);
+     apr_brigade_cleanup(bb);
+diff --git a/srclib/apr-util/buckets/apr_buckets_alloc.c b/srclib/apr-util/buckets/apr_buckets_alloc.c
+index 60f42de..b12fa42 100644
+--- a/srclib/apr-util/buckets/apr_buckets_alloc.c
++++ b/srclib/apr-util/buckets/apr_buckets_alloc.c
+@@ -129,12 +129,14 @@ APU_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t size,
+         else {
+             endp = active->first_avail + SMALL_NODE_SIZE;
+             if (endp >= active->endp) {
+-                list->blocks = apr_allocator_alloc(list->allocator, ALLOC_AMT);
+-                if (!list->blocks) {
++                apr_memnode_t *new_block;
++                new_block = apr_allocator_alloc(list->allocator, ALLOC_AMT);
++                if (!new_block) {
+                     return NULL;
+                 }
+-                list->blocks->next = active;
+-                active = list->blocks;
++                new_block->next = active;
++                list->blocks = new_block;
++                active = new_block;
+                 endp = active->first_avail + SMALL_NODE_SIZE;
+             }
+             node = (node_header_t *)active->first_avail;
+diff --git a/srclib/apr-util/buckets/apr_buckets_heap.c b/srclib/apr-util/buckets/apr_buckets_heap.c
+index 00f9808..7968862 100644
+--- a/srclib/apr-util/buckets/apr_buckets_heap.c
++++ b/srclib/apr-util/buckets/apr_buckets_heap.c
+@@ -47,6 +47,9 @@ APU_DECLARE(apr_bucket *) apr_bucket_heap_make(apr_bucket *b, const char *buf,
+     apr_bucket_heap *h;
+ 
+     h = apr_bucket_alloc(sizeof(*h), b->list);
++    if (h == NULL) {
++        return NULL;
++    }
+ 
+     if (!free_func) {
+         h->alloc_len = length;
+@@ -80,10 +83,19 @@ APU_DECLARE(apr_bucket *) apr_bucket_heap_create(const char *buf,
+ {
+     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
+ 
++    if (b == NULL) {
++        return NULL;
++    }
+     APR_BUCKET_INIT(b);
+     b->free = apr_bucket_free;
+     b->list = list;
+-    return apr_bucket_heap_make(b, buf, length, free_func);
++    {
++        apr_bucket *made = apr_bucket_heap_make(b, buf, length, free_func);
++        if (made == NULL) {
++            apr_bucket_free(b);
++        }
++        return made;
++    }
+ }
+ 
+ APU_DECLARE_DATA const apr_bucket_type_t apr_bucket_type_heap = {
