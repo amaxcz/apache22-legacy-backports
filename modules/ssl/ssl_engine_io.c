@@ -1451,6 +1451,14 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
         return ap_get_brigade(f->next, bb, mode, block, readbytes);
     }
 
+    /* A normal TLS shutdown frees pssl but leaves inctx->ssl as a stale
+     * non-NULL value.  Do not pass it to ssl_io_filter_connect(). */
+    if (!inctx->filter_ctx->pssl) {
+        apr_bucket *bucket = apr_bucket_eos_create(f->c->bucket_alloc);
+        APR_BRIGADE_INSERT_TAIL(bb, bucket);
+        return APR_EOF;
+    }
+
     /* XXX: we don't currently support anything other than these modes. */
     if (mode != AP_MODE_READBYTES && mode != AP_MODE_GETLINE &&
         mode != AP_MODE_SPECULATIVE && mode != AP_MODE_INIT) {

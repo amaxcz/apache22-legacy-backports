@@ -567,6 +567,7 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
                      (*balancer)->name);
     }
     if (manager_locked && apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+        *worker = NULL;
         return HTTP_SERVICE_UNAVAILABLE;
     }
     if (!*worker) {
@@ -879,14 +880,14 @@ static int balancer_handler(request_rec *r)
             }
         }
         if ((val = apr_table_get(params, "wr"))) {
-            if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
-                apr_cpystrn(wsel->s->route, val, PROXY_WORKER_MAX_ROUTE_SIZ);
+            if (strlen(val) && strlen(val) <= PROXY_WORKER_MAX_ROUTE_SIZ)
+                apr_cpystrn(wsel->s->route, val, sizeof(wsel->s->route));
             else
                 *wsel->s->route = '\0';
         }
         if ((val = apr_table_get(params, "rr"))) {
-            if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
-                apr_cpystrn(wsel->s->redirect, val, PROXY_WORKER_MAX_ROUTE_SIZ);
+            if (strlen(val) && strlen(val) <= PROXY_WORKER_MAX_ROUTE_SIZ)
+                apr_cpystrn(wsel->s->redirect, val, sizeof(wsel->s->redirect));
             else
                 *wsel->s->redirect = '\0';
         }
@@ -990,8 +991,8 @@ static int balancer_handler(request_rec *r)
             worker = (proxy_worker *)balancer->workers->elts;
             for (n = 0; n < balancer->workers->nelts; n++) {
                 char fbuf[50];
-                char route[PROXY_WORKER_MAX_ROUTE_SIZ];
-                char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
+                char route[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
+                char redirect[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
                 int factor, lbset;
                 unsigned int status;
 
@@ -1045,8 +1046,8 @@ static int balancer_handler(request_rec *r)
         }
         ap_rputs("<hr />\n", r);
         if (wsel && bsel) {
-            char route[PROXY_WORKER_MAX_ROUTE_SIZ];
-            char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
+            char route[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
+            char redirect[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
             int factor, lbset, disabled;
 
             if (!manager_mutex || apr_global_mutex_lock(manager_mutex) != APR_SUCCESS) {

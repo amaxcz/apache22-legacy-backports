@@ -2353,6 +2353,16 @@ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
                      "Failed to initialise global mutex %s in child process %"
                      APR_PID_T_FMT ".",
                      st->lock_file, getpid());
+        /* Do not let request paths use a process-shared cache without its
+         * child-process mutex.  Each server config is process-local. */
+        st->util_ldap_cache_lock = NULL;
+        st->util_ldap_cache = NULL;
+        for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
+            st_vhost = ap_get_module_config(s_vhost->module_config,
+                                            &ldap_module);
+            st_vhost->util_ldap_cache_lock = NULL;
+            st_vhost->util_ldap_cache = NULL;
+        }
         return;
     }
 

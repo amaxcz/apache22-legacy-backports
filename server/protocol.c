@@ -2091,10 +2091,16 @@ AP_DECLARE_NONSTD(int) ap_rvputs(request_rec *r, ...)
 
         len = strlen(s);
         if (buffer_output(r, s, len) != APR_SUCCESS) {
+            va_end(va);
             return -1;
         }
 
-        written += len;
+        if (len > (apr_size_t)(INT_MAX - written)) {
+            written = INT_MAX;
+        }
+        else {
+            written += len;
+        }
     }
     va_end(va);
 

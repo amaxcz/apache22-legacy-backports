@@ -1088,6 +1088,7 @@ static int xlate_in_filter(ap_filter_t *f, apr_bucket_brigade *bb,
         APR_BRIGADE_PREPEND(bb, ctx->bb); /* first use the leftovers */
     }
 
+retry_input:
     buffer_size = INPUT_XLATE_BUF_SIZE;
     rv = xlate_brigade(ctx, bb, ctx->tmp, &buffer_size, &hit_eos);
     if (rv == APR_SUCCESS) {
@@ -1129,6 +1130,18 @@ static int xlate_in_filter(ap_filter_t *f, apr_bucket_brigade *bb,
                 APR_BRIGADE_INSERT_TAIL(bb, b);
                 b = APR_BRIGADE_FIRST(ctx->bb);
             }
+        }
+        if (buffer_size == INPUT_XLATE_BUF_SIZE && !hit_eos &&
+            block == APR_BLOCK_READ && APR_BRIGADE_EMPTY(bb) &&
+            APR_BRIGADE_EMPTY(ctx->bb)) {
+            rv = ap_get_brigade(f->next, bb, mode, block, readbytes);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
+            if (APR_BRIGADE_EMPTY(bb)) {
+                return APR_EAGAIN;
+            }
+            goto retry_input;
         }
     }
     else {

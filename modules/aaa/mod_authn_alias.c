@@ -65,7 +65,10 @@ static authn_status authn_alias_check_password(request_rec *r, const char *user,
         if (prvdraliasrec) {
             r->per_dir_config = ap_merge_per_dir_configs(r->pool, orig_dir_config,
                                                          prvdraliasrec->sec_auth);
-            ret = prvdraliasrec->provider->check_password(r,user,password);
+            if (prvdraliasrec->provider &&
+                prvdraliasrec->provider->check_password) {
+                ret = prvdraliasrec->provider->check_password(r,user,password);
+            }
             r->per_dir_config = orig_dir_config;
         }
     }
@@ -97,7 +100,10 @@ static authn_status authn_alias_get_realm_hash(request_rec *r, const char *user,
         if (prvdraliasrec) {
             r->per_dir_config = ap_merge_per_dir_configs(r->pool, orig_dir_config,
                                                          prvdraliasrec->sec_auth);
-            ret = prvdraliasrec->provider->get_realm_hash(r,user,realm,rethash);
+            if (prvdraliasrec->provider &&
+                prvdraliasrec->provider->get_realm_hash) {
+                ret = prvdraliasrec->provider->get_realm_hash(r,user,realm,rethash);
+            }
             r->per_dir_config = orig_dir_config;
         }
     }
@@ -173,6 +179,13 @@ static const char *authaliassection(cmd_parms *cmd, void *mconfig, const char *a
                            "The alias provider name must be different from the base provider name.", NULL);
     }
 
+    provider = ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_name, "0");
+    if (!provider || (!provider->check_password && !provider->get_realm_hash)) {
+        return apr_psprintf(cmd->pool,
+                            "Unknown or incomplete authentication provider '%s'.",
+                            provider_name);
+    }
+
     /* Look up the alias provider to make sure that it hasn't already been registered. */
     provider = ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_alias, "0");
     if (provider) {
@@ -188,8 +201,6 @@ static const char *authaliassection(cmd_parms *cmd, void *mconfig, const char *a
 
     if (!errmsg) {
         provider_alias_rec *prvdraliasrec = apr_pcalloc(cmd->pool, sizeof(provider_alias_rec));
-        provider = ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_name, "0");
-
         /* Save off the new directory config along with the original provider name
            and function pointer data */
         prvdraliasrec->sec_auth = new_auth_config;

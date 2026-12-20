@@ -1761,6 +1761,11 @@ static char *lookup_map(request_rec *r, char *name, char *key)
 
         if (s->type == MAPTYPE_RND && *value) {
             value = select_random_value_part(r, value);
+            if (value == NULL) {
+                rewritelog((r, 1, NULL,
+                            "random map selection failed for map %s", name));
+                return NULL;
+            }
             rewritelog((r, 5, NULL, "randomly chosen the subvalue `%s'",value));
         }
 

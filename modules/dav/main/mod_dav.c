@@ -1071,6 +1071,7 @@ static int dav_method_put(request_rec *r)
                                                     "An error occurred while reading"
                                                     " the request body (URI: %s)",
                                                     ap_escape_html(r->pool, r->uri)));
+                    seen_eos = 1;
                     break;
                 }
 
@@ -3006,7 +3007,7 @@ static int dav_method_copymove(request_rec *r, int is_move)
         err = dav_push_error(r->pool, err2->status, 0,
                              "The MOVE/COPY was successful, but there was a "
                              "problem automatically checking in the "
-                             "source parent collection.",
+                             "destination or its parent collection.",
                              err2);
         dav_log_err(r, err, APLOG_WARNING);
     }
@@ -3015,7 +3016,7 @@ static int dav_method_copymove(request_rec *r, int is_move)
         err = dav_push_error(r->pool, err3->status, 0,
                              "The MOVE/COPY was successful, but there was a "
                              "problem automatically checking in the "
-                             "destination or its parent collection.",
+                             "source parent collection.",
                              err3);
         dav_log_err(r, err, APLOG_WARNING);
     }
@@ -3254,13 +3255,13 @@ static int dav_method_unlock(request_rec *r)
     }
 
     locktoken_txt = apr_pstrdup(r->pool, const_locktoken_txt);
-    if (locktoken_txt[0] != '<') {
+    if (locktoken_txt[0] != '<' || locktoken_txt[1] == '\0') {
         /* ### should provide more specifics... */
         return HTTP_BAD_REQUEST;
     }
     locktoken_txt++;
 
-    if (locktoken_txt[strlen(locktoken_txt) - 1] != '>') {
+    if (*locktoken_txt == '\0' || locktoken_txt[strlen(locktoken_txt) - 1] != '>') {
         /* ### should provide more specifics... */
         return HTTP_BAD_REQUEST;
     }

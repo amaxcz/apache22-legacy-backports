@@ -848,7 +848,6 @@ static apr_status_t push2worker(const apr_pollfd_t * pfd,
          * socket to a worker
          */
         apr_pool_t *pool = cs->p;
-        apr_bucket_alloc_destroy(cs->bucket_alloc);
         apr_socket_close(cs->pfd.desc.s);
         ap_log_error(APLOG_MARK, APLOG_CRIT, rc,
                      ap_server_conf, "push2worker: ap_queue_push failed");

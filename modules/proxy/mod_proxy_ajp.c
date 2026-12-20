@@ -495,6 +495,11 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
                         output_failed = 1;
                         break;
                     }
+                    if (bufsiz > 0) {
+                        /* Consumed request bytes cannot be replayed to
+                         * another worker. */
+                        send_body = 1;
+                    }
                     if (body_eos) {
                         havebody = 0;
                     }

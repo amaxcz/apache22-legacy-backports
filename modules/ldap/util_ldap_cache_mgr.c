@@ -34,6 +34,7 @@
 
 /* here till malloc is gone */
 #include <stdlib.h>
+#include <limits.h>
 
 static const unsigned long primes[] =
 {
@@ -602,13 +603,199 @@ char *util_ald_cache_display_stats(request_rec *r, util_ald_cache_t *cache, char
     return buf;
 }
 
+static int ldap_parse_cache_index(const char *args, char cachetype[5],
+                                  unsigned long *id, unsigned long *off)
+{
+    const char *p = args;
+    const char *start;
+    unsigned long value;
+    unsigned int digits;
+
+    if (strncmp(p, "cache=", 6) != 0) {
+        return 0;
+    }
+    p += 6;
+    start = p;
+    while (*p && *p != '&') {
+        ++p;
+    }
+    if (*p != '&' || p == start || p - start > 4) {
+        return 0;
+    }
+    memcpy(cachetype, start, p - start);
+    cachetype[p - start] = '\0';
+    if (strncmp(p, "&id=", 4) != 0) {
+        return 0;
+    }
+    p += 4;
+    value = 0;
+    digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned int digit = *p++ - '0';
+        if (value > (ULONG_MAX - digit) / 10) {
+            return 0;
+        }
+        value = value * 10 + digit;
+        ++digits;
+    }
+    if (!digits || strncmp(p, "&off=", 5) != 0) {
+        return 0;
+    }
+    *id = value;
+    p += 5;
+    value = 0;
+    digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned int digit = *p++ - '0';
+        if (value > (ULONG_MAX - digit) / 10) {
+            return 0;
+        }
+        value = value * 10 + digit;
+        ++digits;
+    }
+    if (!digits || *p != '\0') {
+        return 0;
+    }
+    *off = value;
+    return 1;
+}
+
+/* Copy a cache while its caller holds util_ldap_cache_lock.  The display
+ * callbacks can then write the response after the shared cache is unlocked. */
+static util_ald_cache_t *ldap_cache_snapshot(apr_pool_t *pool,
+                                             util_ald_cache_t *source)
+{
+    util_ald_cache_t *copy;
+    unsigned long i;
+
+    if (source == NULL) {
+        return NULL;
+    }
+    if (source->size > APR_SIZE_MAX / sizeof(*copy->nodes)) {
+        return NULL;
+    }
+    copy = apr_pmemdup(pool, source, sizeof(*copy));
+    if (copy == NULL) {
+        return NULL;
+    }
+#if APR_HAS_SHARED_MEMORY
+    copy->shm_addr = NULL;
+    copy->rmm_addr = NULL;
+#endif
+    copy->nodes = apr_pcalloc(pool, copy->size * sizeof(*copy->nodes));
+    if (copy->nodes == NULL) {
+        return NULL;
+    }
+
+    for (i = 0; i < source->size; ++i) {
+        util_cache_node_t **tail = &copy->nodes[i];
+        util_cache_node_t *node;
+        for (node = source->nodes[i]; node != NULL; node = node->next) {
+            util_cache_node_t *snapshot_node = apr_pcalloc(pool,
+                                                            sizeof(*snapshot_node));
+            if (snapshot_node == NULL) {
+                return NULL;
+            }
+            snapshot_node->add_time = node->add_time;
+            if (source->display == util_ldap_url_node_display) {
+                util_url_node_t *url = node->payload;
+                util_url_node_t *snapshot_url;
+                if (url == NULL) {
+                    return NULL;
+                }
+                snapshot_url = apr_pcalloc(pool,
+                                                    sizeof(*snapshot_url));
+                if (snapshot_url == NULL || url->url == NULL) {
+                    return NULL;
+                }
+                snapshot_url->url = apr_pstrdup(pool, url->url);
+                snapshot_url->search_cache = ldap_cache_snapshot(
+                                                    pool, url->search_cache);
+                snapshot_url->compare_cache = ldap_cache_snapshot(
+                                                    pool, url->compare_cache);
+                snapshot_url->dn_compare_cache = ldap_cache_snapshot(
+                                                    pool, url->dn_compare_cache);
+                if (snapshot_url->url == NULL ||
+                    (url->search_cache && !snapshot_url->search_cache) ||
+                    (url->compare_cache && !snapshot_url->compare_cache) ||
+                    (url->dn_compare_cache && !snapshot_url->dn_compare_cache)) {
+                    return NULL;
+                }
+                snapshot_node->payload = snapshot_url;
+            }
+            else if (source->display == util_ldap_search_node_display) {
+                util_search_node_t *value = node->payload;
+                util_search_node_t *snapshot_value = apr_pcalloc(
+                                                    pool, sizeof(*snapshot_value));
+                if (value == NULL || snapshot_value == NULL) {
+                    return NULL;
+                }
+                if (value->username == NULL || value->dn == NULL) {
+                    return NULL;
+                }
+                snapshot_value->username = apr_pstrdup(pool, value->username);
+                snapshot_value->dn = apr_pstrdup(pool, value->dn);
+                snapshot_value->lastbind = value->lastbind;
+                if (snapshot_value->username == NULL || snapshot_value->dn == NULL) {
+                    return NULL;
+                }
+                snapshot_node->payload = snapshot_value;
+            }
+            else if (source->display == util_ldap_compare_node_display) {
+                util_compare_node_t *value = node->payload;
+                util_compare_node_t *snapshot_value = apr_pcalloc(
+                                                    pool, sizeof(*snapshot_value));
+                if (value == NULL || snapshot_value == NULL) {
+                    return NULL;
+                }
+                if (value->dn == NULL || value->attrib == NULL ||
+                    value->value == NULL) {
+                    return NULL;
+                }
+                snapshot_value->dn = apr_pstrdup(pool, value->dn);
+                snapshot_value->attrib = apr_pstrdup(pool, value->attrib);
+                snapshot_value->value = apr_pstrdup(pool, value->value);
+                snapshot_value->lastcompare = value->lastcompare;
+                snapshot_value->result = value->result;
+                if (snapshot_value->dn == NULL || snapshot_value->attrib == NULL ||
+                    snapshot_value->value == NULL) {
+                    return NULL;
+                }
+                snapshot_node->payload = snapshot_value;
+            }
+            else if (source->display == util_ldap_dn_compare_node_display) {
+                util_dn_compare_node_t *value = node->payload;
+                util_dn_compare_node_t *snapshot_value = apr_pcalloc(
+                                                    pool, sizeof(*snapshot_value));
+                if (value == NULL || snapshot_value == NULL) {
+                    return NULL;
+                }
+                if (value->reqdn == NULL || value->dn == NULL) {
+                    return NULL;
+                }
+                snapshot_value->reqdn = apr_pstrdup(pool, value->reqdn);
+                snapshot_value->dn = apr_pstrdup(pool, value->dn);
+                if (snapshot_value->reqdn == NULL || snapshot_value->dn == NULL) {
+                    return NULL;
+                }
+                snapshot_node->payload = snapshot_value;
+            }
+            else {
+                return NULL;
+            }
+            *tail = snapshot_node;
+            tail = &snapshot_node->next;
+        }
+    }
+    return copy;
+}
+
 char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
 {
     unsigned long i,j;
     char *buf, *t1, *t2, *t3;
     char *id1, *id2, *id3;
-    char *argfmt = "cache=%s&id=%d&off=%d";
-    char *scanfmt = "cache=%4s&id=%u&off=%u%1s";
+    const char *argfmt = "cache=%s&id=%lu&off=%lu";
     apr_pool_t *pool = r->pool;
     util_cache_node_t *p = NULL;
     util_url_node_t *n = NULL;
@@ -621,15 +808,37 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
         return NULL;
     }
 
+    if (st->util_ldap_cache_lock == NULL ||
+        apr_global_mutex_lock(st->util_ldap_cache_lock) != APR_SUCCESS) {
+        ap_rputs("<p>LDAP cache status is temporarily unavailable.</p>\n", r);
+        return NULL;
+    }
+    util_ldap_cache = ldap_cache_snapshot(pool, st->util_ldap_cache);
+    if (apr_global_mutex_unlock(st->util_ldap_cache_lock) != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "Failed to unlock LDAP cache after taking status snapshot");
+        return NULL;
+    }
+    if (util_ldap_cache == NULL) {
+        ap_rputs("<p>LDAP cache status is temporarily unavailable.</p>\n", r);
+        return NULL;
+    }
+
     if (r->args && strlen(r->args)) {
-        char cachetype[5], lint[2];
-        unsigned int id, off;
+        char cachetype[5];
+        unsigned long id, off;
         char date_str[APR_CTIME_LEN+1];
 
-        if ((3 == sscanf(r->args, scanfmt, cachetype, &id, &off, lint)) &&
+        if (ldap_parse_cache_index(r->args, cachetype, &id, &off) &&
             (id < util_ldap_cache->size)) {
 
             if ((p = util_ldap_cache->nodes[id]) != NULL) {
+                while (off > 0 && p != NULL) {
+                    p = p->next;
+                    --off;
+                }
+            }
+            if (p != NULL) {
                 n = (util_url_node_t *)p->payload;
                 buf = (char*)n->url;
             }
@@ -663,19 +872,19 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
                                "<table border='0'>\n"
                                "<tr>\n"
                                "<td bgcolor='#000000'><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Size:</b></font></td>"
-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
+                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
                                "</tr>\n"
                                "<tr>\n"
                                "<td bgcolor='#000000'><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Max Entries:</b></font></td>"
-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
+                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
                                "</tr>\n"
                                "<tr>\n"
                                "<td bgcolor='#000000'><font size='-1' face='Arial,Helvetica' color='#ffffff'><b># Entries:</b></font></td>"
-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
+                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
                                "</tr>\n"
                                "<tr>\n"
                                "<td bgcolor='#000000'><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Full Mark:</b></font></td>"
-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
+                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
                                "</tr>\n"
                                "<tr>\n"
                                "<td bgcolor='#000000'><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Full Mark Time:</b></font></td>"
@@ -791,30 +1000,26 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
                 );
 
 
-        id1 = apr_psprintf(pool, argfmt, "main", 0, 0);
-        buf = util_ald_cache_display_stats(r, st->util_ldap_cache, "LDAP URL Cache", id1);
+        id1 = apr_psprintf(pool, argfmt, "main", 0UL, 0UL);
+        buf = util_ald_cache_display_stats(r, util_ldap_cache, "LDAP URL Cache", id1);
+        ap_rputs(buf, r);
 
         for (i=0; i < util_ldap_cache->size; ++i) {
             for (p = util_ldap_cache->nodes[i],j=0; p != NULL; p = p->next,j++) {
 
                 n = (util_url_node_t *)p->payload;
 
-                t1 = apr_psprintf(pool, "%s (Searches)", n->url);
-                t2 = apr_psprintf(pool, "%s (Compares)", n->url);
-                t3 = apr_psprintf(pool, "%s (DNCompares)", n->url);
+                const char *escaped_url = ap_escape_html2(pool, n->url, 0);
+                t1 = apr_psprintf(pool, "%s (Searches)", escaped_url);
+                t2 = apr_psprintf(pool, "%s (Compares)", escaped_url);
+                t3 = apr_psprintf(pool, "%s (DNCompares)", escaped_url);
                 id1 = apr_psprintf(pool, argfmt, "srch", i, j);
                 id2 = apr_psprintf(pool, argfmt, "cmpr", i, j);
                 id3 = apr_psprintf(pool, argfmt, "dncp", i, j);
 
-                buf = apr_psprintf(pool, "%s\n\n"
-                                         "%s\n\n"
-                                         "%s\n\n"
-                                         "%s\n\n",
-                                         buf,
-                                         util_ald_cache_display_stats(r, n->search_cache, t1, id1),
-                                         util_ald_cache_display_stats(r, n->compare_cache, t2, id2),
-                                         util_ald_cache_display_stats(r, n->dn_compare_cache, t3, id3)
-                                  );
+                ap_rputs(util_ald_cache_display_stats(r, n->search_cache, t1, id1), r);
+                ap_rputs(util_ald_cache_display_stats(r, n->compare_cache, t2, id2), r);
+                ap_rputs(util_ald_cache_display_stats(r, n->dn_compare_cache, t3, id3), r);
             }
         }
         ap_rputs(buf, r);

@@ -1168,7 +1168,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         inflate_limit = ap_get_limit_req_body(f->r);
     }
 
-    if (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
+    while (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
         if (APR_BRIGADE_EMPTY(ctx->bb)) {
             rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
 
@@ -1177,6 +1177,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
                 }
                 return rv;
+            }
+            if (APR_BRIGADE_EMPTY(ctx->bb)) {
+                /* A lower filter must not make a blocking caller spin on
+                 * successful empty brigades. */
+                return APR_EAGAIN;
             }
         }
 

@@ -279,9 +279,20 @@ static ap_filter_t *add_any_filter_handle(ap_filter_rec_t *frec, void *ctx,
                                           ap_filter_t **p_filters,
                                           ap_filter_t **c_filters)
 {
-    apr_pool_t* p = r ? r->pool : c->pool;
-    ap_filter_t *f = apr_palloc(p, sizeof(*f));
+    apr_pool_t* p;
+    ap_filter_t *f;
     ap_filter_t **outf;
+
+    /* A connection-level filter remains linked after its request pool is
+     * destroyed.  Request-scoped insertion cannot provide that lifetime. */
+    if (r != NULL && frec->ftype >= AP_FTYPE_CONNECTION) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "request-scoped filter %s has connection-level lifetime",
+                      frec->name);
+        return NULL;
+    }
+    p = r ? r->pool : c->pool;
+    f = apr_palloc(p, sizeof(*f));
 
     if (frec->ftype < AP_FTYPE_PROTOCOL) {
         if (r) {

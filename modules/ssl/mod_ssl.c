@@ -420,6 +420,7 @@ int ssl_init_ssl_connection(conn_rec *c)
         ssl_log_ssl_error(APLOG_MARK, APLOG_ERR, server);
 
         c->aborted = 1;
+        SSL_free(ssl);
 
         return DECLINED; /* XXX */
     }

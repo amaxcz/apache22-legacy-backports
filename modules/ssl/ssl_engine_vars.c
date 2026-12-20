@@ -45,7 +45,7 @@ static char *ssl_var_lookup_ssl(apr_pool_t *p, conn_rec *c, char *var);
 static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var);
 static char *ssl_var_lookup_ssl_cert_dn(apr_pool_t *p, X509_NAME *xsname, char *var);
 static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm);
-static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm);
+static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_TIME *tm);
 static char *ssl_var_lookup_ssl_cert_serial(apr_pool_t *p, X509 *xs);
 static char *ssl_var_lookup_ssl_cert_chain(apr_pool_t *p, STACK_OF(X509) *sk, char *var);
 static char *ssl_var_lookup_ssl_cert_PEM(apr_pool_t *p, X509 *xs);
@@ -546,42 +546,23 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
     return result;
 }
 
-#define DIGIT2NUM(x) (((x)[0] - '0') * 10 + (x)[1] - '0')
-
 /* Return a string giving the number of days remaining until 'tm', or
  * "0" if this can't be determined. */
-static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
+static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_TIME *tm)
 {
-    apr_time_t then, now = apr_time_now();
-    apr_time_exp_t exp = {0};
-    long diff;
+    int days = 0;
+    int seconds = 0;
 
     /* Fail if the time isn't a valid ASN.1 UTCTIME; RFC3280 mandates
      * that the seconds digits are present even though ASN.1
      * doesn't. */
-    if (tm == NULL || tm->data == NULL || tm->length < 11 ||
-        !ASN1_UTCTIME_check(tm)) {
+    if (tm == NULL || !ASN1_TIME_check(tm) ||
+        !ASN1_TIME_diff(&days, &seconds, NULL, tm)) {
         return apr_pstrdup(p, "0");
     }
-
-    exp.tm_year = DIGIT2NUM(tm->data);
-    exp.tm_mon = DIGIT2NUM(tm->data + 2) - 1;
-    exp.tm_mday = DIGIT2NUM(tm->data + 4) + 1;
-    exp.tm_hour = DIGIT2NUM(tm->data + 6);
-    exp.tm_min = DIGIT2NUM(tm->data + 8);
-    exp.tm_sec = (tm->length >= 13 && tm->data[10] >= '0'
-                  && tm->data[10] <= '9')
-                 ? DIGIT2NUM(tm->data + 10) : 0;
-
-    if (exp.tm_year <= 50) exp.tm_year += 100;
-
-    if (apr_time_exp_gmt_get(&then, &exp) != APR_SUCCESS) {
-        return apr_pstrdup(p, "0");
-    }
-
-    diff = (long)((apr_time_sec(then) - apr_time_sec(now)) / (60*60*24));
-
-    return diff > 0 ? apr_ltoa(p, diff) : apr_pstrdup(p, "0");
+    /* ASN1_TIME_diff handles UTCTime and GeneralizedTime without manual
+     * field arithmetic.  days is the count of complete remaining days. */
+    return days > 0 ? apr_itoa(p, days) : apr_pstrdup(p, "0");
 }
 
 static char *ssl_var_lookup_ssl_cert_serial(apr_pool_t *p, X509 *xs)

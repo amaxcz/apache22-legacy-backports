@@ -830,51 +830,66 @@ static enum header_state get_header_line(char *buffer, int len, apr_file_t *map)
 static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
                           apr_file_t *map)
 {
-    char *endbody;
-    int bodylen;
-    int taglen;
+    apr_size_t taglen = strlen(tag);
+    apr_size_t capacity = *len;
+    apr_size_t actual = capacity;
+    apr_size_t i, marker = capacity;
+    apr_off_t file_start;
     apr_off_t pos;
+    apr_status_t rv;
 
-    taglen = strlen(tag);
-    *len -= taglen;
+    if (taglen == 0 || taglen >= capacity) {
+        return -1;
+    }
+    capacity -= taglen;
+
+    /* Save the absolute start offset; this routine returns it to the caller. */
+    file_start = 0;
+    if (apr_file_seek(map, APR_CUR, &file_start) != APR_SUCCESS) {
+        return -1;
+    }
 
     /* We are at the first character following a body:tag\n entry
      * Suck in the body, then backspace to the first char after the
      * closing tag entry.  If we fail to read, find the tag or back
      * up then we have a hosed file, so give up already
      */
-    if (apr_file_read(map, buffer, len) != APR_SUCCESS) {
+    rv = apr_file_read_full(map, buffer, capacity, &actual);
+    if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
         return -1;
     }
-
-    /* put a copy of the tag *after* the data read from the file
-     * so that strstr() will find something with no reliance on
-     * terminating '\0'
-     */
-    memcpy(buffer + *len, tag, taglen);
-    endbody = strstr(buffer, tag);
-    if (endbody == buffer + *len) {
-        return -1;
-    }
-    bodylen = endbody - buffer;
-    endbody += taglen;
-    /* Skip all the trailing cruft after the end tag to the next line */
-    while (*endbody) {
-        if (*endbody == '\n') {
-            ++endbody;
+    for (i = 0; i + taglen <= actual; ++i) {
+        if (memcmp(buffer + i, tag, taglen) == 0) {
+            marker = i;
             break;
         }
-        ++endbody;
+    }
+    if (marker == capacity) {
+        return -1;
     }
 
-    pos = -(apr_off_t)(*len - (endbody - buffer));
+    /* Rewind to immediately after the tag and skip the rest of its line. */
+    pos = (apr_off_t)(marker + taglen) - (apr_off_t)actual;
     if (apr_file_seek(map, APR_CUR, &pos) != APR_SUCCESS) {
         return -1;
     }
+    for (;;) {
+        char c;
+        apr_size_t n = 1;
+        rv = apr_file_read(map, &c, &n);
+        if (APR_STATUS_IS_EOF(rv)) {
+            break;
+        }
+        if (rv != APR_SUCCESS || n != 1) {
+            return -1;
+        }
+        if (c == '\n') {
+            break;
+        }
+    }
 
-    /* Give the caller back the actual body's file offset and length */
-    *len = bodylen;
-    return pos - (endbody - buffer);
+    *len = marker;
+    return file_start;
 }
 
 
