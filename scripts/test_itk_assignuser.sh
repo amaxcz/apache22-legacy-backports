@@ -67,7 +67,22 @@ CONF
   echo "[itk] checking AssignUserID $assigned_user:$assigned_group"
   active_conf=$conf
   active_pidfile=$pidfile
-  "$HTTPD" -f "$conf" -k start
+  error_log="$WORK/$assigned_user.error.log"
+  if ! "$HTTPD" -f "$conf" -t; then
+    echo "[itk] Apache rejected the AssignUserID test configuration:" >&2
+    cat "$error_log" >&2 2>/dev/null || true
+    exit 1
+  fi
+  if ! "$HTTPD" -f "$conf" -k start; then
+    echo "[itk] Apache failed to start for AssignUserID $assigned_user:$assigned_group:" >&2
+    cat "$error_log" >&2 2>/dev/null || true
+    exit 1
+  fi
+  if [ ! -s "$pidfile" ]; then
+    echo "[itk] Apache did not create its PID file for $assigned_user:$assigned_group" >&2
+    cat "$error_log" >&2 2>/dev/null || true
+    exit 1
+  fi
   active_pid=$(cat "$pidfile")
   python - "$PORT" "$expected_uid" "$expected_gid" <<'PY'
 import sys, time, urllib2
