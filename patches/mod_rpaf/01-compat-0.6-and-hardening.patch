@@ -262,3 +262,59 @@ Last-Update: 2026-12-14
 +++ b/mod_rpaf.c
 @@ -34,0 +35 @@
 +#include "apr_lib.h"
+--- a/mod_rpaf.c
++++ b/mod_rpaf.c
+@@ -294 +294 @@
+-            const char *host;
++            const char *host = NULL;
+@@ -295,0 +296,2 @@
++            /* X-Forwarded-Host is a comma-separated list of authorities, not
++             * an HTTP token: colons and IPv6 brackets are valid here. */
+@@ -297,6 +299,7 @@
+-                host = ap_get_token(r->pool, &hostvalue, 1);
+-                if (!host || !*host) {
+-                    return HTTP_BAD_REQUEST;
+-                }
+-                if (!*hostvalue) {
+-                    break;
++                const char *start = hostvalue;
++                const char *end = strchr(start, ',');
++                const char *trimmed_end;
++                char *item;
++
++                if (end == NULL) {
++                    end = start + strlen(start);
+@@ -304,2 +307,7 @@
+-                if (*hostvalue != ',') {
+-                    return HTTP_BAD_REQUEST;
++                while (start < end && (*start == ' ' || *start == '\t')) {
++                    ++start;
++                }
++                trimmed_end = end;
++                while (trimmed_end > start &&
++                       (trimmed_end[-1] == ' ' || trimmed_end[-1] == '\t')) {
++                    --trimmed_end;
+@@ -307,7 +315 @@
+-                ++hostvalue;
+-            }
+-
+-            /* Reject token syntax that ap_get_token() accepts but Host does not. */
+-            for (i = 0; host[i]; ++i) {
+-                if (apr_isspace((unsigned char)host[i]) || host[i] == '\"' ||
+-                    host[i] == '\'') {
++                if (trimmed_end == start) {
+@@ -315,0 +318,14 @@
++                item = apr_pstrndup(r->pool, start, trimmed_end - start);
++                for (i = 0; item[i]; ++i) {
++                    if ((unsigned char)item[i] < 0x20 ||
++                        (unsigned char)item[i] == 0x7f ||
++                        apr_isspace((unsigned char)item[i]) ||
++                        item[i] == '\"' || item[i] == '\'') {
++                        return HTTP_BAD_REQUEST;
++                    }
++                }
++                host = item;
++                if (*end == '\0') {
++                    break;
++                }
++                hostvalue = end + 1;

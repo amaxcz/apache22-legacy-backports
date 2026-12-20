@@ -80,4 +80,7 @@ PY
   fi
   rm -f "$pidfile"
   echo "[$mpm] request and stop passed"
+  if [ "$mpm" = itk ]; then
+    bash "$(dirname "$0")/test_itk_assignuser.sh" "$bin" "$MODULE_DIR" "$WORK/itk" "$((port + 10))"
+  fi
 done

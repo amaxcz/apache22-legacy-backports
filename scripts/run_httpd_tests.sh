@@ -95,6 +95,7 @@ if [ "$MODE" = package ]; then
   enable_test_module ssl
   enable_test_module headers
   enable_test_module version
+  enable_test_module substitute
 
   test_config_parse="${APACHE_TEST_PERL5LIB:?APACHE_TEST_PERL5LIB must point to the pinned Apache-Test library}/Apache/TestConfigParse.pm"
   test -r "$test_config_parse" || {
@@ -144,6 +145,58 @@ close $out or die "Cannot close $path: $!\n";
 PERL
   echo "Apache-Test will load enabled package DSOs before generated directives"
 fi
+
+# Apache-Test 1.43 predates the OpenSSL command-line parsing and digest
+# defaults needed by the pinned test suite on OpenSSL 1.1.1. Keep the fixture
+# generator compatible with the OpenSSL used to build this Apache binary.
+test_sslca=$(perl -MApache::TestSSLCA -e 'print $INC{"Apache/TestSSLCA.pm"}')
+test -r "$test_sslca" || {
+  echo "Cannot read Apache-Test SSL CA generator: $test_sslca" >&2
+  exit 1
+}
+perl - "$test_sslca" <<'PERL'
+use strict;
+use warnings;
+
+my $path = shift @ARGV or die "Apache-Test SSL CA generator path is missing\n";
+open my $in, '<', $path or die "Cannot read $path: $!\n";
+local $/;
+my $source = <$in>;
+close $in or die "Cannot close $path: $!\n";
+
+my $old_gendsa = 'openssl gendsa => "dsa-param $out";';
+my $new_gendsa = 'openssl gendsa => "$out dsa-param";';
+if (index($source, $old_gendsa) >= 0) {
+    my $count = () = $source =~ /\Q$old_gendsa\E/g;
+    die "Expected one legacy gendsa command in $path, found $count\n"
+        unless $count == 1;
+    $source =~ s/\Q$old_gendsa\E/$new_gendsa/;
+}
+elsif (index($source, $new_gendsa) < 0) {
+    die "Unrecognized Apache-Test gendsa command in $path\n";
+}
+
+my $old_digest = 'default_md       = md5          # which md to use.';
+my $new_digest = 'default_md       = sha256       # digest accepted by current OpenSSL.';
+if (index($source, $old_digest) >= 0) {
+    my $count = () = $source =~ /\Q$old_digest\E/g;
+    die "Expected one legacy CA digest setting in $path, found $count\n"
+        unless $count == 1;
+    $source =~ s/\Q$old_digest\E/$new_digest/;
+}
+elsif (index($source, $new_digest) < 0) {
+    # Apache-Test 1.43 sets $dgst to sha256 before writing the CA config.
+    # Accept that upstream form; it already emits the required digest.
+    die "Unrecognized Apache-Test CA digest setting in $path\n"
+        unless $source =~ /my\s+\$dgst\s*=\s*'sha256';/;
+}
+
+open my $out, '>', $path or die "Cannot write $path: $!\n";
+print {$out} $source or die "Cannot write $path: $!\n";
+close $out or die "Cannot close $path: $!\n";
+PERL
+echo "Apache-Test SSL fixtures use modern OpenSSL-compatible argument order and SHA-256"
+
 perl Makefile.PL -apxs "$APXS" 2>&1 | tee "$LOG_DIR/configure.log"
 make -j"$(nproc)" 2>&1 | tee "$LOG_DIR/build.log"
 

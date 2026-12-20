@@ -410,7 +410,7 @@ def _render_index_html(
         '<p>The patched Apache 2.2 source passes the complete pinned Apache-Test suite under every compiler and diagnostic profile used by the project. '
         'Each profile runs the same suite independently against its own Apache build; the suite is not reduced or replaced between profiles. '
         'The project-specific regression tests in <code>scripts/test_sanitizers.py</code> also run with each profile.</p>'
-        '<p>Sanitizer matrix (7 profiles, <strong>6,856 Apache-Test checks</strong> per profile):</p>'
+        '<p>Sanitizer matrix (7 profiles, <strong>6,871 Apache-Test checks</strong> per profile):</p>'
         '<ul>'
         '<li>GCC ASan/UBSan with LeakSanitizer, using <code>prefork</code></li>'
         '<li>GCC ASan/UBSan with LeakSanitizer, using <code>itk</code></li>'
@@ -429,7 +429,7 @@ def _render_index_html(
         '</ul>'
         '<p>Separately, the Wheezy and Precise workflows build and verify the actual packages in their target chroots with the legacy distribution toolchains. '
         'They check ABI and ELF properties, test configuration for all four packaged MPMs, exercise HTTP through each MPM, and run live shared-<code>mod_ssl</code> TLS, graceful-restart, and worker-recycling checks. '
-        'These package checks are not Apache-Test runs. '
+        'Each target chroot also runs the complete pinned Apache-Test suite against its installed prefork package and checks both effective UID/GID assignments under packaged ITK. '
         f'<a href="{html.escape(apache_test_docs_url, quote=True)}">Apache-Test harness notes</a></p>'
     )
 

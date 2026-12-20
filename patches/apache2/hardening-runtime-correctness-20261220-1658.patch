@@ -1,0 +1,364 @@
+Description: Fix audited Apache runtime and ABI defects
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-20
+
+Correct confirmed defects found in the 2026-12-20 code audit. Preserve the
+Apache 2.2 public ABI while fixing proxy, cache, LDAP, and gzip-filter paths.
+
+diff --git a/include/util_ldap.h b/include/util_ldap.h
+index 140f9ea..f558f6d 100644
+--- a/include/util_ldap.h
++++ b/include/util_ldap.h
+@@ -119,7 +119,6 @@ typedef struct util_ldap_connection_t {
+ /* LDAP cache state information */ 
+ typedef struct util_ldap_state_t {
+     apr_pool_t *pool;
+-    apr_status_t init_status;           /* pool from which this state is allocated */
+ #if APR_HAS_THREADS
+     apr_thread_mutex_t *mutex;          /* mutex lock for the connection list */
+ #endif
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index 03d8267..202af7d 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -530,7 +530,8 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+                                                 &cache_module);
+ 
+     if (cache && cache->provider_name &&
+-        !strcmp(cache->provider_name, "mem")) {
++        (!strcmp(cache->provider_name, "mem") ||
++         !strcmp(cache->provider_name, "fd"))) {
+         recall_info = APR_RETRIEVE_OPTIONAL_FN(ap_mem_cache_recall_info);
+         if (recall_info == NULL ||
+             recall_info(h, &info_snapshot) != APR_SUCCESS) {
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 0d14b59..0c3174e 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -1250,7 +1250,7 @@ static const char
+     int val;
+     if (!parse_cache_positive_int(arg, &val))
+         return "CacheDirLevels value must be an integer greater than 0";
+-    if (val * conf->dirlength > CACHEFILE_LEN)
++    if (val > CACHEFILE_LEN / conf->dirlength)
+         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
+     conf->dirlevels = val;
+     return NULL;
+@@ -1263,7 +1263,7 @@ static const char
+     int val;
+     if (!parse_cache_positive_int(arg, &val))
+         return "CacheDirLength value must be an integer greater than 0";
+-    if (val * conf->dirlevels > CACHEFILE_LEN)
++    if (val > CACHEFILE_LEN / conf->dirlevels)
+         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
+ 
+     conf->dirlength = val;
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 0c36c19..e810bad 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -43,6 +43,7 @@
+ #include "apr_general.h"
+ #include "util_filter.h"
+ #include "apr_buckets.h"
++#include <stdlib.h>
+ #include <limits.h>
+ #include "http_request.h"
+ #define APR_WANT_STRFUNC
+@@ -546,12 +547,19 @@ static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
+                                                apr_bucket_brigade *source)
+ {
+     apr_bucket_brigade *saved = NULL;
++    apr_bucket_brigade *old = ctx->bb;
++    apr_bucket_brigade *original = source;
+     apr_status_t rv;
+ 
+     rv = ap_save_brigade(f, &saved, &source, f->r->pool);
++    if (original == old) {
++        ctx->bb = NULL;
++    }
+     apr_brigade_destroy(source);
+     if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
+-        apr_brigade_destroy(saved);
++        if (saved != NULL) {
++            apr_brigade_destroy(saved);
++        }
+         return rv;
+     }
+     if (rv == APR_ENOTIMPL) {
+@@ -579,7 +587,7 @@ static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
+             if (len) {
+                 memcpy(copy, data, len);
+             }
+-            heap = apr_bucket_heap_create(copy, len, apr_bucket_free,
++            heap = apr_bucket_heap_create(copy, len, free,
+                                           f->c->bucket_alloc);
+             if (heap == NULL) {
+                 free(copy);
+@@ -592,6 +600,9 @@ static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
+             e = heap;
+         }
+     }
++    if (old != NULL && old != original) {
++        apr_brigade_destroy(old);
++    }
+     ctx->bb = saved;
+     return APR_SUCCESS;
+ }
+@@ -1170,8 +1181,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         }
+ 
+         for (bkt = APR_BRIGADE_FIRST(ctx->bb);
+-             bkt != APR_BRIGADE_SENTINEL(ctx->bb);
+-             bkt = APR_BUCKET_NEXT(bkt))
++             bkt != APR_BRIGADE_SENTINEL(ctx->bb); )
+         {
+             const char *data;
+             apr_size_t len;
+@@ -1189,8 +1199,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+ 
+             if (ctx->input_stream_end) {
+                 if (APR_BUCKET_IS_FLUSH(bkt)) {
++                    apr_bucket *next = APR_BUCKET_NEXT(bkt);
+                     APR_BUCKET_REMOVE(bkt);
+                     APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
++                    bkt = next;
+                     continue;
+                 }
+                 rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
+@@ -1217,6 +1229,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                     }
+                     break;
+                 }
++                bkt = APR_BUCKET_NEXT(bkt);
+                 continue;
+             }
+ 
+@@ -1436,9 +1449,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                     }
+                     break;
+                 }
++                bkt = APR_BUCKET_NEXT(bkt);
+                 continue;
+             }
+ 
++            bkt = APR_BUCKET_NEXT(bkt);
+         }
+         if (!keep_input) {
+             apr_brigade_cleanup(ctx->bb);
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 11569b7..a28e181 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -2068,38 +2068,34 @@ static void *util_ldap_create_config(apr_pool_t *p, server_rec *s)
+     util_ldap_state_t *st =
+         (util_ldap_state_t *)apr_pcalloc(p, sizeof(util_ldap_state_t));
+ 
++    st->cache_bytes = 500000;
++    st->search_cache_ttl = 600000000;
++    st->search_cache_size = 1024;
++    st->compare_cache_ttl = 600000000;
++    st->compare_cache_size = 1024;
++    st->global_certs = apr_array_make(p, 10, sizeof(apr_ldap_opt_tls_cert_t));
++    st->client_certs = apr_array_make(p, 10, sizeof(apr_ldap_opt_tls_cert_t));
++    st->secure = APR_LDAP_NONE;
++    st->secure_set = 0;
++    st->connectionTimeout = 10;
++    st->verify_svr_cert = 1;
++
+     /* Create a per vhost pool for mod_ldap to use, serialized with 
+      * st->mutex (also one per vhost) 
+      */
+-    st->init_status = apr_pool_create(&st->pool, p);
+-    if (st->init_status != APR_SUCCESS) {
++    if (apr_pool_create(&st->pool, p) != APR_SUCCESS) {
+         st->pool = NULL;
+         return st;
+     }
+ #if APR_HAS_THREADS
+-    st->init_status = apr_thread_mutex_create(&st->mutex,
+-                                              APR_THREAD_MUTEX_DEFAULT,
+-                                              st->pool);
+-    if (st->init_status != APR_SUCCESS) {
++    if (apr_thread_mutex_create(&st->mutex, APR_THREAD_MUTEX_DEFAULT,
++                                st->pool) != APR_SUCCESS) {
+         st->mutex = NULL;
+         return st;
+     }
+ #endif
+-
+-    st->cache_bytes = 500000;
+-    st->search_cache_ttl = 600000000;
+-    st->search_cache_size = 1024;
+-    st->compare_cache_ttl = 600000000;
+-    st->compare_cache_size = 1024;
+     st->connections = NULL;
+     st->ssl_supported = 0;
+-    st->global_certs = apr_array_make(p, 10, sizeof(apr_ldap_opt_tls_cert_t));
+-    st->client_certs = apr_array_make(p, 10, sizeof(apr_ldap_opt_tls_cert_t));
+-    st->secure = APR_LDAP_NONE;
+-    st->secure_set = 0;
+-    st->connectionTimeout = 10;
+-    st->verify_svr_cert = 1;
+-
+     return st;
+ }
+ 
+@@ -2114,7 +2110,6 @@ static void *util_ldap_merge_config(apr_pool_t *p, void *basev,
+     util_ldap_state_t *overrides = (util_ldap_state_t *) overridesv;
+ 
+     st->pool = overrides->pool;
+-    st->init_status = overrides->init_status;
+ #if APR_HAS_THREADS
+     st->mutex = overrides->mutex;
+ #endif
+@@ -2185,13 +2180,31 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
+     apr_ldap_err_t *result_err = NULL;
+     int rc;
+ 
+-    if (st == NULL || st->init_status != APR_SUCCESS || st->pool == NULL) {
++    if (st == NULL || st->pool == NULL
++#if APR_HAS_THREADS
++        || st->mutex == NULL
++#endif
++       ) {
+         ap_log_error(APLOG_MARK, APLOG_ERR,
+-                     st ? st->init_status : APR_EGENERAL, s,
++                     APR_EGENERAL, s,
+                      "LDAP: module configuration initialization failed");
+         return DONE;
+     }
+ 
++    for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
++        st_vhost = (util_ldap_state_t *)
++            ap_get_module_config(s_vhost->module_config, &ldap_module);
++        if (st_vhost == NULL || st_vhost->pool == NULL
++#if APR_HAS_THREADS
++            || st_vhost->mutex == NULL
++#endif
++           ) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, APR_EGENERAL, s_vhost,
++                         "LDAP: module configuration initialization failed");
++            return DONE;
++        }
++    }
++
+     /* util_ldap_post_config() will be called twice. Don't bother
+      * going through all of the initialization on the first call
+      * because it will just be thrown away.*/
+diff --git a/modules/ldap/util_ldap_cache_mgr.c b/modules/ldap/util_ldap_cache_mgr.c
+index 71f9a86..65ca5b7 100644
+--- a/modules/ldap/util_ldap_cache_mgr.c
++++ b/modules/ldap/util_ldap_cache_mgr.c
+@@ -262,6 +262,12 @@ util_url_node_t *util_ald_create_caches(util_ldap_state_t *st, const char *url)
+ 
+     }
+ 
++    if (newcurl == NULL) {
++        util_ald_destroy_cache(search_cache);
++        util_ald_destroy_cache(compare_cache);
++        util_ald_destroy_cache(dn_compare_cache);
++    }
++
+     return newcurl;
+ }
+ 
+diff --git a/modules/proxy/ajp_msg.c b/modules/proxy/ajp_msg.c
+index ba84545..6efbe72 100644
+--- a/modules/proxy/ajp_msg.c
++++ b/modules/proxy/ajp_msg.c
+@@ -575,17 +575,22 @@ apr_status_t ajp_msg_create(apr_pool_t *pool, apr_size_t size, ajp_msg_t **rmsg)
+  */
+ apr_status_t ajp_msg_copy(ajp_msg_t *smsg, ajp_msg_t *dmsg)
+ {
++    if (smsg == NULL) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
++                     "ajp_msg_copy(): source msg is null");
++        return AJP_EINVAL;
++    }
+     if (dmsg == NULL) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                      "ajp_msg_copy(): destination msg is null");
+         return AJP_EINVAL;
+     }
+ 
+-    if (smsg->len > smsg->max_size) {
++    if (smsg->len > smsg->max_size || smsg->len > dmsg->max_size) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                      "ajp_msg_copy(): destination buffer too "
+                      "small %" APR_SIZE_T_FMT ", max size is %" APR_SIZE_T_FMT,
+-                     smsg->len, smsg->max_size);
++                     smsg->len, dmsg->max_size);
+         return  AJP_ETOSMALL;
+     }
+ 
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index 270ab43..16c906e 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -480,6 +480,18 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
+                     if (status != APR_SUCCESS) {
+                         ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
+                                      r->server, "request body read failed");
++                        if (status == AP_FILTER_ERROR) {
++                            rv = AP_FILTER_ERROR;
++                        }
++                        else if (APR_STATUS_IS_TIMEUP(status)) {
++                            rv = HTTP_REQUEST_TIME_OUT;
++                        }
++                        else if (status == APR_ENOSPC) {
++                            rv = HTTP_REQUEST_ENTITY_TOO_LARGE;
++                        }
++                        else {
++                            rv = HTTP_BAD_REQUEST;
++                        }
+                         output_failed = 1;
+                         break;
+                     }
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index bf0fccc..9fb213b 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -88,8 +88,11 @@ static char *ftp_escape_globbingchars(apr_pool_t *p, const char *path)
+ static int ftp_check_globbingchars(const char *path)
+ {
+     for ( ; *path; ++path) {
+-        if (*path == '\\')
++        if (*path == '\\') {
+         ++path;
++            if (*path == '\0')
++                break;
++        }
+         if (*path != '\0' && strchr(FTP_GLOBBING_CHARS, *path) != NULL)
+             return TRUE;
+     }
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index 69d57d7..a9ff025 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -1311,7 +1311,6 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
+ {
+     int len;
+     char *value, *end;
+-    char field[MAX_STRING_LEN];
+     int saw_headers = 0;
+     void *sconf = r->server->module_config;
+     proxy_server_conf *psc;
+@@ -1408,15 +1407,6 @@ static void ap_proxy_read_headers(request_rec *r, request_rec *rr,
+         process_proxy_header(r, dconf, buffer, value) ;
+         saw_headers = 1;
+ 
+-        /* the header was too long; at the least we should skip extra data */
+-        if (len >= size - 1) {
+-            while ((len = ap_getline(field, MAX_STRING_LEN, rr, 1))
+-                    >= MAX_STRING_LEN - 1) {
+-                /* soak up the extra data */
+-            }
+-            if (len <= 0) /* time to exit the larger loop as well */
+-                break;
+-        }
+     }
+     if (len < 0) {
+         ap_log_error(APLOG_MARK, APLOG_WARNING, 0, r->server,

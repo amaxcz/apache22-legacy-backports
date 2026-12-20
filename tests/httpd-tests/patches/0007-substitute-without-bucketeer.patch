@@ -1,0 +1,44 @@
+Description: Keep substitute coverage when mod_bucketeer is unavailable
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-20
+
+Run mod_substitute parser cases without the optional test-only bucketeer
+filter. Retain its control-character cases when the helper module exists,
+and use plain SUBSTITUTE filtering otherwise.
+
+--- a/t/modules/substitute.t
++++ b/t/modules/substitute.t
+@@ -44,10 +44,13 @@
+ 
+ my @bad_rules = ('s/', 's/foo/bar/x');
+ 
++unless (have_module('mod_bucketeer')) {
++    @test_cases = grep { $_->[0] !~ /[\x02\x06\x10]/ } @test_cases;
++}
++
+ plan tests => scalar @test_cases + scalar @bad_rules + 1,
+               need need_lwp,
+-              need_module('mod_substitute'),
+-              need_module('mod_bucketeer');
++              need_module('mod_substitute');
+ 
+ foreach my $t (@test_cases) {
+     my ($content, @rules) = @{$t};
+@@ -89,6 +92,7 @@
+ }
+ 
+ write_htaccess('s/foo/');
++write_testfile('foo');
+ my $empty_response = GET('/modules/substitute/test.txt');
+ ok($empty_response->code == 200 && $empty_response->content eq '');
+ 
+@@ -107,6 +111,7 @@
+     my $file = File::Spec->catfile(Apache::Test::vars('serverroot'), 'htdocs',
+                                    'modules', 'substitute', '.htaccess');
+     my $content = "SetOutputFilter BUCKETEER;SUBSTITUTE\n";
++    $content = "SetOutputFilter SUBSTITUTE\n" unless have_module('mod_bucketeer');
+     $content .= "Substitute $_\n" for @rules;
+     t_write_file($file, $content);
+     print "$content<===\n" if $debug;

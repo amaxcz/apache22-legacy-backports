@@ -40,8 +40,28 @@ else
     echo "::error::Could not resolve sanitizer-check.yml workflow ID." >&2
     exit 1
   fi
-  sanitizer=$(gh run list -R "$repo" --workflow="$sanitizer_workflow_id" --branch main \
-    --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  sanitizer=
+  sanitizer_runs=$(gh run list -R "$repo" --workflow="$sanitizer_workflow_id" \
+    --branch main --commit "$revision" --limit 100 --json databaseId,headSha,headBranch,conclusion \
+    --jq '.[] | select(.headSha == "'"$revision"'" and .headBranch == "main" and .conclusion == "success") | .databaseId')
+  while IFS= read -r candidate; do
+    [[ "$candidate" =~ ^[0-9]+$ ]] || continue
+    jobs=$(gh api --paginate "repos/$repo/actions/runs/$candidate/jobs" \
+      --jq '.jobs[] | [.name, .conclusion] | @tsv')
+    matrix_ok=true
+    for profile in gcc-asan-ubsan clang-asan-ubsan clang-asan-ubsan-worker \
+      clang-asan-ubsan-event clang-tsan-worker clang-tsan-event gcc-asan-ubsan-itk; do
+      expected_job="sanitizers ($profile)"
+      if ! printf '%s\n' "$jobs" | grep -Fxq "$expected_job$(printf '\t')success"; then
+        matrix_ok=false
+        break
+      fi
+    done
+    if [[ "$matrix_ok" == true ]]; then
+      sanitizer=$candidate
+      break
+    fi
+  done <<< "$sanitizer_runs"
   if [[ -z "$sanitizer" && "$allow_release_fallback" != true && "$allow_missing_sanitizer" != true ]]; then
     echo "::error::No successful sanitizer run for this revision." >&2
     exit 1
@@ -185,6 +205,19 @@ release_fallback() {
   echo "Using checksum-verified release $tag for $suite at $fallback_revision."
 }
 
+release_fallback_pair() {
+  rm -rf debs/wheezy debs/precise debs/wheezy.run-id debs/precise.run-id
+  if ! release_fallback wheezy || ! release_fallback precise; then
+    rm -rf debs/wheezy debs/precise debs/wheezy.run-id debs/precise.run-id
+    return 1
+  fi
+}
+
+if [[ "${WHEEZY_RUN:-}" == release:* && "${PRECISE_RUN:-}" == release:* ]]; then
+  release_fallback_pair
+  exit 0
+fi
+
 for suite in wheezy precise; do
   workflow="build-$suite.yml"
   workflow_id=$(gh workflow list --all --json id,path \
@@ -198,8 +231,8 @@ for suite in wheezy precise; do
     precise) run="${PRECISE_RUN:-}";;
   esac
   if [[ "$run" == release:* ]]; then
-    release_fallback "$suite"
-    continue
+    echo "::error::Release fallback must select Wheezy and Precise as a pair." >&2
+    exit 1
   fi
   if [[ ( -n "$sanitizer" || "$allow_missing_sanitizer" == true ) && -z "$run" ]]; then
     run=$(gh run list -R "$repo" --workflow="$workflow_id" --branch main \
@@ -207,8 +240,8 @@ for suite in wheezy precise; do
   fi
   if [[ -z "$run" ]]; then
     if [[ "$allow_release_fallback" == true ]]; then
-      release_fallback "$suite"
-      continue
+      release_fallback_pair
+      exit 0
     fi
     echo "::error::Missing successful build run for $workflow." >&2
     exit 1
@@ -234,8 +267,8 @@ for suite in wheezy precise; do
     continue
   fi
   if [[ "$allow_release_fallback" == true ]]; then
-    release_fallback "$suite"
-    continue
+    release_fallback_pair
+    exit 0
   fi
   echo "::error::Could not download the verified artifact for run $run." >&2
   exit 1

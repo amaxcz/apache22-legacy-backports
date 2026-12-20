@@ -4,6 +4,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 
 ## History
 
+- [2026-12-20](#2026-12-20)
 - [2026-12-18](#2026-12-18)
 - [2026-12-17](#2026-12-17)
 - [2026-12-16](#2026-12-16)
@@ -12,6 +13,17 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - [2026-12-12](#2026-12-12)
 - [2026-12-11](#2026-12-11)
 - [2026-12-10](#2026-12-10)
+
+## 2026-12-20
+
+### Runtime and release checks
+
+- Restored the published `util_ldap_state_t` layout and checked initialization of the main server and virtual-host LDAP state.
+- Fixed a trailing escape read in FTP path scanning, gzip input bucket handling and allocator cleanup, AJP error status propagation, and proxy response-header handling.
+- Synchronized freshness metadata reads for the `fd` cache provider, bounded disk-cache directory settings, and checked AJP message copy capacity.
+- Required all seven sanitizer matrix jobs for the release gate and selected Wheezy and Precise fallback packages as one revision-matched pair.
+- Fixed confirmed disk-cache publication failures, synchronized LDAP status snapshots, bounded type-map body parsing, AJP retry state, TLS shutdown handling, authentication alias validation, RewriteMap random selection, blocking filter progress, event-MPM cleanup order, DAV token and PUT errors, balancer route boundaries, SSL object cleanup, and echo brigade lifetime.
+- Added packaged ITK checks for both `AssignUserID` credential pairs and made Debian ITK overlay application reject fuzz.
 
 ## 2026-12-18
 

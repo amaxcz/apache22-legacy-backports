@@ -17,6 +17,7 @@ TESTS_DIR=/build/httpd-tests
 APACHE_TEST_LIB=/build/apache-test-src/Apache-Test-1.43/lib
 ARTIFACT_DIR="/build/test-artifacts/$SUITE"
 OPENSSL=/opt/openssl-static/bin/openssl
+PACKAGE_DIST=${APACHE_PACKAGE_DIST:-/build/dist}
 
 echo "=== Install Apache-Test runtime prerequisites inside $SUITE chroot ==="
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -25,9 +26,9 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 
 echo "=== Install the matching prefork development package for apxs ==="
 shopt -s nullglob
-dev_packages=(/build/dist/apache2/apache2-prefork-dev_*.deb)
+dev_packages=("$PACKAGE_DIST"/apache2/apache2-prefork-dev_*.deb)
 if [ "${#dev_packages[@]}" -ne 1 ]; then
-  echo "Expected one apache2-prefork-dev package, found ${#dev_packages[@]}" >&2
+  echo "Expected one apache2-prefork-dev package in $PACKAGE_DIST, found ${#dev_packages[@]}" >&2
   exit 1
 fi
 dpkg -i "${dev_packages[0]}"

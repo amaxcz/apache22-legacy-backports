@@ -275,6 +275,7 @@ jobs:
 
   # The required sanitizer matrix runs the complete Apache-Test suite against every build.
   sanitizers:
+    name: sanitizers (${{ matrix.name }})
     # Manual profiling/full-stack selections are standalone. Run the matrix on
     # push/PR or a manual run without another profile selection.
     # Apache-Test is part of every selected lane.
@@ -295,30 +296,37 @@ jobs:
       matrix:
         include:
           - id: gcc-asan-ubsan
+            name: gcc-asan-ubsan
             cc: gcc
             mpm: prefork
             san_flags: -fsanitize=address,undefined
           - id: clang-asan-ubsan
+            name: clang-asan-ubsan
             cc: clang
             mpm: prefork
             san_flags: -fsanitize=address,undefined
           - id: clang-asan-ubsan-worker
+            name: clang-asan-ubsan-worker
             cc: clang
             mpm: worker
             san_flags: -fsanitize=address,undefined
           - id: clang-asan-ubsan-event
+            name: clang-asan-ubsan-event
             cc: clang
             mpm: event
             san_flags: -fsanitize=address,undefined
           - id: clang-tsan-worker
+            name: clang-tsan-worker
             cc: clang
             mpm: worker
             san_flags: -fsanitize=thread
           - id: clang-tsan-event
+            name: clang-tsan-event
             cc: clang
             mpm: event
             san_flags: -fsanitize=thread
           - id: gcc-asan-ubsan-itk
+            name: gcc-asan-ubsan-itk
             cc: gcc
             mpm: itk
             san_flags: -fsanitize=address,undefined
@@ -405,7 +413,7 @@ jobs:
             cp server/mpm/prefork/* server/mpm/experimental/itk/
             mv server/mpm/experimental/itk/prefork.c server/mpm/experimental/itk/itk.c
             tail -n +2 /tmp/itk-debian/debian/mpm-itk/patches/series | while IFS= read -r p; do
-              patch --batch --forward -p1 < "/tmp/itk-debian/debian/mpm-itk/patches/$p"
+              patch --batch --forward --fuzz=0 -p1 < "/tmp/itk-debian/debian/mpm-itk/patches/$p"
             done
             autoheader
             autoconf

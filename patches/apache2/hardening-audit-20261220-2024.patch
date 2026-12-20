@@ -1,0 +1,636 @@
+Description: Fix confirmed cache, filter, proxy, LDAP, TLS, DAV, and lifetime defects from the 2026-12-20 audit
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-20
+
+diff --git a/modules/aaa/mod_authn_alias.c b/modules/aaa/mod_authn_alias.c
+index a3a3594..e669fd3 100644
+--- a/modules/aaa/mod_authn_alias.c
++++ b/modules/aaa/mod_authn_alias.c
+@@ -68 +68,4 @@ static authn_status authn_alias_check_password(request_rec *r, const char *user,
+-            ret = prvdraliasrec->provider->check_password(r,user,password);
++            if (prvdraliasrec->provider &&
++                prvdraliasrec->provider->check_password) {
++                ret = prvdraliasrec->provider->check_password(r,user,password);
++            }
+@@ -100 +103,4 @@ static authn_status authn_alias_get_realm_hash(request_rec *r, const char *user,
+-            ret = prvdraliasrec->provider->get_realm_hash(r,user,realm,rethash);
++            if (prvdraliasrec->provider &&
++                prvdraliasrec->provider->get_realm_hash) {
++                ret = prvdraliasrec->provider->get_realm_hash(r,user,realm,rethash);
++            }
+@@ -175,0 +182,7 @@ static const char *authaliassection(cmd_parms *cmd, void *mconfig, const char *a
++    provider = ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_name, "0");
++    if (!provider || (!provider->check_password && !provider->get_realm_hash)) {
++        return apr_psprintf(cmd->pool,
++                            "Unknown or incomplete authentication provider '%s'.",
++                            provider_name);
++    }
++
+@@ -191,2 +203,0 @@ static const char *authaliassection(cmd_parms *cmd, void *mconfig, const char *a
+-        provider = ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_name, "0");
+-
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 0c3174e..6921465 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -1100,2 +1100,3 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
+-            /* No temporary body file was created.  Preserve any complete
+-             * cache entry that may still be associated with these paths. */
++            /* The new headers have already been published.  Without the
++             * matching body, neither generation is safe to serve. */
++            file_cache_errorcleanup(dobj, r);
+@@ -1115,6 +1116,3 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
+-            /* An upstream error ends this body write.  Discard only the
+-             * temporary body being written; the published cache entry is
+-             * still a complete object and must remain available. */
+-            if (dobj->tfd) {
+-                file_cache_temp_errorcleanup(&dobj->tfd, dobj, r);
+-            }
++            /* Headers were published before the body, so discard the
++             * incomplete generation and its metadata. */
++            file_cache_errorcleanup(dobj, r);
+diff --git a/modules/dav/main/mod_dav.c b/modules/dav/main/mod_dav.c
+index aa30081..dfd9279 100644
+--- a/modules/dav/main/mod_dav.c
++++ b/modules/dav/main/mod_dav.c
+@@ -1073,0 +1074 @@ static int dav_method_put(request_rec *r)
++                    seen_eos = 1;
+@@ -3009 +3010 @@ static int dav_method_copymove(request_rec *r, int is_move)
+-                             "source parent collection.",
++                             "destination or its parent collection.",
+@@ -3018 +3019 @@ static int dav_method_copymove(request_rec *r, int is_move)
+-                             "destination or its parent collection.",
++                             "source parent collection.",
+@@ -3257 +3258 @@ static int dav_method_unlock(request_rec *r)
+-    if (locktoken_txt[0] != '<') {
++    if (locktoken_txt[0] != '<' || locktoken_txt[1] == '\0') {
+@@ -3263 +3264 @@ static int dav_method_unlock(request_rec *r)
+-    if (locktoken_txt[strlen(locktoken_txt) - 1] != '>') {
++    if (*locktoken_txt == '\0' || locktoken_txt[strlen(locktoken_txt) - 1] != '>') {
+diff --git a/modules/echo/mod_echo.c b/modules/echo/mod_echo.c
+index ddbe972..cfaaf84 100644
+--- a/modules/echo/mod_echo.c
++++ b/modules/echo/mod_echo.c
+@@ -61,0 +62 @@ static int process_echo_connection(conn_rec *c)
++    bb = apr_brigade_create(c->pool, c->bucket_alloc);
+@@ -63 +64 @@ static int process_echo_connection(conn_rec *c)
+-        bb = apr_brigade_create(c->pool, c->bucket_alloc);
++        apr_brigade_cleanup(bb);
+@@ -69 +69,0 @@ static int process_echo_connection(conn_rec *c)
+-            apr_brigade_destroy(bb);
+@@ -80,0 +81,2 @@ static int process_echo_connection(conn_rec *c)
++    apr_brigade_destroy(bb);
++
+diff --git a/modules/filters/mod_charset_lite.c b/modules/filters/mod_charset_lite.c
+index 1bf974c..8b5358d 100644
+--- a/modules/filters/mod_charset_lite.c
++++ b/modules/filters/mod_charset_lite.c
+@@ -1090,0 +1091 @@ static int xlate_in_filter(ap_filter_t *f, apr_bucket_brigade *bb,
++retry_input:
+@@ -1132,0 +1134,12 @@ static int xlate_in_filter(ap_filter_t *f, apr_bucket_brigade *bb,
++        if (buffer_size == INPUT_XLATE_BUF_SIZE && !hit_eos &&
++            block == APR_BLOCK_READ && APR_BRIGADE_EMPTY(bb) &&
++            APR_BRIGADE_EMPTY(ctx->bb)) {
++            rv = ap_get_brigade(f->next, bb, mode, block, readbytes);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
++            if (APR_BRIGADE_EMPTY(bb)) {
++                return APR_EAGAIN;
++            }
++            goto retry_input;
++        }
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index e810bad..5dd725c 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -1171 +1171 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+-    if (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
++    while (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
+@@ -1180,0 +1181,5 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
++            if (APR_BRIGADE_EMPTY(ctx->bb)) {
++                /* A lower filter must not make a blocking caller spin on
++                 * successful empty brigades. */
++                return APR_EAGAIN;
++            }
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index a28e181..ead630e 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -2355,0 +2356,10 @@ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
++        /* Do not let request paths use a process-shared cache without its
++         * child-process mutex.  Each server config is process-local. */
++        st->util_ldap_cache_lock = NULL;
++        st->util_ldap_cache = NULL;
++        for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
++            st_vhost = ap_get_module_config(s_vhost->module_config,
++                                            &ldap_module);
++            st_vhost->util_ldap_cache_lock = NULL;
++            st_vhost->util_ldap_cache = NULL;
++        }
+diff --git a/modules/ldap/util_ldap_cache_mgr.c b/modules/ldap/util_ldap_cache_mgr.c
+index 65ca5b7..30d4ec2 100644
+--- a/modules/ldap/util_ldap_cache_mgr.c
++++ b/modules/ldap/util_ldap_cache_mgr.c
+@@ -36,0 +37 @@
++#include <limits.h>
+@@ -604,0 +606,187 @@ char *util_ald_cache_display_stats(request_rec *r, util_ald_cache_t *cache, char
++static int ldap_parse_cache_index(const char *args, char cachetype[5],
++                                  unsigned long *id, unsigned long *off)
++{
++    const char *p = args;
++    const char *start;
++    unsigned long value;
++    unsigned int digits;
++
++    if (strncmp(p, "cache=", 6) != 0) {
++        return 0;
++    }
++    p += 6;
++    start = p;
++    while (*p && *p != '&') {
++        ++p;
++    }
++    if (*p != '&' || p == start || p - start > 4) {
++        return 0;
++    }
++    memcpy(cachetype, start, p - start);
++    cachetype[p - start] = '\0';
++    if (strncmp(p, "&id=", 4) != 0) {
++        return 0;
++    }
++    p += 4;
++    value = 0;
++    digits = 0;
++    while (*p >= '0' && *p <= '9') {
++        unsigned int digit = *p++ - '0';
++        if (value > (ULONG_MAX - digit) / 10) {
++            return 0;
++        }
++        value = value * 10 + digit;
++        ++digits;
++    }
++    if (!digits || strncmp(p, "&off=", 5) != 0) {
++        return 0;
++    }
++    *id = value;
++    p += 5;
++    value = 0;
++    digits = 0;
++    while (*p >= '0' && *p <= '9') {
++        unsigned int digit = *p++ - '0';
++        if (value > (ULONG_MAX - digit) / 10) {
++            return 0;
++        }
++        value = value * 10 + digit;
++        ++digits;
++    }
++    if (!digits || *p != '\0') {
++        return 0;
++    }
++    *off = value;
++    return 1;
++}
++
++/* Copy a cache while its caller holds util_ldap_cache_lock.  The display
++ * callbacks can then write the response after the shared cache is unlocked. */
++static util_ald_cache_t *ldap_cache_snapshot(apr_pool_t *pool,
++                                             util_ald_cache_t *source)
++{
++    util_ald_cache_t *copy;
++    unsigned long i;
++
++    if (source == NULL) {
++        return NULL;
++    }
++    if (source->size > APR_SIZE_MAX / sizeof(*copy->nodes)) {
++        return NULL;
++    }
++    copy = apr_pmemdup(pool, source, sizeof(*copy));
++    if (copy == NULL) {
++        return NULL;
++    }
++#if APR_HAS_SHARED_MEMORY
++    copy->shm_addr = NULL;
++    copy->rmm_addr = NULL;
++#endif
++    copy->nodes = apr_pcalloc(pool, copy->size * sizeof(*copy->nodes));
++    if (copy->nodes == NULL) {
++        return NULL;
++    }
++
++    for (i = 0; i < source->size; ++i) {
++        util_cache_node_t **tail = &copy->nodes[i];
++        util_cache_node_t *node;
++        for (node = source->nodes[i]; node != NULL; node = node->next) {
++            util_cache_node_t *snapshot_node = apr_pcalloc(pool,
++                                                            sizeof(*snapshot_node));
++            if (snapshot_node == NULL) {
++                return NULL;
++            }
++            snapshot_node->add_time = node->add_time;
++            if (source->display == util_ldap_url_node_display) {
++                util_url_node_t *url = node->payload;
++                util_url_node_t *snapshot_url;
++                if (url == NULL) {
++                    return NULL;
++                }
++                snapshot_url = apr_pcalloc(pool,
++                                                    sizeof(*snapshot_url));
++                if (snapshot_url == NULL || url->url == NULL) {
++                    return NULL;
++                }
++                snapshot_url->url = apr_pstrdup(pool, url->url);
++                snapshot_url->search_cache = ldap_cache_snapshot(
++                                                    pool, url->search_cache);
++                snapshot_url->compare_cache = ldap_cache_snapshot(
++                                                    pool, url->compare_cache);
++                snapshot_url->dn_compare_cache = ldap_cache_snapshot(
++                                                    pool, url->dn_compare_cache);
++                if (snapshot_url->url == NULL ||
++                    (url->search_cache && !snapshot_url->search_cache) ||
++                    (url->compare_cache && !snapshot_url->compare_cache) ||
++                    (url->dn_compare_cache && !snapshot_url->dn_compare_cache)) {
++                    return NULL;
++                }
++                snapshot_node->payload = snapshot_url;
++            }
++            else if (source->display == util_ldap_search_node_display) {
++                util_search_node_t *value = node->payload;
++                util_search_node_t *snapshot_value = apr_pcalloc(
++                                                    pool, sizeof(*snapshot_value));
++                if (value == NULL || snapshot_value == NULL) {
++                    return NULL;
++                }
++                if (value->username == NULL || value->dn == NULL) {
++                    return NULL;
++                }
++                snapshot_value->username = apr_pstrdup(pool, value->username);
++                snapshot_value->dn = apr_pstrdup(pool, value->dn);
++                snapshot_value->lastbind = value->lastbind;
++                if (snapshot_value->username == NULL || snapshot_value->dn == NULL) {
++                    return NULL;
++                }
++                snapshot_node->payload = snapshot_value;
++            }
++            else if (source->display == util_ldap_compare_node_display) {
++                util_compare_node_t *value = node->payload;
++                util_compare_node_t *snapshot_value = apr_pcalloc(
++                                                    pool, sizeof(*snapshot_value));
++                if (value == NULL || snapshot_value == NULL) {
++                    return NULL;
++                }
++                if (value->dn == NULL || value->attrib == NULL ||
++                    value->value == NULL) {
++                    return NULL;
++                }
++                snapshot_value->dn = apr_pstrdup(pool, value->dn);
++                snapshot_value->attrib = apr_pstrdup(pool, value->attrib);
++                snapshot_value->value = apr_pstrdup(pool, value->value);
++                snapshot_value->lastcompare = value->lastcompare;
++                snapshot_value->result = value->result;
++                if (snapshot_value->dn == NULL || snapshot_value->attrib == NULL ||
++                    snapshot_value->value == NULL) {
++                    return NULL;
++                }
++                snapshot_node->payload = snapshot_value;
++            }
++            else if (source->display == util_ldap_dn_compare_node_display) {
++                util_dn_compare_node_t *value = node->payload;
++                util_dn_compare_node_t *snapshot_value = apr_pcalloc(
++                                                    pool, sizeof(*snapshot_value));
++                if (value == NULL || snapshot_value == NULL) {
++                    return NULL;
++                }
++                if (value->reqdn == NULL || value->dn == NULL) {
++                    return NULL;
++                }
++                snapshot_value->reqdn = apr_pstrdup(pool, value->reqdn);
++                snapshot_value->dn = apr_pstrdup(pool, value->dn);
++                if (snapshot_value->reqdn == NULL || snapshot_value->dn == NULL) {
++                    return NULL;
++                }
++                snapshot_node->payload = snapshot_value;
++            }
++            else {
++                return NULL;
++            }
++            *tail = snapshot_node;
++            tail = &snapshot_node->next;
++        }
++    }
++    return copy;
++}
++
+@@ -610,2 +798 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-    char *argfmt = "cache=%s&id=%d&off=%d";
+-    char *scanfmt = "cache=%4s&id=%u&off=%u%1s";
++    const char *argfmt = "cache=%s&id=%lu&off=%lu";
+@@ -623,0 +811,16 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
++    if (st->util_ldap_cache_lock == NULL ||
++        apr_global_mutex_lock(st->util_ldap_cache_lock) != APR_SUCCESS) {
++        ap_rputs("<p>LDAP cache status is temporarily unavailable.</p>\n", r);
++        return NULL;
++    }
++    util_ldap_cache = ldap_cache_snapshot(pool, st->util_ldap_cache);
++    if (apr_global_mutex_unlock(st->util_ldap_cache_lock) != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "Failed to unlock LDAP cache after taking status snapshot");
++        return NULL;
++    }
++    if (util_ldap_cache == NULL) {
++        ap_rputs("<p>LDAP cache status is temporarily unavailable.</p>\n", r);
++        return NULL;
++    }
++
+@@ -625,2 +828,2 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-        char cachetype[5], lint[2];
+-        unsigned int id, off;
++        char cachetype[5];
++        unsigned long id, off;
+@@ -629 +832 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-        if ((3 == sscanf(r->args, scanfmt, cachetype, &id, &off, lint)) &&
++        if (ldap_parse_cache_index(r->args, cachetype, &id, &off) &&
+@@ -632,0 +836,6 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
++                while (off > 0 && p != NULL) {
++                    p = p->next;
++                    --off;
++                }
++            }
++            if (p != NULL) {
+@@ -666 +875 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
++                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
+@@ -670 +879 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
++                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
+@@ -674 +883 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
++                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
+@@ -678 +887 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%ld</b></font></td>"
++                               "<td bgcolor='#ffffff'><font size='-1' face='Arial,Helvetica' color='#000000'><b>%lu</b></font></td>"
+@@ -794,2 +1003,3 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-        id1 = apr_psprintf(pool, argfmt, "main", 0, 0);
+-        buf = util_ald_cache_display_stats(r, st->util_ldap_cache, "LDAP URL Cache", id1);
++        id1 = apr_psprintf(pool, argfmt, "main", 0UL, 0UL);
++        buf = util_ald_cache_display_stats(r, util_ldap_cache, "LDAP URL Cache", id1);
++        ap_rputs(buf, r);
+@@ -802,3 +1012,4 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-                t1 = apr_psprintf(pool, "%s (Searches)", n->url);
+-                t2 = apr_psprintf(pool, "%s (Compares)", n->url);
+-                t3 = apr_psprintf(pool, "%s (DNCompares)", n->url);
++                const char *escaped_url = ap_escape_html2(pool, n->url, 0);
++                t1 = apr_psprintf(pool, "%s (Searches)", escaped_url);
++                t2 = apr_psprintf(pool, "%s (Compares)", escaped_url);
++                t3 = apr_psprintf(pool, "%s (DNCompares)", escaped_url);
+@@ -809,9 +1020,3 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+-                buf = apr_psprintf(pool, "%s\n\n"
+-                                         "%s\n\n"
+-                                         "%s\n\n"
+-                                         "%s\n\n",
+-                                         buf,
+-                                         util_ald_cache_display_stats(r, n->search_cache, t1, id1),
+-                                         util_ald_cache_display_stats(r, n->compare_cache, t2, id2),
+-                                         util_ald_cache_display_stats(r, n->dn_compare_cache, t3, id3)
+-                                  );
++                ap_rputs(util_ald_cache_display_stats(r, n->search_cache, t1, id1), r);
++                ap_rputs(util_ald_cache_display_stats(r, n->compare_cache, t2, id2), r);
++                ap_rputs(util_ald_cache_display_stats(r, n->dn_compare_cache, t3, id3), r);
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index d7758cd..3bbec0d 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -833,3 +833,5 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-    char *endbody;
+-    int bodylen;
+-    int taglen;
++    apr_size_t taglen = strlen(tag);
++    apr_size_t capacity = *len;
++    apr_size_t actual = capacity;
++    apr_size_t i, marker = capacity;
++    apr_off_t file_start;
+@@ -836,0 +839 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
++    apr_status_t rv;
+@@ -838,2 +841,10 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-    taglen = strlen(tag);
+-    *len -= taglen;
++    if (taglen == 0 || taglen >= capacity) {
++        return -1;
++    }
++    capacity -= taglen;
++
++    /* Save the absolute start offset; this routine returns it to the caller. */
++    file_start = 0;
++    if (apr_file_seek(map, APR_CUR, &file_start) != APR_SUCCESS) {
++        return -1;
++    }
+@@ -846,11 +857,2 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-    if (apr_file_read(map, buffer, len) != APR_SUCCESS) {
+-        return -1;
+-    }
+-
+-    /* put a copy of the tag *after* the data read from the file
+-     * so that strstr() will find something with no reliance on
+-     * terminating '\0'
+-     */
+-    memcpy(buffer + *len, tag, taglen);
+-    endbody = strstr(buffer, tag);
+-    if (endbody == buffer + *len) {
++    rv = apr_file_read_full(map, buffer, capacity, &actual);
++    if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
+@@ -859,6 +861,3 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-    bodylen = endbody - buffer;
+-    endbody += taglen;
+-    /* Skip all the trailing cruft after the end tag to the next line */
+-    while (*endbody) {
+-        if (*endbody == '\n') {
+-            ++endbody;
++    for (i = 0; i + taglen <= actual; ++i) {
++        if (memcmp(buffer + i, tag, taglen) == 0) {
++            marker = i;
+@@ -867 +866,3 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-        ++endbody;
++    }
++    if (marker == capacity) {
++        return -1;
+@@ -870 +871,2 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-    pos = -(apr_off_t)(*len - (endbody - buffer));
++    /* Rewind to immediately after the tag and skip the rest of its line. */
++    pos = (apr_off_t)(marker + taglen) - (apr_off_t)actual;
+@@ -873,0 +876,14 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
++    for (;;) {
++        char c;
++        apr_size_t n = 1;
++        rv = apr_file_read(map, &c, &n);
++        if (APR_STATUS_IS_EOF(rv)) {
++            break;
++        }
++        if (rv != APR_SUCCESS || n != 1) {
++            return -1;
++        }
++        if (c == '\n') {
++            break;
++        }
++    }
+@@ -875,3 +891,2 @@ static apr_off_t get_body(char *buffer, apr_size_t *len, const char *tag,
+-    /* Give the caller back the actual body's file offset and length */
+-    *len = bodylen;
+-    return pos - (endbody - buffer);
++    *len = marker;
++    return file_start;
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index a5e20b4..970a733 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1763,0 +1764,5 @@ static char *lookup_map(request_rec *r, char *name, char *key)
++            if (value == NULL) {
++                rewritelog((r, 1, NULL,
++                            "random map selection failed for map %s", name));
++                return NULL;
++            }
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index 16c906e..dbea2f4 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -497,0 +498,5 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
++                    if (bufsiz > 0) {
++                        /* Consumed request bytes cannot be replayed to
++                         * another worker. */
++                        send_body = 1;
++                    }
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index d1be381..5649366 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -569,0 +570 @@ static int proxy_balancer_pre_request(proxy_worker **worker,
++        *worker = NULL;
+@@ -882,2 +883,2 @@ static int balancer_handler(request_rec *r)
+-            if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
+-                apr_cpystrn(wsel->s->route, val, PROXY_WORKER_MAX_ROUTE_SIZ);
++            if (strlen(val) && strlen(val) <= PROXY_WORKER_MAX_ROUTE_SIZ)
++                apr_cpystrn(wsel->s->route, val, sizeof(wsel->s->route));
+@@ -888,2 +889,2 @@ static int balancer_handler(request_rec *r)
+-            if (strlen(val) && strlen(val) < PROXY_WORKER_MAX_ROUTE_SIZ)
+-                apr_cpystrn(wsel->s->redirect, val, PROXY_WORKER_MAX_ROUTE_SIZ);
++            if (strlen(val) && strlen(val) <= PROXY_WORKER_MAX_ROUTE_SIZ)
++                apr_cpystrn(wsel->s->redirect, val, sizeof(wsel->s->redirect));
+@@ -993,2 +994,2 @@ static int balancer_handler(request_rec *r)
+-                char route[PROXY_WORKER_MAX_ROUTE_SIZ];
+-                char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
++                char route[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
++                char redirect[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
+@@ -1048,2 +1049,2 @@ static int balancer_handler(request_rec *r)
+-            char route[PROXY_WORKER_MAX_ROUTE_SIZ];
+-            char redirect[PROXY_WORKER_MAX_ROUTE_SIZ];
++            char route[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
++            char redirect[PROXY_WORKER_MAX_ROUTE_SIZ + 1];
+diff --git a/modules/ssl/mod_ssl.c b/modules/ssl/mod_ssl.c
+index 0b81823..4659da5 100644
+--- a/modules/ssl/mod_ssl.c
++++ b/modules/ssl/mod_ssl.c
+@@ -422,0 +423 @@ int ssl_init_ssl_connection(conn_rec *c)
++        SSL_free(ssl);
+diff --git a/modules/ssl/ssl_engine_io.c b/modules/ssl/ssl_engine_io.c
+index ee9cf53..37e64fe 100644
+--- a/modules/ssl/ssl_engine_io.c
++++ b/modules/ssl/ssl_engine_io.c
+@@ -1453,0 +1454,8 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
++    /* A normal TLS shutdown frees pssl but leaves inctx->ssl as a stale
++     * non-NULL value.  Do not pass it to ssl_io_filter_connect(). */
++    if (!inctx->filter_ctx->pssl) {
++        apr_bucket *bucket = apr_bucket_eos_create(f->c->bucket_alloc);
++        APR_BRIGADE_INSERT_TAIL(bb, bucket);
++        return APR_EOF;
++    }
++
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index 43dd4a1..56ff461 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -48 +48 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm);
+-static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm);
++static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_TIME *tm);
+@@ -549,2 +548,0 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
+-#define DIGIT2NUM(x) (((x)[0] - '0') * 10 + (x)[1] - '0')
+-
+@@ -553 +551 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
+-static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
++static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_TIME *tm)
+@@ -555,3 +553,2 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
+-    apr_time_t then, now = apr_time_now();
+-    apr_time_exp_t exp = {0};
+-    long diff;
++    int days = 0;
++    int seconds = 0;
+@@ -562,17 +559,2 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
+-    if (tm == NULL || tm->data == NULL || tm->length < 11 ||
+-        !ASN1_UTCTIME_check(tm)) {
+-        return apr_pstrdup(p, "0");
+-    }
+-
+-    exp.tm_year = DIGIT2NUM(tm->data);
+-    exp.tm_mon = DIGIT2NUM(tm->data + 2) - 1;
+-    exp.tm_mday = DIGIT2NUM(tm->data + 4) + 1;
+-    exp.tm_hour = DIGIT2NUM(tm->data + 6);
+-    exp.tm_min = DIGIT2NUM(tm->data + 8);
+-    exp.tm_sec = (tm->length >= 13 && tm->data[10] >= '0'
+-                  && tm->data[10] <= '9')
+-                 ? DIGIT2NUM(tm->data + 10) : 0;
+-
+-    if (exp.tm_year <= 50) exp.tm_year += 100;
+-
+-    if (apr_time_exp_gmt_get(&then, &exp) != APR_SUCCESS) {
++    if (tm == NULL || !ASN1_TIME_check(tm) ||
++        !ASN1_TIME_diff(&days, &seconds, NULL, tm)) {
+@@ -581,4 +563,3 @@ static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, ASN1_UTCTIME *tm)
+-
+-    diff = (long)((apr_time_sec(then) - apr_time_sec(now)) / (60*60*24));
+-
+-    return diff > 0 ? apr_ltoa(p, diff) : apr_pstrdup(p, "0");
++    /* ASN1_TIME_diff handles UTCTime and GeneralizedTime without manual
++     * field arithmetic.  days is the count of complete remaining days. */
++    return days > 0 ? apr_itoa(p, days) : apr_pstrdup(p, "0");
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index d12f864..c7f0e48 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -851 +850,0 @@ static apr_status_t push2worker(const apr_pollfd_t * pfd,
+-        apr_bucket_alloc_destroy(cs->bucket_alloc);
+diff --git a/server/protocol.c b/server/protocol.c
+index e0689fc..6295e4f 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -2093,0 +2094 @@ AP_DECLARE_NONSTD(int) ap_rvputs(request_rec *r, ...)
++            va_end(va);
+@@ -2097 +2098,6 @@ AP_DECLARE_NONSTD(int) ap_rvputs(request_rec *r, ...)
+-        written += len;
++        if (len > (apr_size_t)(INT_MAX - written)) {
++            written = INT_MAX;
++        }
++        else {
++            written += len;
++        }
+diff --git a/server/util_filter.c b/server/util_filter.c
+index b2e7b58..68e11f9 100644
+--- a/server/util_filter.c
++++ b/server/util_filter.c
+@@ -282,2 +282,2 @@ static ap_filter_t *add_any_filter_handle(ap_filter_rec_t *frec, void *ctx,
+-    apr_pool_t* p = r ? r->pool : c->pool;
+-    ap_filter_t *f = apr_palloc(p, sizeof(*f));
++    apr_pool_t* p;
++    ap_filter_t *f;
+@@ -285,0 +286,11 @@ static ap_filter_t *add_any_filter_handle(ap_filter_rec_t *frec, void *ctx,
++    /* A connection-level filter remains linked after its request pool is
++     * destroyed.  Request-scoped insertion cannot provide that lifetime. */
++    if (r != NULL && frec->ftype >= AP_FTYPE_CONNECTION) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "request-scoped filter %s has connection-level lifetime",
++                      frec->name);
++        return NULL;
++    }
++    p = r ? r->pool : c->pool;
++    f = apr_palloc(p, sizeof(*f));
++

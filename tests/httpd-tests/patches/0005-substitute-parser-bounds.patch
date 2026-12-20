@@ -1,0 +1,51 @@
+Description: Exercise malformed and alternate Substitute directives
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: other
+Forwarded: not-needed
+Last-Update: 2026-12-20
+
+Exercise empty replacement and an alternate delimiter, plus malformed
+directives that end before a required token. Preserve the accepted legacy
+form with an empty replacement and cover the parser's end-of-string handling.
+
+diff --git a/t/modules/substitute.t b/t/modules/substitute.t
+index cc8c153..8a60d80 100644
+--- a/t/modules/substitute.t
++++ b/t/modules/substitute.t
+@@ -24,6 +24,8 @@ my @test_cases = (
+     [ "fofooo"         => 's/(.)fo/$1of/', 's/foo/bar/' ],
+     [ "foof\noo"       => 's/f.oo/bar/' ],
+     [ "xfooo"          => 's/foo/fo/' ],
++    [ "foo"            => 's/foo//' ],
++    [ "foo"            => 's|foo|bar|' ],
+     [ "xfoo" x 4000    => 's/foo/bar/', 's/FOO/BAR/' ],
+     [ "foox\n" x 4000  => 's/foo/bar/', 's/FOO/BAR/' ],
+     [ "a.baxb("        => 's/a.b/a$1/n' ],
+@@ -40,7 +42,9 @@ if (have_min_apache_version("2.3.5")) {
+                       [ "foobar"   => 's/(oo)b/\d$1/' ];
+ }
+ 
+-plan tests => scalar @test_cases,
++my @bad_rules = ('s/', 's/foo/bar/x');
++
++plan tests => scalar @test_cases + scalar @bad_rules + 1,
+               need need_lwp,
+               need_module('mod_substitute'),
+               need_module('mod_bucketeer');
+@@ -84,6 +88,16 @@ foreach my $t (@test_cases) {
+     ok($ok);
+ }
+ 
++write_htaccess('s/foo/');
++my $empty_response = GET('/modules/substitute/test.txt');
++ok($empty_response->code == 200 && $empty_response->content eq '');
++
++foreach my $rule (@bad_rules) {
++    write_htaccess($rule);
++    my $response = GET('/modules/substitute/test.txt');
++    ok($response->code == 500);
++}
++
+ exit 0;
+ 
+ ### sub routines
