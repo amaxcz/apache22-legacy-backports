@@ -5,3 +5,4 @@ CVE-2025-49506.patch
 openssl-1.1.1-support.patch
 brigade-flatten-zero-length.patch
 bucket-allocation-oom-safety.patch
+brigade-length-and-flatten-errors.patch

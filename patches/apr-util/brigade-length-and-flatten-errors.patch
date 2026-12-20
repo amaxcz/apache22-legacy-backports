@@ -1,0 +1,90 @@
+Description: Propagate brigade read failures and check flatten lengths and allocations
+
+--- a/buckets/apr_brigade.c
++++ b/buckets/apr_brigade.c
+@@ -190,6 +190,8 @@
+ APU_DECLARE(apr_status_t) apr_brigade_length(apr_bucket_brigade *bb,
+                                              int read_all, apr_off_t *length)
+ {
++    const apr_uint64_t max_len = sizeof(apr_off_t) == sizeof(apr_int64_t)
++                                 ? APR_INT64_MAX : APR_INT32_MAX;
+     apr_off_t total = 0;
+     apr_bucket *bkt;
+     apr_status_t status = APR_SUCCESS;
+@@ -213,7 +215,11 @@
+             }
+         }
+ 
+-        total += bkt->length;
++        if ((apr_uint64_t)bkt->length > max_len - (apr_uint64_t)total) {
++            status = APR_ENOSPC;
++            break;
++        }
++        total += (apr_off_t)bkt->length;
+     }
+ 
+     *length = total;
+@@ -240,7 +246,7 @@
+         }
+ 
+         /* If we would overflow. */
+-        if (str_len + actual > *len) {
++        if (str_len > *len - actual) {
+             str_len = *len - actual;
+         }
+ 
+@@ -251,10 +257,9 @@
+          */
+         if (str_len) {
+             memcpy(c, str, str_len);
+-        }
+-
+-        c += str_len;
+-        actual += str_len;
++            c += str_len;
++            actual += str_len;
++        }
+ 
+         /* This could probably be actual == *len, but be safe from stray
+          * photons. */
+@@ -275,8 +280,15 @@
+     apr_off_t actual;
+     apr_size_t total;
+     apr_status_t rv;
+-
+-    apr_brigade_length(bb, 1, &actual);
++    char *buf;
++
++    rv = apr_brigade_length(bb, 1, &actual);
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
++    if (actual < 0 || (apr_uint64_t)actual > (apr_uint64_t)APR_SIZE_MAX) {
++        return APR_ENOSPC;
++    }
+     
+     /* XXX: This is dangerous beyond belief.  At least in the
+      * apr_brigade_flatten case, the user explicitly stated their
+@@ -291,14 +303,19 @@
+      */
+     total = (apr_size_t)actual;
+ 
+-    *c = apr_palloc(pool, total);
+-    
+-    rv = apr_brigade_flatten(bb, *c, &total);
++    /* Supply a valid pointer even for an empty brigade. */
++    buf = apr_palloc(pool, total ? total : 1);
++    if (!buf) {
++        return APR_ENOMEM;
++    }
++
++    rv = apr_brigade_flatten(bb, buf, &total);
+ 
+     if (rv != APR_SUCCESS) {
+         return rv;
+     }
+ 
++    *c = buf;
+     *len = total;
+     return APR_SUCCESS;
+ }
