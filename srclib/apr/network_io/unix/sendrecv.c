@@ -148,7 +148,12 @@ apr_status_t apr_socket_recvfrom(apr_sockaddr_t *from, apr_socket_t *sock,
                                  apr_size_t *len)
 {
     apr_ssize_t rv;
-    
+
+    /* recvfrom() need not fill the peer address for a connected stream
+     * socket.  Keep the output deterministic before passing it to the
+     * system call and before interpreting it below. */
+    memset(&from->sa, 0, sizeof(from->sa));
+    from->port = 0;
     from->salen = sizeof(from->sa);
 
     do {
