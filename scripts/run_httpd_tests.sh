@@ -320,10 +320,28 @@ if [ "$MODE" = valgrind ]; then
   fi
   for vg_log in "${vg_logs[@]}"; do
     [ -s "$vg_log" ] || { echo "Empty Valgrind report: $vg_log" >&2; exit 1; }
-    grep -Eq '^(==[0-9]+== )?ERROR SUMMARY: [0-9]+ errors?' "$vg_log" || {
+    if ! grep -Eq '^(==[0-9]+== )?ERROR SUMMARY: [0-9]+ errors?' "$vg_log"; then
+      # Apache can fork a child that exits during startup before it executes
+      # the server code. Valgrind leaves only its six-line process header for
+      # that child, with no heap activity to summarize. Accept only that exact
+      # header shape; any substantive partial report remains an error.
+      if awk '
+        /^==[0-9]+== Memcheck, a memory error detector$/ { memcheck=1; next }
+        /^==[0-9]+== Copyright \(C\)/ { next }
+        /^==[0-9]+== Using Valgrind-/ { next }
+        /^==[0-9]+== Command: / { command=1; next }
+        /^==[0-9]+== Parent PID: / { parent=1; next }
+        /^==[0-9]+== ?$/ { next }
+        /^$/ { next }
+        { invalid=1 }
+        END { exit !(memcheck && command && parent && !invalid) }
+      ' "$vg_log"; then
+        echo "Valgrind child exited before server startup completed: $vg_log"
+        continue
+      fi
       echo "Incomplete Valgrind report (missing ERROR SUMMARY): $vg_log" >&2
       exit 1
-    }
+    fi
     if grep -Eq '^(==[0-9]+== )?ERROR SUMMARY: [1-9][0-9]* errors?' "$vg_log"; then
       echo "Valgrind errors found in $vg_log" >&2
       exit 1
