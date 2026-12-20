@@ -1314,6 +1314,7 @@ static int read_types_multi(negotiation_state *neg)
         clean_var_rec(&mime_info);
     }
 
+    /* The type-map branch closes the directory before its early return. */
     apr_dir_close(dirp);
 
     /* We found some file names that matched.  None could be served.

@@ -596,7 +596,7 @@ static apr_bucket *cgi_bucket_create(request_rec *r,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
     apr_status_t rv;
-    apr_pollfd_t fd;
+    apr_pollfd_t fd = { 0 };
     struct cgi_bucket_data *data;
 
     if (b == NULL) {

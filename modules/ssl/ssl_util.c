@@ -94,28 +94,34 @@ void ssl_util_ppclose(server_rec *s, apr_pool_t *p, apr_proc_t *proc)
 /*
  * Run a filter program and read the first line of its stdout output
  */
-char *ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
-                          const char * const *argv)
+BOOL ssl_util_readfilter(server_rec *s, apr_pool_t *p, const char *cmd,
+                         const char * const *argv, char *buf, apr_size_t size)
 {
-    static char buf[MAX_STRING_LEN];
     apr_proc_t *proc;
-    apr_size_t nbytes = 1;
-    char c;
-    int k;
+    apr_size_t k = 0;
+    BOOL valid = TRUE;
 
-    if ((proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
-        return NULL;
-    /* XXX: we are reading 1 byte at a time here */
-    for (k = 0; apr_file_read(proc->out, &c, &nbytes) == APR_SUCCESS
-                && nbytes == 1 && (k < MAX_STRING_LEN-1)     ; ) {
-        if (c == '\n' || c == '\r')
+    if (!size || (proc = ssl_util_ppopen(s, p, cmd, argv)) == NULL)
+        return FALSE;
+
+    while (k < size - 1) {
+        apr_size_t nbytes = 1;
+
+        if (apr_file_read(proc->out, &buf[k], &nbytes) != APR_SUCCESS ||
+            nbytes != 1 || buf[k] == '\n' || buf[k] == '\r') {
             break;
-        buf[k++] = c;
+        }
+        if (buf[k] == NUL) {
+            /* The helper returns a text line. Do not accept a prefix. */
+            valid = FALSE;
+            break;
+        }
+        ++k;
     }
     buf[k] = NUL;
     ssl_util_ppclose(s, p, proc);
 
-    return buf;
+    return valid;
 }
 
 BOOL ssl_util_path_check(ssl_pathcheck_t pcm, const char *path, apr_pool_t *p)

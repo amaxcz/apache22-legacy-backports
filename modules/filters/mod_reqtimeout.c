@@ -27,6 +27,9 @@
 #include "apr_strings.h"
 #include "apr_version.h"
 
+#include <errno.h>
+#include <limits.h>
+
 module AP_MODULE_DECLARE_DATA reqtimeout_module;
 
 typedef struct
@@ -253,7 +256,7 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
 #if APR_MAJOR_VERSION < 2
             apr_int32_t nsds;
             apr_interval_time_t poll_timeout;
-            apr_pollfd_t pollset;
+            apr_pollfd_t pollset = { 0 };
 #endif
 
             rv = ap_get_brigade(f->next, bb, AP_MODE_GETLINE, APR_NONBLOCK_READ, remaining);
@@ -472,7 +475,10 @@ static void *reqtimeout_merge_srv_config(apr_pool_t *p, void *base_, void *add_)
 
 static const char *parse_int(apr_pool_t *p, const char *arg, int *val) {
     char *endptr;
-    *val = strtol(arg, &endptr, 10);
+    long parsed;
+
+    errno = 0;
+    parsed = strtol(arg, &endptr, 10);
 
     if (arg == endptr) {
         return apr_psprintf(p, "Value '%s' not numerical", endptr);
@@ -480,9 +486,13 @@ static const char *parse_int(apr_pool_t *p, const char *arg, int *val) {
     if (*endptr != '\0') {
         return apr_psprintf(p, "Cannot parse '%s'", endptr);
     }
-    if (*val < 0) {
+    if (errno == ERANGE || parsed > INT_MAX) {
+        return "Value is out of range";
+    }
+    if (parsed < 0) {
         return "Value must be non-negative";
     }
+    *val = (int)parsed;
     return NULL;
 }
 

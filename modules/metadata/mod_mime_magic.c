@@ -876,7 +876,7 @@ static int magic_process(request_rec *r)
         return DECLINED;
     }
     else {
-        buf[nbytes++] = '\0';  /* null-terminate it */
+        buf[nbytes] = '\0';  /* keep the terminator outside the data length */
         result = tryit(r, buf, nbytes, 1);
         if (result != OK) {
             return result;
@@ -2055,18 +2055,20 @@ static int ascmagic(request_rec *r, unsigned char *buf, apr_size_t nbytes)
      * disambiguate tar archives' ./file and other trash from real troff
      * input.
      */
-    if (*buf == '.') {
-        unsigned char *tp = buf + 1;
+    if (nbytes && *buf == '.') {
+        apr_size_t pos = 1;
 
-        while (apr_isspace(*tp))
-            ++tp;  /* skip leading whitespace */
-        if ((apr_isalnum(*tp) || *tp == '\\') &&
-             (apr_isalnum(*(tp + 1)) || *tp == '"')) {
+        while (pos < nbytes && apr_isspace(buf[pos]))
+            ++pos;
+        if (pos < nbytes && nbytes - pos > 1 &&
+            ((apr_isalnum(buf[pos]) && apr_isalnum(buf[pos + 1])) ||
+             (buf[pos] == '\\' &&
+              (apr_isalnum(buf[pos + 1]) || buf[pos + 1] == '"')))) {
             magic_rsl_puts(r, "application/x-troff");
             return 1;
         }
     }
-    if ((*buf == 'c' || *buf == 'C') && apr_isspace(*(buf + 1))) {
+    if (nbytes > 1 && (*buf == 'c' || *buf == 'C') && apr_isspace(buf[1])) {
         /* Fortran */
         magic_rsl_puts(r, "text/plain");
         return 1;
@@ -2168,7 +2170,7 @@ static int zmagic(request_rec *r, unsigned char *buf, apr_size_t nbytes)
         /* set encoding type in the request record */
         r->content_encoding = compr[i].encoding;
 
-        newbuf[newsize-1] = '\0';  /* null-terminate uncompressed data */
+        newbuf[newsize] = '\0';
         /* Try to detect the content type of the uncompressed data */
         if (tryit(r, newbuf, newsize, 0) != OK) {
             return 0;
@@ -2252,6 +2254,13 @@ static int uncompress(request_rec *r, int method,
     if (apr_pool_create(&sub_context, r->pool) != APR_SUCCESS)
         return -1;
 
+    /* The read limit excludes the extra byte for the terminator. */
+    *newch = (unsigned char *) apr_palloc(r->pool, n + 1);
+    if (!*newch) {
+        apr_pool_destroy(sub_context);
+        return -1;
+    }
+
     if ((rv = create_uncompress_child(&parm, sub_context, &pipe_out)) != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                     MODNAME ": couldn't spawn uncompress process: %s", r->uri);
@@ -2259,7 +2268,6 @@ static int uncompress(request_rec *r, int method,
         return -1;
     }
 
-    *newch = (unsigned char *) apr_palloc(r->pool, n);
     rv = apr_file_read(pipe_out, *newch, &n);
     if ((rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) || n == 0) {
         apr_pool_destroy(sub_context);

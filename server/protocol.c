@@ -1310,6 +1310,8 @@ request_rec *ap_read_request(conn_rec *conn)
      * as necessary.
      */
     csd = ap_get_module_config(conn->conn_config, &core_module);
+    /* The core pre-connection hook installs csd before reading requests.
+     * APR's Unix timeout getter reads the timeout stored on that socket. */
     apr_socket_timeout_get(csd, &cur_timeout);
     if (cur_timeout != conn->base_server->timeout) {
         apr_socket_timeout_set(csd, conn->base_server->timeout);

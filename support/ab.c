@@ -682,6 +682,7 @@ static void write_request(struct connection * c)
             apr_socket_timeout_set(c->aprsock, 0);
             c->connect = tnow;
             c->rwrote = 0;
+            /* The request is a byte buffer. POST/PUT data may contain NULs. */
             c->rwrite = reqlen;
             if (posting > 0)
                 c->rwrite += postlen;
@@ -1807,13 +1808,11 @@ static void test(void)
     if (posting >= 1) {
         char *buff;
         if (postlen > APR_SIZE_MAX - reqlen - 1) {
-            fprintf(stderr, "request buffer size overflow\n");
-            return;
+            err("request buffer size overflow");
         }
         buff = malloc(postlen + reqlen + 1);
         if (!buff) {
-            fprintf(stderr, "error creating request buffer: out of memory\n");
-            return;
+            err("error creating request buffer: out of memory");
         }
         strcpy(buff, request);
         memcpy(buff + reqlen, postdata, postlen);
@@ -2022,6 +2021,16 @@ static void test(void)
         output_html_results();
     else
         output_results(0);
+
+    apr_pollset_destroy(readbits);
+#ifdef USE_SSL
+    /* Timed and interrupted runs can still have live TLS connections. */
+    for (i = 0; i < concurrency; i++) {
+        if (con[i].ssl) {
+            SSL_free(con[i].ssl);
+        }
+    }
+#endif
 }
 
 /* ------------------------------------------------------- */
@@ -2597,10 +2606,19 @@ int main(int argc, const char * const argv[])
     copyright();
     test();
 #ifdef USE_SSL
+    SSL_CTX_free(ssl_ctx);
+    BIO_free(bio_out);
+    BIO_free(bio_err);
     free(ssl_info);
     ssl_info = NULL;
 #endif
     apr_pool_destroy(cntxt);
+    free(con);
+    free(stats);
+    if (request != _request) {
+        free(request);
+    }
+    free(postdata);
 
     return 0;
 }

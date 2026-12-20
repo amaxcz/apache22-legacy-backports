@@ -619,7 +619,7 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
     }
 
     for (This->addr.s_addr = 0, i = 0; i < quads; ++i) {
-        This->addr.s_addr |= htonl(ip_addr[i] << (24 - 8 * i));
+        This->addr.s_addr |= htonl((apr_uint32_t)ip_addr[i] << (24 - 8 * i));
     }
 
     if (addr[0] == '/' && apr_isdigit(addr[1])) {   /* net mask follows: */
@@ -685,10 +685,42 @@ PROXY_DECLARE(int) ap_proxy_is_ipaddr(struct dirconn_entry *This, apr_pool_t *p)
     }
 }
 
-/* Return TRUE if addr represents an IP address (or an IP network address) */
+/* The request form is a full dotted decimal address. The configuration
+ * parser above also accepts abbreviated networks and netmasks. */
+static int proxy_parse_ipv4(const char *host, struct in_addr *addr)
+{
+    apr_uint32_t address = 0;
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        unsigned int octet = 0;
+
+        if (!apr_isdigit(*host)) {
+            return 0;
+        }
+        do {
+            octet = 10 * octet + (*host++ - '0');
+            if (octet > 255) {
+                return 0;
+            }
+        } while (apr_isdigit(*host));
+
+        address = (address << 8) | octet;
+        if (i < 3 && *host++ != '.') {
+            return 0;
+        }
+    }
+    if (*host) {
+        return 0;
+    }
+
+    addr->s_addr = htonl(address);
+    return 1;
+}
+
+/* Return TRUE if the request host matches the configured network. */
 static int proxy_match_ipaddr(struct dirconn_entry *This, request_rec *r)
 {
-    int i, ip_addr[4];
     struct in_addr addr, *ip;
     const char *host = proxy_get_host_of_request(r);
 
@@ -696,14 +728,7 @@ static int proxy_match_ipaddr(struct dirconn_entry *This, request_rec *r)
        return 0;
     }
 
-    memset(&addr, '\0', sizeof addr);
-    memset(ip_addr, '\0', sizeof ip_addr);
-
-    if (4 == sscanf(host, "%d.%d.%d.%d", &ip_addr[0], &ip_addr[1], &ip_addr[2], &ip_addr[3])) {
-        for (addr.s_addr = 0, i = 0; i < 4; ++i) {
-            addr.s_addr |= htonl(ip_addr[i] << (24 - 8 * i));
-        }
-
+    if (proxy_parse_ipv4(host, &addr)) {
         if (This->addr.s_addr == (addr.s_addr & This->mask.s_addr)) {
 #if DEBUGGING
             ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,

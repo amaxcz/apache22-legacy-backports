@@ -3451,22 +3451,31 @@ static apr_status_t send_parsed_content(ap_filter_t *f, apr_bucket_brigade *bb)
             index = find_directive(ctx, data, len, &store, &store_len);
 
             if (index) {
-                apr_bucket_split(b, index);
+                rv = apr_bucket_split(b, index);
+                if (rv != APR_SUCCESS) {
+                    goto parse_error;
+                }
                 newb = APR_BUCKET_NEXT(b);
             }
 
             if (store) {
                 if (index) {
+                    rv = apr_bucket_setaside(b, r->pool);
+                    if (rv != APR_SUCCESS) {
+                        goto parse_error;
+                    }
                     APR_BUCKET_REMOVE(b);
-                    apr_bucket_setaside(b, r->pool);
                     APR_BRIGADE_INSERT_TAIL(intern->tmp_bb, b);
                     b = newb;
                 }
 
                 /* time for cleanup? */
                 if (store != &magic) {
-                    apr_brigade_pflatten(intern->tmp_bb, store, store_len,
-                                         ctx->dpool);
+                    rv = apr_brigade_pflatten(intern->tmp_bb, store, store_len,
+                                              ctx->dpool);
+                    if (rv != APR_SUCCESS) {
+                        goto parse_error;
+                    }
                     apr_brigade_cleanup(intern->tmp_bb);
                 }
             }
@@ -3504,22 +3513,31 @@ static apr_status_t send_parsed_content(ap_filter_t *f, apr_bucket_brigade *bb)
             index = find_argument(ctx, data, len, &store, &store_len);
 
             if (index) {
-                apr_bucket_split(b, index);
+                rv = apr_bucket_split(b, index);
+                if (rv != APR_SUCCESS) {
+                    goto parse_error;
+                }
                 newb = APR_BUCKET_NEXT(b);
             }
 
             if (store) {
                 if (index) {
+                    rv = apr_bucket_setaside(b, r->pool);
+                    if (rv != APR_SUCCESS) {
+                        goto parse_error;
+                    }
                     APR_BUCKET_REMOVE(b);
-                    apr_bucket_setaside(b, r->pool);
                     APR_BRIGADE_INSERT_TAIL(intern->tmp_bb, b);
                     b = newb;
                 }
 
                 /* time for cleanup? */
                 if (store != &magic) {
-                    apr_brigade_pflatten(intern->tmp_bb, store, store_len,
-                                         ctx->dpool);
+                    rv = apr_brigade_pflatten(intern->tmp_bb, store, store_len,
+                                              ctx->dpool);
+                    if (rv != APR_SUCCESS) {
+                        goto parse_error;
+                    }
                     apr_brigade_cleanup(intern->tmp_bb);
                 }
             }
@@ -3654,6 +3672,11 @@ static apr_status_t send_parsed_content(ap_filter_t *f, apr_bucket_brigade *bb)
         rv = APR_SUCCESS;
         apr_brigade_destroy(pass_bb);
     }
+    return rv;
+
+parse_error:
+    apr_brigade_cleanup(intern->tmp_bb);
+    apr_brigade_destroy(pass_bb);
     return rv;
 }
 

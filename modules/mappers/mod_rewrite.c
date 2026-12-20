@@ -1467,11 +1467,12 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
     apr_size_t i = 0, nbytes, combined_len = 0;
     apr_status_t rv;
     const char *eol = APR_EOL_STR;
-    apr_size_t eolc = 0;
+    int crlf = eol[0] == '\r' && eol[1] == '\n';
+    int trailing_cr = 0;
     int found_nl = 0;
     int lock_held = 0;
     int disable_map = 0;
-    int output_too_large = 0;
+    int invalid_output = 0;
     int io_error = 0;
     result_list *buflist = NULL, *curbuf = NULL;
     apr_file_t *fpin = NULL;
@@ -1564,43 +1565,42 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
     do {
         i = 0;
         while (nbytes == 1 && (i < REWRITE_PRG_MAP_BUF)) {
-            if (c == eol[eolc]) {
-                if (!eol[++eolc]) {
-                    /* remove eol from the buffer */
-                    --eolc;
-                    if (i < eolc) {
-                        curbuf->len -= eolc-i;
-                        i = 0;
+            if (c == '\n') {
+                if (trailing_cr) {
+                    if (i) {
+                        --i;
                     }
                     else {
-                        i -= eolc;
+                        /* The CR filled the previous buffer. Both lengths
+                         * count it until the following LF confirms CRLF. */
+                        --curbuf->len;
+                        --combined_len;
                     }
-                    ++found_nl;
-                    break;
                 }
-            }
-
-            /* only partial (invalid) eol sequence -> reset the counter */
-            else if (eolc) {
-                eolc = 0;
-            }
-
-            /* catch binary mode, e.g. on Win32 */
-            else if (c == '\n') {
-                ++found_nl;
+                found_nl = 1;
                 break;
             }
 
-            if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT ||
-                i >= REWRITE_PRG_MAP_MAX_OUTPUT - combined_len) {
-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "mod_rewrite: RewriteMap response exceeds %lu bytes",
-                              (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
-                output_too_large = 1;
+            trailing_cr = crlf && c == '\r';
+            /* At the limit, accept one CR provisionally as part of CRLF. */
+            if (c == '\0' ||
+                combined_len + i > REWRITE_PRG_MAP_MAX_OUTPUT ||
+                (combined_len + i == REWRITE_PRG_MAP_MAX_OUTPUT &&
+                 !trailing_cr)) {
+                if (c == '\0') {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "mod_rewrite: RewriteMap response contains a NUL byte");
+                }
+                else {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "mod_rewrite: RewriteMap response exceeds %lu bytes",
+                                  (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
+                }
+                invalid_output = 1;
                 rv = rewrite_map_discard_line(fpout, c);
                 if (rv != APR_SUCCESS) {
                     ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
-                                  "mod_rewrite: failed to drain oversized "
+                                  "mod_rewrite: failed to drain invalid "
                                   "RewriteMap response");
                     disable_map = 1;
                 }
@@ -1636,20 +1636,6 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
             if (i) {
                 curbuf->string = buf;
                 curbuf->len = i;
-                if (combined_len > REWRITE_PRG_MAP_MAX_OUTPUT - i) {
-                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                                  "mod_rewrite: RewriteMap response exceeds %lu bytes",
-                                  (unsigned long)REWRITE_PRG_MAP_MAX_OUTPUT);
-                    output_too_large = 1;
-                    rv = rewrite_map_discard_line(fpout, c);
-                    if (rv != APR_SUCCESS) {
-                        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
-                                      "mod_rewrite: failed to drain oversized "
-                                      "RewriteMap response");
-                        disable_map = 1;
-                    }
-                    goto cleanup;
-                }
                 combined_len += i;
                 buf = apr_palloc(r->pool, REWRITE_PRG_MAP_BUF);
             }
@@ -1703,7 +1689,7 @@ cleanup:
         }
     }
 
-    if (disable_map || output_too_large) {
+    if (disable_map || invalid_output) {
         return NULL;
     }
 

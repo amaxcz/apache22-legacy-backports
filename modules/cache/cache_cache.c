@@ -118,6 +118,7 @@ apr_status_t cache_insert(cache_cache_t* c, void *entry)
     apr_size_t size = c->size_entry(entry);
     apr_status_t rv;
 
+    /* The priority calculation divides by the entry size. */
     if (c->max_entries == 0 || size == 0 || size > c->max_size ||
         c->current_size > c->max_size) {
         return APR_ENOSPC;

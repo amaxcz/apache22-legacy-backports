@@ -856,7 +856,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
     else if (sc->server->pphrase_dialog_type == SSL_PPTYPE_FILTER) {
         const char *cmd = sc->server->pphrase_dialog_path;
         const char **argv = apr_palloc(p, sizeof(char *) * 4);
-        char *result;
+        char result[MAX_STRING_LEN];
 
         ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
                      "Init: Requesting pass phrase from dialog filter "
@@ -867,8 +867,8 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
         argv[2] = cpAlgoType;
         argv[3] = NULL;
 
-        result = ssl_util_readfilter(s, p, cmd, argv);
-        if (!result) {
+        if (!ssl_util_readfilter(s, p, cmd, argv, result, sizeof(result))) {
+            OPENSSL_cleanse(result, sizeof(result));
             if (*cppPassPhraseCur) {
                 OPENSSL_cleanse(*cppPassPhraseCur,
                                 (unsigned int)strlen(*cppPassPhraseCur));
@@ -878,7 +878,8 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
             return -1;
         }
         apr_cpystrn(buf, result, bufsize);
-        OPENSSL_cleanse(result, strlen(result));
+        /* The helper can write bytes after an embedded NUL. */
+        OPENSSL_cleanse(result, sizeof(result));
         len = strlen(buf);
     }
 

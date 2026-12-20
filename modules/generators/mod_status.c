@@ -62,6 +62,7 @@
 #include "http_main.h"
 #include "ap_mpm.h"
 #include "util_script.h"
+#include <errno.h>
 #include <time.h>
 #include "scoreboard.h"
 #include "http_log.h"
@@ -336,8 +337,16 @@ static int status_handler(request_rec *r)
                     apr_size_t len = strlen(status_options[i].form_data_str);
                     long t = 0;
 
-                    if (*(loc + len ) == '=') {
-                        t = atol(loc + len + 1);
+                    if (loc[len] == '=') {
+                        const char *value = loc + len + 1;
+                        char *end;
+
+                        errno = 0;
+                        t = strtol(value, &end, 10);
+                        if (errno == ERANGE || end == value ||
+                            (*end && *end != '&')) {
+                            t = 0;
+                        }
                     }
                     apr_table_set(r->headers_out,
                                   status_options[i].hdr_out_str,

@@ -143,6 +143,7 @@ static void *merge_dbd_config(apr_pool_t *pool, void *basev, void *addv)
     return svr;
 }
 
+/* Validate the full decimal value against INT_MAX before callers use atoi. */
 #define ISINT(val) do {                                                 \
         const unsigned char *p = (const unsigned char *)(val);          \
         unsigned int n = 0;                                             \
