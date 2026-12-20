@@ -88,8 +88,11 @@ static char *ftp_escape_globbingchars(apr_pool_t *p, const char *path)
 static int ftp_check_globbingchars(const char *path)
 {
     for ( ; *path; ++path) {
-        if (*path == '\\')
+        if (*path == '\\') {
         ++path;
+            if (*path == '\0')
+                break;
+        }
         if (*path != '\0' && strchr(FTP_GLOBBING_CHARS, *path) != NULL)
             return TRUE;
     }

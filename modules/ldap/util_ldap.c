@@ -2068,31 +2068,11 @@ static void *util_ldap_create_config(apr_pool_t *p, server_rec *s)
     util_ldap_state_t *st =
         (util_ldap_state_t *)apr_pcalloc(p, sizeof(util_ldap_state_t));
 
-    /* Create a per vhost pool for mod_ldap to use, serialized with 
-     * st->mutex (also one per vhost) 
-     */
-    st->init_status = apr_pool_create(&st->pool, p);
-    if (st->init_status != APR_SUCCESS) {
-        st->pool = NULL;
-        return st;
-    }
-#if APR_HAS_THREADS
-    st->init_status = apr_thread_mutex_create(&st->mutex,
-                                              APR_THREAD_MUTEX_DEFAULT,
-                                              st->pool);
-    if (st->init_status != APR_SUCCESS) {
-        st->mutex = NULL;
-        return st;
-    }
-#endif
-
     st->cache_bytes = 500000;
     st->search_cache_ttl = 600000000;
     st->search_cache_size = 1024;
     st->compare_cache_ttl = 600000000;
     st->compare_cache_size = 1024;
-    st->connections = NULL;
-    st->ssl_supported = 0;
     st->global_certs = apr_array_make(p, 10, sizeof(apr_ldap_opt_tls_cert_t));
     st->client_certs = apr_array_make(p, 10, sizeof(apr_ldap_opt_tls_cert_t));
     st->secure = APR_LDAP_NONE;
@@ -2100,6 +2080,22 @@ static void *util_ldap_create_config(apr_pool_t *p, server_rec *s)
     st->connectionTimeout = 10;
     st->verify_svr_cert = 1;
 
+    /* Create a per vhost pool for mod_ldap to use, serialized with 
+     * st->mutex (also one per vhost) 
+     */
+    if (apr_pool_create(&st->pool, p) != APR_SUCCESS) {
+        st->pool = NULL;
+        return st;
+    }
+#if APR_HAS_THREADS
+    if (apr_thread_mutex_create(&st->mutex, APR_THREAD_MUTEX_DEFAULT,
+                                st->pool) != APR_SUCCESS) {
+        st->mutex = NULL;
+        return st;
+    }
+#endif
+    st->connections = NULL;
+    st->ssl_supported = 0;
     return st;
 }
 
@@ -2114,7 +2110,6 @@ static void *util_ldap_merge_config(apr_pool_t *p, void *basev,
     util_ldap_state_t *overrides = (util_ldap_state_t *) overridesv;
 
     st->pool = overrides->pool;
-    st->init_status = overrides->init_status;
 #if APR_HAS_THREADS
     st->mutex = overrides->mutex;
 #endif
@@ -2185,11 +2180,29 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
     apr_ldap_err_t *result_err = NULL;
     int rc;
 
-    if (st == NULL || st->init_status != APR_SUCCESS || st->pool == NULL) {
+    if (st == NULL || st->pool == NULL
+#if APR_HAS_THREADS
+        || st->mutex == NULL
+#endif
+       ) {
         ap_log_error(APLOG_MARK, APLOG_ERR,
-                     st ? st->init_status : APR_EGENERAL, s,
+                     APR_EGENERAL, s,
                      "LDAP: module configuration initialization failed");
         return DONE;
+    }
+
+    for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
+        st_vhost = (util_ldap_state_t *)
+            ap_get_module_config(s_vhost->module_config, &ldap_module);
+        if (st_vhost == NULL || st_vhost->pool == NULL
+#if APR_HAS_THREADS
+            || st_vhost->mutex == NULL
+#endif
+           ) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, APR_EGENERAL, s_vhost,
+                         "LDAP: module configuration initialization failed");
+            return DONE;
+        }
     }
 
     /* util_ldap_post_config() will be called twice. Don't bother

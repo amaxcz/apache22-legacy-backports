@@ -530,7 +530,8 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
                                                 &cache_module);
 
     if (cache && cache->provider_name &&
-        !strcmp(cache->provider_name, "mem")) {
+        (!strcmp(cache->provider_name, "mem") ||
+         !strcmp(cache->provider_name, "fd"))) {
         recall_info = APR_RETRIEVE_OPTIONAL_FN(ap_mem_cache_recall_info);
         if (recall_info == NULL ||
             recall_info(h, &info_snapshot) != APR_SUCCESS) {

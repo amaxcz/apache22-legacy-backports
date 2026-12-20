@@ -43,6 +43,7 @@
 #include "apr_general.h"
 #include "util_filter.h"
 #include "apr_buckets.h"
+#include <stdlib.h>
 #include <limits.h>
 #include "http_request.h"
 #define APR_WANT_STRFUNC
@@ -546,12 +547,19 @@ static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
                                                apr_bucket_brigade *source)
 {
     apr_bucket_brigade *saved = NULL;
+    apr_bucket_brigade *old = ctx->bb;
+    apr_bucket_brigade *original = source;
     apr_status_t rv;
 
     rv = ap_save_brigade(f, &saved, &source, f->r->pool);
+    if (original == old) {
+        ctx->bb = NULL;
+    }
     apr_brigade_destroy(source);
     if (rv != APR_SUCCESS && rv != APR_ENOTIMPL) {
-        apr_brigade_destroy(saved);
+        if (saved != NULL) {
+            apr_brigade_destroy(saved);
+        }
         return rv;
     }
     if (rv == APR_ENOTIMPL) {
@@ -579,7 +587,7 @@ static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
             if (len) {
                 memcpy(copy, data, len);
             }
-            heap = apr_bucket_heap_create(copy, len, apr_bucket_free,
+            heap = apr_bucket_heap_create(copy, len, free,
                                           f->c->bucket_alloc);
             if (heap == NULL) {
                 free(copy);
@@ -591,6 +599,9 @@ static apr_status_t deflate_save_input_brigade(ap_filter_t *f,
             apr_bucket_destroy(e);
             e = heap;
         }
+    }
+    if (old != NULL && old != original) {
+        apr_brigade_destroy(old);
     }
     ctx->bb = saved;
     return APR_SUCCESS;
@@ -1170,8 +1181,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         }
 
         for (bkt = APR_BRIGADE_FIRST(ctx->bb);
-             bkt != APR_BRIGADE_SENTINEL(ctx->bb);
-             bkt = APR_BUCKET_NEXT(bkt))
+             bkt != APR_BRIGADE_SENTINEL(ctx->bb); )
         {
             const char *data;
             apr_size_t len;
@@ -1189,8 +1199,10 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
             if (ctx->input_stream_end) {
                 if (APR_BUCKET_IS_FLUSH(bkt)) {
+                    apr_bucket *next = APR_BUCKET_NEXT(bkt);
                     APR_BUCKET_REMOVE(bkt);
                     APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, bkt);
+                    bkt = next;
                     continue;
                 }
                 rv = apr_bucket_read(bkt, &data, &len, APR_BLOCK_READ);
@@ -1217,6 +1229,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                     }
                     break;
                 }
+                bkt = APR_BUCKET_NEXT(bkt);
                 continue;
             }
 
@@ -1436,9 +1449,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                     }
                     break;
                 }
+                bkt = APR_BUCKET_NEXT(bkt);
                 continue;
             }
 
+            bkt = APR_BUCKET_NEXT(bkt);
         }
         if (!keep_input) {
             apr_brigade_cleanup(ctx->bb);

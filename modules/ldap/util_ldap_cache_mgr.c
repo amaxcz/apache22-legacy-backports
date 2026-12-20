@@ -262,6 +262,12 @@ util_url_node_t *util_ald_create_caches(util_ldap_state_t *st, const char *url)
 
     }
 
+    if (newcurl == NULL) {
+        util_ald_destroy_cache(search_cache);
+        util_ald_destroy_cache(compare_cache);
+        util_ald_destroy_cache(dn_compare_cache);
+    }
+
     return newcurl;
 }
 

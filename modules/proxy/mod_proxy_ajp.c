@@ -480,6 +480,18 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
                     if (status != APR_SUCCESS) {
                         ap_log_error(APLOG_MARK, APLOG_DEBUG, status,
                                      r->server, "request body read failed");
+                        if (status == AP_FILTER_ERROR) {
+                            rv = AP_FILTER_ERROR;
+                        }
+                        else if (APR_STATUS_IS_TIMEUP(status)) {
+                            rv = HTTP_REQUEST_TIME_OUT;
+                        }
+                        else if (status == APR_ENOSPC) {
+                            rv = HTTP_REQUEST_ENTITY_TOO_LARGE;
+                        }
+                        else {
+                            rv = HTTP_BAD_REQUEST;
+                        }
                         output_failed = 1;
                         break;
                     }

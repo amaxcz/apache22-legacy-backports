@@ -575,17 +575,22 @@ apr_status_t ajp_msg_create(apr_pool_t *pool, apr_size_t size, ajp_msg_t **rmsg)
  */
 apr_status_t ajp_msg_copy(ajp_msg_t *smsg, ajp_msg_t *dmsg)
 {
+    if (smsg == NULL) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                     "ajp_msg_copy(): source msg is null");
+        return AJP_EINVAL;
+    }
     if (dmsg == NULL) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
                      "ajp_msg_copy(): destination msg is null");
         return AJP_EINVAL;
     }
 
-    if (smsg->len > smsg->max_size) {
+    if (smsg->len > smsg->max_size || smsg->len > dmsg->max_size) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
                      "ajp_msg_copy(): destination buffer too "
                      "small %" APR_SIZE_T_FMT ", max size is %" APR_SIZE_T_FMT,
-                     smsg->len, smsg->max_size);
+                     smsg->len, dmsg->max_size);
         return  AJP_ETOSMALL;
     }
 

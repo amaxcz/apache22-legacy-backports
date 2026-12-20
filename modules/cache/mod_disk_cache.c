@@ -1250,7 +1250,7 @@ static const char
     int val;
     if (!parse_cache_positive_int(arg, &val))
         return "CacheDirLevels value must be an integer greater than 0";
-    if (val * conf->dirlength > CACHEFILE_LEN)
+    if (val > CACHEFILE_LEN / conf->dirlength)
         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
     conf->dirlevels = val;
     return NULL;
@@ -1263,7 +1263,7 @@ static const char
     int val;
     if (!parse_cache_positive_int(arg, &val))
         return "CacheDirLength value must be an integer greater than 0";
-    if (val * conf->dirlevels > CACHEFILE_LEN)
+    if (val > CACHEFILE_LEN / conf->dirlevels)
         return "CacheDirLevels*CacheDirLength value must not be higher than 20";
 
     conf->dirlength = val;
