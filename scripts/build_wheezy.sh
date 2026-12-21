@@ -198,6 +198,8 @@ apache2 (2.2.22-20+amaxcz.@STAMP@) wheezy; urgency=low
 
 EOF
     if ! dpkg-buildpackage -us -uc -b -j"$NPROC" > /tmp/build/apache2-build.log 2>&1; then
+      mkdir -p "$OUT_DIR/../test-artifacts/wheezy"
+      cp /tmp/build/apache2-build.log "$OUT_DIR/../test-artifacts/wheezy/apache2-build-failed.log"
       tail -n 200 /tmp/build/apache2-build.log
       exit 1
     fi
