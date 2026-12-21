@@ -680,16 +680,19 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
 </VirtualHost>"""
             if mpm == "itk" else ""
         )
-        itk_assign_user = (
-            "AssignUserID nobody nogroup"
+        itk_nobody_vhost = (
+            f"""<VirtualHost 127.0.0.2:{http_port}>
+    ServerName itk-nobody.local
+    AssignUserID nobody nogroup
+</VirtualHost>"""
             if mpm == "itk" and not itk_same_user else ""
         )
         server_user = "www-data"
         itk_listen = f"Listen 127.0.0.2:{http_port}" if mpm == "itk" else ""
+        itk_name_vhost = f"NameVirtualHost 127.0.0.2:{http_port}" if mpm == "itk" else ""
         conf = f"""ServerRoot "{work}"
 User {server_user}
 Group {server_user}
-{itk_assign_user}
 PidFile "{work}/logs/httpd.pid"
 LockFile "{work}/logs/accept.lock"
 ErrorLog "{work}/logs/error.log"
@@ -698,6 +701,7 @@ LogFormat "%P" audit_worker_pid
 CustomLog "{work}/logs/worker-pids.log" audit_worker_pid
 Listen 127.0.0.1:{http_port}
 {itk_listen}
+{itk_name_vhost}
 Listen 127.0.0.1:{unsafe_http_port}
 Listen 127.0.0.1:{https_port}
 ServerName localhost
@@ -725,6 +729,7 @@ AliasMatch "^/alias-denied/(a+)+$" "{work}/htdocs/alias-denied/$1"
 DirectoryIndex index.html
 HttpProtocolOptions Strict
 {itk_vhost}
+{itk_nobody_vhost}
 <VirtualHost 127.0.0.1:{unsafe_http_port}>
     ServerName unsafe.local
     DocumentRoot "{work}/htdocs"
@@ -1801,12 +1806,23 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             f"mod_rpaf did not apply X-Forwarded-For from a trusted proxy: {forwarded_body!r}"
         )
         if mpm == "itk":
-            expected_uid = (os.geteuid() if itk_same_user
-                            else pwd.getpwnam("nobody").pw_uid)
+            expected_uid = www_data.pw_uid
             assert f"REMOTE_UID={expected_uid}".encode() in forwarded_body, (
                 f"mpm-itk request ran under the wrong UID (expected {expected_uid}): "
                 f"{forwarded_body!r}"
             )
+            if not itk_same_user:
+                nobody_req = urllib.request.Request(
+                    f"http://127.0.0.2:{http_port}/cgi-bin/env.sh",
+                    headers={"Host": "itk-nobody.local"},
+                )
+                with urllib.request.urlopen(nobody_req, timeout=10) as resp:
+                    nobody_body = resp.read()
+                nobody_uid = pwd.getpwnam("nobody").pw_uid
+                assert f"REMOTE_UID={nobody_uid}".encode() in nobody_body, (
+                    f"mpm-itk did not switch the dedicated test vhost to nobody "
+                    f"(expected {nobody_uid}): {nobody_body!r}"
+                )
         header_redos_req = urllib.request.Request(
             f"http://127.0.0.1:{http_port}/header-redos.txt"
         )
