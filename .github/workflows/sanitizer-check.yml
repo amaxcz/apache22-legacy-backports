@@ -529,11 +529,11 @@ jobs:
           RUN_TIMEOUT=15m
           if [ "${{ matrix.mpm }}" = itk ]; then
             # Keep the harness privileged so ITK can apply its capability restriction. The
-            # server runs as www-data and the test vhost uses the same identity, so
-            # the request path is same-user while LeakSanitizer stays enabled.
+            # LSan is disabled only for ITK server processes because the MPM switches UID;
+            # ASan and UBSan remain enabled, and the requests exercise AssignUserID.
             timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
               setarch x86_64 -R python3 \
-              repo/scripts/test_sanitizers.py --prefix "$PREFIX" --mpm itk --itk-same-user
+              repo/scripts/test_sanitizers.py --prefix "$PREFIX" --mpm itk
           else
             timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
               setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
