@@ -293,7 +293,7 @@ jobs:
     timeout-minutes: 75
     container:
       image: public.ecr.aws/lts/ubuntu:26.04
-      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+      options: --cap-add=SYS_PTRACE --cap-add=DAC_READ_SEARCH --cap-add=SYS_NICE --security-opt seccomp=unconfined
     strategy:
       fail-fast: true
       max-parallel: 1
