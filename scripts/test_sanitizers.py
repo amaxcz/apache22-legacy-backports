@@ -1936,12 +1936,21 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             htcc = os.path.join(prefix, "sbin", "htcacheclean")
         if os.path.exists(htcc) and os.geteuid() == 0:
             htcc_env = cli_env.copy()
+            # LSan cannot run its leak check after this helper drops privileges.
+            # Keep ASan/UBSan active for the setuid paths.
+            htcc_user_env = htcc_env.copy()
+            asan_options = htcc_user_env.get("ASAN_OPTIONS", "")
+            htcc_user_env["ASAN_OPTIONS"] = ":".join(
+                [option for option in asan_options.split(":")
+                 if option and not option.startswith("detect_leaks=")] + ["detect_leaks=0"]
+            )
+
             cache_root = os.path.join(work, "htcacheclean-user")
             os.makedirs(cache_root, mode=0o755, exist_ok=True)
             os.chown(cache_root, www_data.pw_uid, www_data.pw_gid)
             r_root = subprocess.run([htcc, "-p", cache_root, "-l", "10M"], capture_output=True, env=htcc_env)
             assert_expected_failure(r_root, "htcacheclean should refuse running as root without -u")
-            r_user = subprocess.run([htcc, "-p", cache_root, "-l", "10M", "-u", "www-data", "-D"], capture_output=True, env=htcc_env)
+            r_user = subprocess.run([htcc, "-p", cache_root, "-l", "10M", "-u", "www-data", "-D"], capture_output=True, env=htcc_user_env)
             assert r_user.returncode == 0, f"htcacheclean -u www-data failed: {r_user.stderr}"
 
             deep_cache = os.path.join(work, "htcacheclean-depth")
@@ -1952,7 +1961,7 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
                 os.mkdir(current, 0o755)
             deep_run = subprocess.run(
                 [htcc, "-p", deep_cache, "-l", "10M", "-u", "www-data", "-r", "-D"],
-                capture_output=True, env=htcc_env, cwd=deep_cache,
+                capture_output=True, env=htcc_user_env, cwd=deep_cache,
             )
             assert_expected_failure(deep_run, "htcacheclean should reject depth 65")
             assert b"directory nesting exceeds 64 levels" in deep_run.stderr, (
@@ -1966,8 +1975,8 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             # avoid daemonizing the helper from TSan and ITK suites.
             if mpm == "prefork":
                 daemon_env = {
-                    **htcc_env,
-                    "ASAN_OPTIONS": f"{cli_env.get('ASAN_OPTIONS', '')}:log_path={work}/htcacheclean-asan",
+                    **htcc_user_env,
+                    "ASAN_OPTIONS": f"{htcc_user_env.get('ASAN_OPTIONS', '')}:log_path={work}/htcacheclean-asan",
                 }
                 daemon_start = subprocess.run(
                     [htcc, "-d", "1", "-p", deep_cache, "-l", "10M", "-u", "www-data"],
