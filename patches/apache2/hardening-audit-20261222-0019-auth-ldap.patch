@@ -1,0 +1,154 @@
+Description: Guard authentication and LDAP failure paths
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-22
+
+diff --git a/modules/aaa/mod_authn_dbd.c b/modules/aaa/mod_authn_dbd.c
+index 0b40034..bc2c36f 100644
+--- a/modules/aaa/mod_authn_dbd.c
++++ b/modules/aaa/mod_authn_dbd.c
+@@ -184,8 +184,12 @@ static authn_status authn_dbd_password(request_rec *r, const char *user,
+                     }
+                     j++;
+                 }
+-                apr_table_set(r->subprocess_env, str,
+-                              apr_dbd_get_entry(dbd->driver, row, i));
++                {
++                    const char *value = apr_dbd_get_entry(dbd->driver, row, i);
++                    if (value) {
++                        apr_table_set(r->subprocess_env, str, value);
++                    }
++                }
+                 i++;
+             }
+ #endif
+@@ -289,8 +293,12 @@ static authn_status authn_dbd_realm(request_rec *r, const char *user,
+                     }
+                     j++;
+                 }
+-                apr_table_set(r->subprocess_env, str,
+-                              apr_dbd_get_entry(dbd->driver, row, i));
++                {
++                    const char *value = apr_dbd_get_entry(dbd->driver, row, i);
++                    if (value) {
++                        apr_table_set(r->subprocess_env, str, value);
++                    }
++                }
+                 i++;
+             }
+ #endif
+diff --git a/modules/aaa/mod_authn_dbm.c b/modules/aaa/mod_authn_dbm.c
+index 1f75af5..4ae2ec9 100644
+--- a/modules/aaa/mod_authn_dbm.c
++++ b/modules/aaa/mod_authn_dbm.c
+@@ -137,6 +137,12 @@ static authn_status check_dbm_pw(request_rec *r, const char *user,
+     char *colon_pw;
+     apr_size_t dbm_password_len;
+ 
++    if (!conf->pwfile) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "AuthDBMUserFile is not configured");
++        return AUTH_GENERAL_ERROR;
++    }
++
+     rv = fetch_dbm_value(conf->dbmtype, conf->pwfile, user, &dbm_password,
+                          r->pool);
+ 
+@@ -176,6 +182,12 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
+     char *dbm_hash;
+     char *colon_hash;
+ 
++    if (!conf->pwfile) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                      "AuthDBMUserFile is not configured");
++        return AUTH_GENERAL_ERROR;
++    }
++
+     rv = fetch_dbm_value(conf->dbmtype, conf->pwfile,
+                          apr_pstrcat(r->pool, user, ":", realm, NULL),
+                          &dbm_hash, r->pool);
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index ead630e..7f2ae93 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -262,9 +262,8 @@ static apr_status_t uldap_connection_cleanup(void *param)
+ 
+         free((void *)ldc->binddn);
+         util_ldap_free_password(ldc->bindpw);
+-
+-        /* unlock this entry */
+-        uldap_connection_close(ldc);
++        ldc->binddn = NULL;
++        ldc->bindpw = NULL;
+ 
+     }
+ 
+@@ -816,26 +815,25 @@ start_over:
+             curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
+             if (curl == NULL) {
+                 LDAP_CACHE_UNLOCK();
+-                ldap_memfree(searchdn);
+-                goto comparedn_cached;
+             }
+-            newnode.reqdn = (char *)reqdn;
+-            newnode.dn = (char *)dn;
+-
+-            node = util_ald_cache_fetch(curl->dn_compare_cache, &newnode);
+-            if (   (node == NULL)
+-                || (strcmp(reqdn, node->reqdn) != 0)
+-                || (strcmp(dn, node->dn) != 0))
+-            {
+-                util_ald_cache_insert(curl->dn_compare_cache, &newnode);
++            else {
++                newnode.reqdn = (char *)reqdn;
++                newnode.dn = (char *)dn;
++
++                node = util_ald_cache_fetch(curl->dn_compare_cache, &newnode);
++                if (   (node == NULL)
++                    || (strcmp(reqdn, node->reqdn) != 0)
++                    || (strcmp(dn, node->dn) != 0))
++                {
++                    util_ald_cache_insert(curl->dn_compare_cache, &newnode);
++                }
++                LDAP_CACHE_UNLOCK();
+             }
+-            LDAP_CACHE_UNLOCK();
+         }
+         ldc->reason = "DN Comparison TRUE (checked on server)";
+         result = LDAP_COMPARE_TRUE;
+     }
+     ldap_memfree(searchdn);
+-comparedn_cached:
+     return result;
+ 
+ }
+@@ -2357,11 +2355,13 @@ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
+          * child-process mutex.  Each server config is process-local. */
+         st->util_ldap_cache_lock = NULL;
+         st->util_ldap_cache = NULL;
++        st->cache_rmm = NULL;
+         for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
+             st_vhost = ap_get_module_config(s_vhost->module_config,
+                                             &ldap_module);
+             st_vhost->util_ldap_cache_lock = NULL;
+             st_vhost->util_ldap_cache = NULL;
++            st_vhost->cache_rmm = NULL;
+         }
+         return;
+     }
+diff --git a/modules/ldap/util_ldap_cache_mgr.c b/modules/ldap/util_ldap_cache_mgr.c
+index 6080c61..0e17f95 100644
+--- a/modules/ldap/util_ldap_cache_mgr.c
++++ b/modules/ldap/util_ldap_cache_mgr.c
+@@ -224,6 +224,10 @@ util_url_node_t *util_ald_create_caches(util_ldap_state_t *st, const char *url)
+     util_ald_cache_t *compare_cache;
+     util_ald_cache_t *dn_compare_cache;
+ 
++    if (!st || !st->util_ldap_cache || !st->cache_rmm) {
++        return NULL;
++    }
++
+     /* create the three caches */
+     search_cache = util_ald_create_cache(st,
+                       st->search_cache_size,

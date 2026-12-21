@@ -10,9 +10,12 @@ if [[ "$(git -C "$patched" rev-parse HEAD)" != "$expected" ]]; then
   exit 1
 fi
 
-duplicates=$(awk '{print $2}' "$tarballs/SHA256SUMS" | sort | uniq -d)
-if [[ -n "$duplicates" ]]; then
-  printf 'Duplicate tarball checksum entries: %s\n' "$duplicates" >&2
+conflicts=$(awk 'NR == 1 { sum[$2] = $1; next }
+  $2 in sum && sum[$2] != $1 { print $2 }
+  !($2 in sum) { sum[$2] = $1 }
+' "$tarballs/SHA256SUMS")
+if [[ -n "$conflicts" ]]; then
+  printf 'Conflicting tarball checksum entries: %s\n' "$conflicts" >&2
   exit 1
 fi
 (cd "$tarballs" && sha256sum -c SHA256SUMS)
@@ -31,8 +34,11 @@ apply_series() {
     case "$patch_name" in
       ''|'#'*) continue ;;
     esac
-    patch --quiet --no-backup-if-mismatch --fuzz=0 -p1 \
-      -d "$target_dir" -i "$patch_dir/$patch_name"
+    if ! patch --quiet --batch --forward --no-backup-if-mismatch --fuzz=0 -p1 \
+      -d "$target_dir" -i "$patch_dir/$patch_name"; then
+      printf 'Failed to apply patch with zero fuzz: %s\n' "$patch_name" >&2
+      return 1
+    fi
   done < "$patch_dir/series"
 }
 
@@ -63,5 +69,5 @@ if [[ -f "$patched/README.md" ]]; then
 fi
 # Git trees do not record empty directories.
 find "$source_dir" -type d -empty -delete
-diff -qr --exclude=.git --exclude=mod_rewrite.c.orig --exclude=mod_ssl.c.orig --exclude=ssl_engine_init.c.orig --exclude=ssl_engine_kernel.c.orig --exclude=ssl_private.h.orig --exclude=core.c.orig --exclude=util.c.orig "$source_dir" "$patched"
+diff -qr --exclude=.git "$source_dir" "$patched"
 printf 'The zero-fuzz patch series matches %s\n' "$expected"

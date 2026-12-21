@@ -1,0 +1,88 @@
+Description: Validate support utility failures
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-22
+
+diff --git a/support/ab.c b/support/ab.c
+index 18b20ec..fb243a7 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -1050,7 +1050,7 @@ static void output_results(int sig)
+                 if (i == 0)
+                     t = ap_double_ms(stats[0].time);
+                 else {
+-                    idx = (int) (0.5 + done * i / 100.0);
++                    idx = (int) (0.5 + (double)done * i / 100.0);
+                     if (done > 0 && idx >= done)
+                         idx = done - 1;
+                     t = ap_double_ms(stats[idx].time);
+@@ -1705,7 +1705,7 @@ static int read_connection(struct connection * c)
+ static void test(void)
+ {
+     apr_time_t stoptime;
+-    apr_int16_t rv;
++    apr_status_t rv;
+     int i;
+     apr_status_t status;
+     int snprintf_res = 0;
+diff --git a/support/htdbm.c b/support/htdbm.c
+index bcdb02e..3e9d7f4 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -657,6 +657,7 @@ int main(int argc, const char * const argv[])
+     if (need_file && (rv = htdbm_open(h)) != APR_SUCCESS) {
+         fprintf(stderr, "Error opening database %s: %s\n", h->filename,
+                 apr_strerror(rv, errbuf, sizeof(errbuf)));
++        htdbm_terminate(h);
+         return ERR_FILEPERM;
+     }
+ 
+@@ -684,7 +685,12 @@ int main(int argc, const char * const argv[])
+             changed = 1;
+             break;
+         case HTDBM_LIST:
+-            htdbm_list(h);
++            if ((rv = htdbm_list(h)) != APR_SUCCESS) {
++                fprintf(stderr, "Error listing database %s: %s\n", h->filename,
++                        apr_strerror(rv, errbuf, sizeof(errbuf)));
++                htdbm_terminate(h);
++                return ERR_FILEPERM;
++            }
+             break;
+         default:
+             break;
+diff --git a/support/logresolve.c b/support/logresolve.c
+index 6c5ba8c..3627d3d 100644
+--- a/support/logresolve.c
++++ b/support/logresolve.c
+@@ -191,14 +191,21 @@ static void cgethost (struct in_addr ipnum, char *string, int check)
+             name = strdup(inet_ntoa(ipnum));
+         }
+         else {
+-            new->noname = 0;
+-            name = strdup(hostdata->h_name);
+-            if (check) {
+-                if (name == NULL) {
+-                    perror("strdup");
+-                    fprintf(stderr, "Insufficient memory\n");
+-                    exit(1);
+-                }
++            if (hostdata->h_name) {
++                new->noname = 0;
++                name = strdup(hostdata->h_name);
++            }
++            else {
++                new->noname = UNKNOWN_ERR;
++                errors[UNKNOWN_ERR]++;
++                name = strdup(inet_ntoa(ipnum));
++            }
++            if (name == NULL) {
++                perror("strdup");
++                fprintf(stderr, "Insufficient memory\n");
++                exit(1);
++            }
++            if (check && !new->noname) {
+                 hostdata = gethostbyname(name);
+                 if (hostdata != NULL) {
+                     char **hptr;

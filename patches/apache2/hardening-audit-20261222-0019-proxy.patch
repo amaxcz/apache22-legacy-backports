@@ -1,0 +1,118 @@
+Description: Validate proxy input and response state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-22
+
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index 1779370..f2f22e8 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -513,6 +513,9 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
+                 "ajp_unmarshal_response: Null status");
+         return rc;
+     }
++    if (status < 100 || status > 599) {
++        return AJP_EBAD_HEADER;
++    }
+     r->status = status;
+ 
+     rc = ajp_msg_get_string(msg, &ptr);
+diff --git a/modules/proxy/mod_proxy.c b/modules/proxy/mod_proxy.c
+index 5ea5d6e..ed05a5b 100644
+--- a/modules/proxy/mod_proxy.c
++++ b/modules/proxy/mod_proxy.c
+@@ -1089,7 +1089,10 @@ static int proxy_handler(request_rec *r)
+                         }
+                         cl_a = apr_table_get(r->headers_in, "Content-Length");
+                         if (cl_a) {
+-                            apr_strtoff(&cl, cl_a, &end, 0);
++                            if (apr_strtoff(&cl, cl_a, &end, 10) != APR_SUCCESS ||
++                                end == cl_a || *end != '\0' || cl < 0) {
++                                goto cleanup;
++                            }
+                             /*
+                              * The request body is of length > 0. We cannot
+                              * retry with a direct connection since we already
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index a44c7ee..17e296b 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -327,6 +327,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+     apr_pool_t *p = r->pool;
+     apr_bucket_brigade *out = apr_brigade_create(p, c->bucket_alloc);
+     apr_status_t rv;
++    apr_size_t line_len;
+ 
+     register int n;
+     char *dir, *path, *reldir, *site, *str, *type;
+@@ -527,13 +528,11 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+             return APR_SUCCESS;
+         }
+ 
+-        {
+-            apr_size_t n = strlen(ctx->buffer);
+-            if (n > 0 && ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
+-                ctx->buffer[--n] = '\0';
+-            if (n > 0 && ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
+-                ctx->buffer[--n] = '\0';
+-        }
++        line_len = strlen(ctx->buffer);
++        if (line_len > 0 && ctx->buffer[line_len-1] == CRLF[1])
++            ctx->buffer[--line_len] = '\0';
++        if (line_len > 0 && ctx->buffer[line_len-1] == CRLF[0])
++            ctx->buffer[--line_len] = '\0';
+ 
+         /* a symlink? */
+         if (ctx->buffer[0] == 'l' && (filename = strstr(ctx->buffer, " -> ")) != NULL) {
+@@ -580,7 +579,10 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+                 ctx->firstfile = 0;
+                 ctx->searchidx = filename - ctx->buffer;
+             }
+-            else if (ctx->searchidx != 0 && ctx->buffer[ctx->searchidx] != 0) {
++            else if (ctx->searchidx > 0 &&
++                     (apr_size_t)ctx->searchidx < line_len &&
++                     (filename - ctx->buffer) > ctx->searchidx &&
++                     ctx->buffer[ctx->searchidx - 1] == ' ') {
+                 *(--filename) = ' ';
+                 ctx->buffer[ctx->searchidx - 1] = '\0';
+                 filename = &ctx->buffer[ctx->searchidx];
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index a0fc76c..35ea05d 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -1750,6 +1750,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
+         } else {
+             /* an http/0.9 response */
+             backasswards = 1;
++            proxy_status = HTTP_OK;
+             r->status = 200;
+             r->status_line = "200 OK";
+             backend->close += 1;
+@@ -1903,6 +1904,26 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
+                         continue;
+                     }
+                     else if (rv == APR_EOF) {
++                        if (backasswards) {
++                            e = apr_bucket_eos_create(c->bucket_alloc);
++                            if (!e) {
++                                backend->close = 1;
++                                finish = TRUE;
++                                break;
++                            }
++                            APR_BRIGADE_INSERT_TAIL(bb, e);
++                            status = ap_proxy_buckets_lifetime_transform(r,
++                                                                         bb,
++                                                                         pass_bb);
++                            if (status != APR_SUCCESS ||
++                                ap_pass_brigade(r->output_filters, pass_bb)
++                                != APR_SUCCESS || c->aborted) {
++                                backend->close = 1;
++                            }
++                            apr_brigade_cleanup(bb);
++                            apr_brigade_cleanup(pass_bb);
++                            finish = TRUE;
++                        }
+                         break;
+                     }
+                     else if (rv != APR_SUCCESS) {

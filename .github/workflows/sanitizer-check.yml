@@ -578,6 +578,8 @@ jobs:
             echo "- Apache-Test action: \`${APACHE_TEST_OUTCOME:-not reached}\`"
             if [ "$FLAGS" = '-fsanitize=thread' ]; then
               echo '- LeakSanitizer: not applicable to TSan.'
+            elif [ "$MPM" = 'itk' ]; then
+              echo '- LeakSanitizer: disabled for the focused ITK run; enabled for its Apache-Test run.'
             else
               echo '- LeakSanitizer: enabled for this ASan/UBSan lane.'
             fi

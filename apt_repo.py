@@ -420,6 +420,7 @@ def _render_index_html(
         '<li>Clang TSan, using <code>worker</code></li>'
         '<li>Clang TSan, using <code>event</code></li>'
         '</ul>'
+        '<p>For ITK, LeakSanitizer is disabled only during focused process-identity checks because the MPM changes the server UID. It remains enabled during that profile\'s Apache-Test run, which runs as <code>www-data</code>.</p>'
         '<p>Additional diagnostic and profiling builds (each running the same complete Apache-Test suite):</p>'
         '<ul>'
         '<li>GCC ASan/UBSan at <code>-O0</code> and <code>-O2</code>, using <code>prefork</code></li>'
@@ -960,13 +961,14 @@ def build_apt_repo(
         (stage_dir / "sitemap.xml").write_text(sitemap_xml, encoding="utf-8")
 
         backup_dir = None
+        backup_parent = None
         if output_dir.exists():
-            backup_dir = pathlib.Path(
+            backup_parent = pathlib.Path(
                 tempfile.mkdtemp(
                     prefix=f".{output_dir.name}.backup.", dir=output_dir.parent
                 )
             )
-            backup_dir.rmdir()
+            backup_dir = backup_parent / "previous"
             os.replace(output_dir, backup_dir)
         try:
             os.replace(stage_dir, output_dir)
@@ -975,6 +977,8 @@ def build_apt_repo(
                 try:
                     os.replace(backup_dir, output_dir)
                     backup_dir = None
+                    if backup_parent is not None:
+                        shutil.rmtree(backup_parent, ignore_errors=True)
                 except Exception as rollback_error:
                     raise RuntimeError(
                         f"APT publication failed: {publish_error}; rollback also "
@@ -982,8 +986,8 @@ def build_apt_repo(
                         f"{backup_dir}"
                     ) from publish_error
             raise
-        if backup_dir is not None:
-            shutil.rmtree(backup_dir, ignore_errors=True)
+        if backup_parent is not None:
+            shutil.rmtree(backup_parent, ignore_errors=True)
     except Exception:
         if stage_dir.exists():
             shutil.rmtree(stage_dir, ignore_errors=True)

@@ -1,0 +1,180 @@
+Description: Preserve filter errors and resource ownership
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-22
+
+diff --git a/modules/filters/mod_charset_lite.c b/modules/filters/mod_charset_lite.c
+index 8b5358d..344ebfc 100644
+--- a/modules/filters/mod_charset_lite.c
++++ b/modules/filters/mod_charset_lite.c
+@@ -1098,7 +1098,10 @@ retry_input:
+              * down below, but I suspect that for long-term we need to
+              * do that
+              */
+-            APR_BRIGADE_CONCAT(ctx->bb, bb);
++            rv = ap_save_brigade(f, &ctx->bb, &bb, f->r->pool);
++            if (rv != APR_SUCCESS) {
++                return rv;
++            }
+         }
+         if (buffer_size < INPUT_XLATE_BUF_SIZE) { /* do we have output? */
+             apr_bucket *e;
+@@ -1106,6 +1109,9 @@ retry_input:
+             e = apr_bucket_heap_create(ctx->tmp,
+                                        INPUT_XLATE_BUF_SIZE - buffer_size,
+                                        NULL, f->r->connection->bucket_alloc);
++            if (!e) {
++                return APR_ENOMEM;
++            }
+             /* make sure we insert at the head, because there may be
+              * an eos bucket already there, and the eos bucket should
+              * come after the data
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index af38e23..b445fb1 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -454,6 +454,9 @@ static int flush_libz_buffer(deflate_ctx *ctx, deflate_filter_config *c,
+              b = apr_bucket_heap_create((char *)ctx->buffer,
+                                         deflate_len, NULL,
+                                         bucket_alloc);
++             if (!b) {
++                 return APR_ENOMEM;
++             }
+              APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
+              ctx->stream.next_out = ctx->buffer;
+              ctx->stream.avail_out = c->bufferSize;
+@@ -972,6 +975,9 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
+ 
+                 b = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                            NULL, f->c->bucket_alloc);
++                if (!b) {
++                    return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
++                }
+                 APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
+                 ctx->stream.avail_out = c->bufferSize;
+                 /* Send what we have right now to the next filter. */
+@@ -1250,6 +1256,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                     ap_remove_input_filter(f);
+                     return APR_EGENERAL;
+                 }
++                if (zRC == Z_STREAM_END) {
++                    ctx->input_stream_end = 1;
++                }
+ 
+                 ctx->stream.next_out = ctx->buffer;
+                 len = c->bufferSize - ctx->stream.avail_out;
+@@ -1283,6 +1292,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+                 tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                                  NULL, f->c->bucket_alloc);
++                if (!tmp_heap) {
++                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++                    ap_remove_input_filter(f);
++                    return APR_ENOMEM;
++                }
+                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
+                 ctx->stream.avail_out = c->bufferSize;
+ 
+@@ -1370,6 +1384,12 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                     ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+                     tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                                       NULL, f->c->bucket_alloc);
++                    if (!tmp_heap) {
++                        apr_pool_cleanup_run(r->pool, ctx,
++                                             deflate_ctx_cleanup);
++                        ap_remove_input_filter(f);
++                        return APR_ENOMEM;
++                    }
+                     APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
+                     ctx->stream.avail_out = c->bufferSize;
+                 }
+@@ -1431,6 +1451,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+                 tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                                   NULL, f->c->bucket_alloc);
++                if (!tmp_heap) {
++                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
++                    ap_remove_input_filter(f);
++                    return APR_ENOMEM;
++                }
+                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
+                 ctx->stream.avail_out = c->bufferSize;
+ 
+@@ -1748,6 +1773,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+         /* first bucket contains zlib header */
+         if (!ctx->inflate_init++) {
+             if (len < 10) {
++                if (!APR_BUCKET_IS_EOS(e)) {
++                    APR_BUCKET_REMOVE(e);
++                    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, e);
++                    continue;
++                }
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                               "Insufficient data for inflate");
+                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+@@ -1870,6 +1900,9 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
+                 b = apr_bucket_heap_create((char *)ctx->buffer, len,
+                                            NULL, f->c->bucket_alloc);
++                if (!b) {
++                    return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
++                }
+                 APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
+                 ctx->stream.avail_out = c->bufferSize;
+                 /* Send what we have right now to the next filter. */
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index e27304c..693680f 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -858,8 +858,13 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+         if ((rv = apr_file_close(ctx->proc->in)) != APR_SUCCESS) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                           "apr_file_close(child input)");
++            if (error) {
++                APR_BRIGADE_INSERT_TAIL(bb, error);
++                return AP_FILTER_ERROR;
++            }
+             return rv;
+         }
++        ctx->proc->in = NULL;
+         /* since we've seen eos and closed the child's stdin, set the proper pipe
+          * timeout; we don't care if we don't return from apr_file_read() for a while...
+          */
+@@ -868,6 +873,10 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+         if (rv) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                           "apr_file_pipe_timeout_set(child output)");
++            if (error) {
++                APR_BRIGADE_INSERT_TAIL(bb, error);
++                return AP_FILTER_ERROR;
++            }
+             return rv;
+         }
+     }
+@@ -1045,7 +1054,8 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
+     }
+ 
+     rv = ef_unified_filter(f, bb);
+-    if (rv != APR_SUCCESS && ctx->dc->onfail == 1) {
++    if (rv != APR_SUCCESS && rv != AP_FILTER_ERROR &&
++        ctx->dc->onfail == 1) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
+                       "ef_unified_filter() failed; removing input filter");
+         ap_remove_input_filter(f);
+diff --git a/modules/filters/mod_substitute.c b/modules/filters/mod_substitute.c
+index 172c2b5..2ee3c8c 100644
+--- a/modules/filters/mod_substitute.c
++++ b/modules/filters/mod_substitute.c
+@@ -567,8 +567,10 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+                             apr_brigade_cleanup(ctx->passbb);
+                             num = 0;
+                             apr_pool_clear(ctx->tpool);
+-                            if (rv != APR_SUCCESS)
++                            if (rv != APR_SUCCESS) {
++                                subst_cleanup_on_err(ctx);
+                                 return rv;
++                            }
+                         }
+                         b = tmp_b;
+                     }

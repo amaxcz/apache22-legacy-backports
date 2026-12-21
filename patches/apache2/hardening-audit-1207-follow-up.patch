@@ -1,0 +1,1677 @@
+From 97e289e46ba3942003dea382aad1de2256c3ed05 Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 13:39:14 +0100
+Subject: [PATCH] fix: close confirmed audit 1207 defects
+
+---
+ modules/aaa/mod_auth_digest.c          |   3 +-
+ modules/aaa/mod_authnz_ldap.c          |   2 +-
+ modules/aaa/mod_authz_owner.c          |   1 +
+ modules/cache/cache_hash.c             |   5 +-
+ modules/cache/cache_util.c             |   8 +-
+ modules/cache/mod_cache.c              |  22 ++-
+ modules/cache/mod_disk_cache.c         |  10 +
+ modules/cache/mod_file_cache.c         |  24 +++
+ modules/database/mod_dbd.c             |  40 +++-
+ modules/dav/lock/locks.c               |  38 ++--
+ modules/dav/main/liveprop.c            |  19 +-
+ modules/dav/main/util.c                |   7 +-
+ modules/debug/mod_dumpio.c             |   3 +
+ modules/echo/mod_echo.c                |   4 +
+ modules/experimental/mod_case_filter.c |  13 +-
+ modules/filters/mod_deflate.c          | 260 +++++++++++++++++--------
+ modules/filters/mod_reqtimeout.c       |  23 ++-
+ modules/generators/mod_autoindex.c     |  10 +-
+ modules/generators/mod_cgid.c          |  38 +++-
+ modules/http/chunk_filter.c            |  26 ++-
+ modules/http/http_etag.c               |  17 +-
+ modules/http/mod_mime.c                |  10 +
+ modules/ldap/util_ldap_cache.c         |  10 +-
+ modules/loggers/mod_log_config.c       |   6 +-
+ modules/mappers/mod_imagemap.c         |  22 ++-
+ modules/mappers/mod_negotiation.c      |  36 +++-
+ modules/mappers/mod_rewrite.c          |   6 +
+ modules/mappers/mod_so.c               |  19 +-
+ modules/mappers/mod_userdir.c          |   2 +-
+ modules/metadata/mod_cern_meta.c       |  12 +-
+ modules/metadata/mod_ident.c           |   5 +-
+ modules/metadata/mod_unique_id.c       |   8 +-
+ modules/metadata/mod_usertrack.c       |  10 +-
+ modules/proxy/mod_proxy_http.c         |   5 +-
+ modules/proxy/proxy_util.c             | 117 ++++++++---
+ modules/ssl/ssl_engine_vars.c          |   2 +-
+ server/config.c                        |  23 ++-
+ server/core.c                          |   9 +
+ server/log.c                           |  86 ++++++--
+ server/mpm/experimental/event/event.c  |   8 +-
+ server/mpm/worker/worker.c             |   9 +-
+ server/protocol.c                      |  10 +-
+ server/scoreboard.c                    |  27 ++-
+ server/util.c                          |  57 ++++--
+ server/util_pcre.c                     |   5 +-
+ server/util_script.c                   |   8 +-
+ server/util_time.c                     |  16 +-
+ server/vhost.c                         |   7 +-
+ support/ab.c                           |  17 +-
+ support/checkgid.c                     |   2 +
+ support/htcacheclean.c                 |  22 ++-
+ support/htdbm.c                        |   7 +
+ support/httxt2dbm.c                    |   7 +-
+ support/suexec.c                       |   7 +-
+ 54 files changed, 927 insertions(+), 243 deletions(-)
+
+diff --git a/modules/aaa/mod_auth_digest.c b/modules/aaa/mod_auth_digest.c
+index 7ca31a7..4a9206f 100644
+--- a/modules/aaa/mod_auth_digest.c
++++ b/modules/aaa/mod_auth_digest.c
+@@ -1135 +1135,2 @@ static int get_digest_rec(request_rec *r, digest_header_rec *resp)
+-            opaque_num <= 0) {
++            opaque_num <= 0 ||
++            (apr_uint64_t)opaque_num > (apr_uint64_t)ULONG_MAX) {
+diff --git a/modules/aaa/mod_authnz_ldap.c b/modules/aaa/mod_authnz_ldap.c
+index a1a20be..99753d9 100644
+--- a/modules/aaa/mod_authnz_ldap.c
++++ b/modules/aaa/mod_authnz_ldap.c
+@@ -1068 +1068 @@ static const char *mod_auth_ldap_add_group_attribute(cmd_parms *cmd, void *confi
+-    if (sec->groupattr->nelts > GROUPATTR_MAX_ELTS)
++    if (sec->groupattr->nelts >= GROUPATTR_MAX_ELTS)
+diff --git a/modules/aaa/mod_authz_owner.c b/modules/aaa/mod_authz_owner.c
+index bfe19e4..8a54030 100644
+--- a/modules/aaa/mod_authz_owner.c
++++ b/modules/aaa/mod_authz_owner.c
+@@ -76,0 +77 @@ static int check_file_owner(request_rec *r)
++        status = APR_SUCCESS;
+diff --git a/modules/cache/cache_hash.c b/modules/cache/cache_hash.c
+index 903ad51..9679d43 100644
+--- a/modules/cache/cache_hash.c
++++ b/modules/cache/cache_hash.c
+@@ -81 +81,4 @@ static cache_hash_entry_t **alloc_array(cache_hash_t *ht, int max)
+-   return calloc(1, sizeof(*ht->array) * (max + 1));
++   if (max < 0 || (apr_size_t)max >= APR_SIZE_MAX / sizeof(*ht->array)) {
++       return NULL;
++   }
++   return calloc((apr_size_t)max + 1, sizeof(*ht->array));
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index 202af7d..d25ee3c 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -54,0 +55,3 @@ static int uri_meets_conditions(const apr_uri_t filter, const int pathlen,
++    if (filter.path == NULL) {
++        return 0;
++    }
+@@ -351 +354 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+-        ap_log_error(APLOG_MARK, APLOG_ERR, APR_EEXIST, r->server,
++        ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+@@ -739 +742,2 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
+-                      apr_psprintf(r->pool, "%lu", (unsigned long)age));
++                      apr_psprintf(r->pool, "%" APR_INT64_T_FMT,
++                                   (apr_int64_t)age));
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index e6e0712..0fdb66c 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -1349,4 +1349,7 @@ static const char *add_cache_enable(cmd_parms *parms, void *dummy,
+-    new = apr_array_push(conf->cacheenable);
+-    new->type = type;
+-    if (apr_uri_parse(parms->pool, url, &(new->url))) {
+-        return NULL;
++    {
++        apr_uri_t parsed_url;
++        if (apr_uri_parse(parms->pool, url, &parsed_url) != APR_SUCCESS) {
++            return "CacheEnable: invalid URL";
++        }
++        new = apr_array_push(conf->cacheenable);
++        new->url = parsed_url;
+@@ -1353,0 +1357 @@ static const char *add_cache_enable(cmd_parms *parms, void *dummy,
++    new->type = type;
+@@ -1372,3 +1376,7 @@ static const char *add_cache_disable(cmd_parms *parms, void *dummy,
+-    new = apr_array_push(conf->cachedisable);
+-    if (apr_uri_parse(parms->pool, url, &(new->url))) {
+-        return NULL;
++    {
++        apr_uri_t parsed_url;
++        if (apr_uri_parse(parms->pool, url, &parsed_url) != APR_SUCCESS) {
++            return "CacheDisable: invalid URL";
++        }
++        new = apr_array_push(conf->cachedisable);
++        new->url = parsed_url;
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 8c816e8..5c203ab 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -688,0 +689,5 @@ static apr_status_t read_array(request_rec *r, apr_array_header_t* arr,
++        if (p == 0 || w[p - 1] != '\n') {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_EGENERAL, r,
++                          "Incomplete line in vary array.");
++            return APR_EGENERAL;
++        }
+@@ -759,0 +765,5 @@ static apr_status_t read_table(cache_handle_t *handle, request_rec *r,
++        if (p == 0 || w[p - 1] != '\n') {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_EGENERAL, r,
++                          "Incomplete line in cached headers.");
++            return APR_EGENERAL;
++        }
+diff --git a/modules/cache/mod_file_cache.c b/modules/cache/mod_file_cache.c
+index ab27651..05d19c8 100644
+--- a/modules/cache/mod_file_cache.c
++++ b/modules/cache/mod_file_cache.c
+@@ -279,0 +280,4 @@ static int mmap_handler(request_rec *r, a_file *file)
++    if (bb == NULL) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
++
+@@ -284,0 +289,4 @@ static int mmap_handler(request_rec *r, a_file *file)
++    if (b == NULL) {
++        apr_brigade_destroy(bb);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+@@ -286,0 +295,4 @@ static int mmap_handler(request_rec *r, a_file *file)
++    if (b == NULL) {
++        apr_brigade_destroy(bb);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+@@ -301,0 +314,4 @@ static int sendfile_handler(request_rec *r, a_file *file)
++    if (bb == NULL) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
++
+@@ -303,0 +320,4 @@ static int sendfile_handler(request_rec *r, a_file *file)
++    if (b == NULL) {
++        apr_brigade_destroy(bb);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+@@ -305,0 +326,4 @@ static int sendfile_handler(request_rec *r, a_file *file)
++    if (b == NULL) {
++        apr_brigade_destroy(bb);
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index 82f2d2a..08fb1ca 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -627,0 +628 @@ static apr_status_t dbd_setup_init(apr_pool_t *pool, server_rec *s)
++            group->pool = NULL;
+@@ -630 +631,4 @@ static apr_status_t dbd_setup_init(apr_pool_t *pool, server_rec *s)
+-            return rv2;
++            if (rv == APR_SUCCESS) {
++                rv = rv2;
++            }
++            continue;
+@@ -650 +654,3 @@ static apr_status_t dbd_setup_init(apr_pool_t *pool, server_rec *s)
+-             return rv2;
++             if (rv == APR_SUCCESS) {
++                 rv = rv2;
++             }
+@@ -710 +716,10 @@ DBD_DECLARE_NONSTD(void) ap_dbd_close(server_rec *s, ap_dbd_t *rec)
+-    svr_cfg *svr = ap_get_module_config(s->module_config, &dbd_module);
++    svr_cfg *svr;
++
++    if (s == NULL || rec == NULL) {
++        return;
++    }
++    svr = ap_get_module_config(s->module_config, &dbd_module);
++
++    if (svr == NULL || svr->cfg == NULL || svr->group == NULL) {
++        return;
++    }
+@@ -745,3 +760,3 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+-    svr_cfg *svr = ap_get_module_config(s->module_config, &dbd_module);
+-    dbd_group_t *group = svr->group;
+-    dbd_cfg_t *cfg = svr->cfg;
++    svr_cfg *svr;
++    dbd_group_t *group;
++    dbd_cfg_t *cfg;
+@@ -752,0 +768,10 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
++    if (s == NULL || pool == NULL) {
++        return NULL;
++    }
++    svr = ap_get_module_config(s->module_config, &dbd_module);
++    if (svr == NULL || svr->group == NULL || svr->cfg == NULL) {
++        return NULL;
++    }
++    group = svr->group;
++    cfg = svr->cfg;
++
+@@ -807,0 +833,3 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
++        if (group->pool == NULL) {
++            return NULL;
++        }
+diff --git a/modules/dav/lock/locks.c b/modules/dav/lock/locks.c
+index c143a89..81bf564 100644
+--- a/modules/dav/lock/locks.c
++++ b/modules/dav/lock/locks.c
+@@ -143,10 +143,8 @@ typedef struct dav_lock_indirect
+-#define dav_size_direct(a)  (1 + sizeof(dav_lock_discovery_fixed) \
+-                               + sizeof(apr_uuid_t) \
+-                               + ((a)->owner ? strlen((a)->owner) : 0) \
+-                               + ((a)->auth_user ? strlen((a)->auth_user) : 0) \
+-                               + 2)
+-
+-/* Stored indirect lock info - lock token and apr_datum_t */
+-#define dav_size_indirect(a) (1 + sizeof(apr_uuid_t) \
+-                                + sizeof(time_t) \
+-                                + sizeof((a)->key.dsize) + (a)->key.dsize)
++static int dav_lock_size_add(apr_size_t *size, apr_size_t amount)
++{
++    if (amount > APR_SIZE_MAX - *size) {
++        return 0;
++    }
++    *size += amount;
++    return 1;
++}
+@@ -445,0 +444 @@ static dav_error * dav_generic_save_lock_record(dav_lockdb *lockdb,
++    apr_size_t item_size;
+@@ -471 +470,9 @@ static dav_error * dav_generic_save_lock_record(dav_lockdb *lockdb,
+-        val.dsize += dav_size_direct(dp);
++        item_size = 1 + sizeof(dav_lock_discovery_fixed) + sizeof(apr_uuid_t) + 2;
++        if ((dp->owner && !dav_lock_size_add(&item_size, strlen(dp->owner))) ||
++            (dp->auth_user &&
++             !dav_lock_size_add(&item_size, strlen(dp->auth_user))) ||
++            !dav_lock_size_add(&val.dsize, item_size)) {
++            return dav_new_error(lockdb->info->pool,
++                                 HTTP_INTERNAL_SERVER_ERROR, 0,
++                                 "Lock record size overflow.");
++        }
+@@ -475 +482,8 @@ static dav_error * dav_generic_save_lock_record(dav_lockdb *lockdb,
+-        val.dsize += dav_size_indirect(ip);
++        item_size = 1 + sizeof(apr_uuid_t) + sizeof(time_t) +
++                    sizeof(ip->key.dsize);
++        if (!dav_lock_size_add(&item_size, ip->key.dsize) ||
++            !dav_lock_size_add(&val.dsize, item_size)) {
++            return dav_new_error(lockdb->info->pool,
++                                 HTTP_INTERNAL_SERVER_ERROR, 0,
++                                 "Lock record size overflow.");
++        }
+diff --git a/modules/dav/main/liveprop.c b/modules/dav/main/liveprop.c
+index d170d75..7c237f7 100644
+--- a/modules/dav/main/liveprop.c
++++ b/modules/dav/main/liveprop.c
+@@ -57,0 +58,3 @@ DAV_DECLARE(long) dav_get_liveprop_ns_index(const char *uri)
++    if (dav_liveprop_uris == NULL || uri == NULL) {
++        return 0;
++    }
+@@ -69 +72,6 @@ DAV_DECLARE(void) dav_add_all_liveprop_xmlns(apr_pool_t *p,
+-    apr_hash_index_t *idx = apr_hash_first(p, dav_liveprop_uris);
++    apr_hash_index_t *idx;
++
++    if (dav_liveprop_uris == NULL) {
++        return;
++    }
++    idx = apr_hash_first(p, dav_liveprop_uris);
+@@ -87 +95 @@ DAV_DECLARE(int) dav_do_find_liveprop(const char *ns_uri, const char *name,
+-    const char * const *uris = group->namespace_uris;
++    const char * const *uris;
+@@ -90,0 +99,7 @@ DAV_DECLARE(int) dav_do_find_liveprop(const char *ns_uri, const char *name,
++    if (ns_uri == NULL || name == NULL || group == NULL ||
++        group->namespace_uris == NULL || group->specs == NULL ||
++        hooks == NULL) {
++        return 0;
++    }
++    uris = group->namespace_uris;
++
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index bf82822..1c3d5a7 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -619,2 +619,5 @@ static dav_error * dav_add_if_state(apr_pool_t *p, dav_if_header *ih,
+-        if ((err = (*locks_hooks->parse_locktoken)(p, state_token,
+-                                                   &new_sl->locktoken)) != NULL) {
++        if (locks_hooks == NULL || locks_hooks->parse_locktoken == NULL) {
++            new_sl->type = dav_if_unknown;
++        }
++        else if ((err = (*locks_hooks->parse_locktoken)(p, state_token,
++                                                        &new_sl->locktoken)) != NULL) {
+diff --git a/modules/debug/mod_dumpio.c b/modules/debug/mod_dumpio.c
+index 8f15da4..9379161 100644
+--- a/modules/debug/mod_dumpio.c
++++ b/modules/debug/mod_dumpio.c
+@@ -159,0 +160,3 @@ static int dumpio_output_filter (ap_filter_t *f, apr_bucket_brigade *bb)
++            if (flush == NULL) {
++                return APR_ENOMEM;
++            }
+diff --git a/modules/echo/mod_echo.c b/modules/echo/mod_echo.c
+index cfaaf84..8dcccb6 100644
+--- a/modules/echo/mod_echo.c
++++ b/modules/echo/mod_echo.c
+@@ -74,0 +75,4 @@ static int process_echo_connection(conn_rec *c)
++        if (b == NULL) {
++            rv = APR_ENOMEM;
++            break;
++        }
+diff --git a/modules/experimental/mod_case_filter.c b/modules/experimental/mod_case_filter.c
+index c7d734b..034a579 100644
+--- a/modules/experimental/mod_case_filter.c
++++ b/modules/experimental/mod_case_filter.c
+@@ -63,0 +64,3 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
++    if (pbbOut == NULL) {
++        return APR_ENOMEM;
++    }
+@@ -77,0 +81,4 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
++            if (pbktEOS == NULL) {
++                apr_brigade_destroy(pbbOut);
++                return APR_ENOMEM;
++            }
+@@ -85 +92 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
+-            apr_brigade_cleanup(pbbOut);
++            apr_brigade_destroy(pbbOut);
+@@ -96 +103 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
+-            apr_brigade_cleanup(pbbOut);
++            apr_brigade_destroy(pbbOut);
+@@ -106 +113 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
+-            apr_brigade_cleanup(pbbOut);
++            apr_brigade_destroy(pbbOut);
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index b445fb1..f16da14 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -400,0 +401,6 @@ typedef struct deflate_ctx_t
++    unsigned char inflate_extra_length[2];
++    apr_size_t inflate_extra_length_bytes;
++    apr_size_t inflate_extra_remaining;
++    apr_size_t inflate_hcrc_remaining;
++    int inflate_header_state;
++    unsigned char inflate_header_flags;
+@@ -458 +464 @@ static int flush_libz_buffer(deflate_ctx *ctx, deflate_filter_config *c,
+-                 return APR_ENOMEM;
++                 return Z_MEM_ERROR;
+@@ -907,0 +914,2 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
++            f->ctx = NULL;
++            ap_remove_output_filter(f);
+@@ -1185,0 +1194 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
++                    ap_remove_input_filter(f);
+@@ -1558,0 +1568,131 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
++/* Consume a gzip header across bucket boundaries.  Return 1 while the
++ * header is incomplete, 0 when data points at the deflate stream, and -1
++ * for a malformed header.  A return value of 2 means this is not a gzip
++ * deflate stream and preserves the historical pass-through behavior. */
++static int inflate_out_header(deflate_ctx *ctx, const char **data,
++                              apr_size_t *len)
++{
++    const unsigned char *p = (const unsigned char *)*data;
++    apr_size_t n = *len;
++
++    while (!ctx->inflate_init) {
++        apr_size_t take;
++
++        switch (ctx->inflate_header_state) {
++        case 0: /* fixed ten-byte gzip header */
++            take = sizeof(ctx->input_header) - ctx->input_header_length;
++            if (take > n) {
++                take = n;
++            }
++            memcpy(ctx->input_header + ctx->input_header_length, p, take);
++            ctx->input_header_length += take;
++            p += take;
++            n -= take;
++            if (ctx->input_header_length < sizeof(ctx->input_header)) {
++                goto incomplete;
++            }
++            if (ctx->input_header[2] != Z_DEFLATED) {
++                return 2;
++            }
++            ctx->inflate_header_flags = ctx->input_header[3];
++            if (ctx->input_header[0] != deflate_magic[0] ||
++                ctx->input_header[1] != deflate_magic[1] ||
++                (ctx->inflate_header_flags & RESERVED) != 0) {
++                return -1;
++            }
++            ctx->inflate_header_state = (ctx->inflate_header_flags & EXTRA_FIELD)
++                                      ? 1
++                                      : ((ctx->inflate_header_flags & ORIG_NAME)
++                                         ? 3
++                                         : ((ctx->inflate_header_flags & COMMENT)
++                                            ? 4
++                                            : ((ctx->inflate_header_flags & HEAD_CRC)
++                                               ? 5 : 6)));
++            break;
++
++        case 1: /* two-byte little-endian XLEN */
++            take = 2 - ctx->inflate_extra_length_bytes;
++            if (take > n) {
++                take = n;
++            }
++            memcpy(ctx->inflate_extra_length + ctx->inflate_extra_length_bytes,
++                   p, take);
++            ctx->inflate_extra_length_bytes += take;
++            p += take;
++            n -= take;
++            if (ctx->inflate_extra_length_bytes < 2) {
++                goto incomplete;
++            }
++            ctx->inflate_extra_remaining =
++                (apr_size_t)ctx->inflate_extra_length[0] |
++                ((apr_size_t)ctx->inflate_extra_length[1] << 8);
++            ctx->inflate_header_state = 2;
++            break;
++
++        case 2: /* optional extra field */
++            take = ctx->inflate_extra_remaining < n
++                 ? ctx->inflate_extra_remaining : n;
++            p += take;
++            n -= take;
++            ctx->inflate_extra_remaining -= take;
++            if (ctx->inflate_extra_remaining != 0) {
++                goto incomplete;
++            }
++            ctx->inflate_header_state = (ctx->inflate_header_flags & ORIG_NAME)
++                                      ? 3
++                                      : ((ctx->inflate_header_flags & COMMENT)
++                                         ? 4
++                                         : ((ctx->inflate_header_flags & HEAD_CRC)
++                                            ? 5 : 6));
++            break;
++
++        case 3: /* zero-terminated original name */
++        case 4: /* zero-terminated comment */
++            while (n != 0 && *p != '\0') {
++                ++p;
++                --n;
++            }
++            if (n == 0) {
++                goto incomplete;
++            }
++            ++p;
++            --n;
++            ctx->inflate_header_state =
++                (ctx->inflate_header_state == 3 &&
++                 (ctx->inflate_header_flags & COMMENT)) ? 4 :
++                ((ctx->inflate_header_flags & HEAD_CRC) ? 5 : 6);
++            break;
++
++        case 5: /* two-byte header CRC */
++            if (ctx->inflate_hcrc_remaining == 0) {
++                ctx->inflate_hcrc_remaining = 2;
++            }
++            take = ctx->inflate_hcrc_remaining;
++            if (take > n) {
++                take = n;
++            }
++            p += take;
++            n -= take;
++            ctx->inflate_hcrc_remaining -= take;
++            if (ctx->inflate_hcrc_remaining != 0) {
++                goto incomplete;
++            }
++            ctx->inflate_header_state = 6;
++            break;
++
++        case 6:
++            ctx->inflate_init = 1;
++            break;
++        }
++    }
++
++    *data = (const char *)p;
++    *len = n;
++    return 0;
++
++incomplete:
++    *data = (const char *)p;
++    *len = n;
++    return 1;
++}
++
+@@ -1562,2 +1701,0 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+-    int zlib_method;
+-    int zlib_flags;
+@@ -1660,0 +1799,5 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
++            if (!ctx->inflate_init) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "inflate: incomplete gzip header");
++                return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
++            }
+@@ -1773,11 +1916,9 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+-        /* first bucket contains zlib header */
+-        if (!ctx->inflate_init++) {
+-            if (len < 10) {
+-                if (!APR_BUCKET_IS_EOS(e)) {
+-                    APR_BUCKET_REMOVE(e);
+-                    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, e);
+-                    continue;
+-                }
+-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                              "Insufficient data for inflate");
+-                return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
++        /* Gzip headers, including optional fields, can cross bucket
++         * boundaries.  Consume only header bytes and leave any body bytes
++         * in this bucket for zlib below. */
++        if (!ctx->inflate_init) {
++            apr_size_t previous_header_bytes = ctx->input_header_length;
++            int header_status = inflate_out_header(ctx, &data, &len);
++            if (header_status == 1) {
++                apr_bucket_delete(e);
++                continue;
+@@ -1785,8 +1926,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+-            else  {
+-                zlib_method = data[2];
+-                zlib_flags = data[3];
+-                if (zlib_method != Z_DEFLATED) {
+-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+-                                  "inflate: data not deflated!");
+-                    inflate_out_filter_abort(f, ctx, APR_SUCCESS);
+-                    return ap_pass_brigade(f->next, bb);
++            if (header_status == 2) {
++                apr_size_t current_header_bytes =
++                    sizeof(ctx->input_header) - previous_header_bytes;
++                apr_bucket *header_bucket;
++                apr_bucket_brigade *out;
++
++                header_bucket = apr_bucket_transient_create(
++                    (const char *)ctx->input_header,
++                    sizeof(ctx->input_header), f->c->bucket_alloc);
++                if (header_bucket == NULL) {
++                    return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
+@@ -1794,5 +1938,3 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+-                if (data[0] != deflate_magic[0] ||
+-                    data[1] != deflate_magic[1] ||
+-                    (zlib_flags & RESERVED) != 0) {
+-                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                                      "inflate: bad header");
++                APR_BRIGADE_INSERT_BEFORE(e, header_bucket);
++                if (current_header_bytes < len &&
++                    apr_bucket_split(e, current_header_bytes) != APR_SUCCESS) {
+@@ -1801,49 +1943,15 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+-                data += 10 ;
+-                len -= 10 ;
+-           }
+-           if (zlib_flags & EXTRA_FIELD) {
+-               unsigned int bytes;
+-               if (len < 2) {
+-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+-               }
+-               bytes = (unsigned int)(unsigned char)data[0];
+-               bytes += ((unsigned int)(unsigned char)data[1]) << 8;
+-               bytes += 2;
+-               if (len < bytes) {
+-                   ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+-                                 "inflate: extra field too big (not "
+-                                 "supported)");
+-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+-               }
+-               data += bytes;
+-               len -= bytes;
+-           }
+-           if (zlib_flags & ORIG_NAME) {
+-               while (len > 0 && *data) {
+-                   len--;
+-                   data++;
+-               }
+-               if (len == 0) {
+-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+-               }
+-               len--;
+-               data++;
+-           }
+-           if (zlib_flags & COMMENT) {
+-               while (len > 0 && *data) {
+-                   len--;
+-                   data++;
+-               }
+-               if (len == 0) {
+-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+-               }
+-               len--;
+-               data++;
+-           }
+-           if (zlib_flags & HEAD_CRC) {
+-               if (len < 2) {
+-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+-               }
+-               len -= 2;
+-               data += 2;
+-           }
++                APR_BUCKET_REMOVE(e);
++                apr_bucket_delete(e);
++                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                              "inflate: data not deflated!");
++                out = ctx->bb;
++                APR_BRIGADE_CONCAT(out, bb);
++                ctx->bb = NULL;
++                inflate_out_filter_abort(f, ctx, APR_SUCCESS);
++                return ap_pass_brigade(f->next, out);
++            }
++            if (header_status < 0) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "inflate: bad header");
++                return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
++            }
+diff --git a/modules/filters/mod_reqtimeout.c b/modules/filters/mod_reqtimeout.c
+index 943a9a3..710ba93 100644
+--- a/modules/filters/mod_reqtimeout.c
++++ b/modules/filters/mod_reqtimeout.c
+@@ -240 +240,4 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+-    rv = apr_socket_timeout_set(ccfg->socket, MIN(time_left, saved_sock_timeout));
++    rv = apr_socket_timeout_set(ccfg->socket,
++                                (saved_sock_timeout >= 0 &&
++                                 saved_sock_timeout < time_left)
++                                ? saved_sock_timeout : time_left);
+@@ -308,0 +312,14 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
++            if (APR_STATUS_IS_EINTR(rv)) {
++                rv = check_time_left(ccfg, &time_left);
++                if (rv != APR_SUCCESS) {
++                    break;
++                }
++                rv = apr_socket_timeout_set(ccfg->socket,
++                        (saved_sock_timeout >= 0 &&
++                         saved_sock_timeout < time_left)
++                        ? saved_sock_timeout : time_left);
++                if (rv != APR_SUCCESS) {
++                    break;
++                }
++                continue;
++            }
+@@ -317 +334,3 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
+-                                   MIN(time_left, saved_sock_timeout));
++                                   (saved_sock_timeout >= 0 &&
++                                    saved_sock_timeout < time_left)
++                                   ? saved_sock_timeout : time_left);
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 0a28bc4..fa01e19 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -868,0 +869,4 @@ static char *find_desc(autoindex_config_rec *dcfg, const char *filename_full)
++    if (filename_full == NULL) {
++        return NULL;
++    }
++
+@@ -1414 +1418,3 @@ static struct ent *make_autoindex_entry(const apr_finfo_t *dirent,
+-            rr->filename = ap_make_dirstr_parent (rr->pool, rr->filename);
++            if (rr->filename != NULL) {
++                rr->filename = ap_make_dirstr_parent(rr->pool, rr->filename);
++            }
+@@ -1945 +1951 @@ static int dsortf(struct ent **e1, struct ent **e2)
+-        return -1;
++        return ((*e2)->name[0] == '/') ? 0 : -1;
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 731b648..946902f 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -50,0 +51,4 @@
++#include <signal.h>
++#if APR_HAVE_SYS_SELECT_H
++#include <sys/select.h>
++#endif
+@@ -89 +93 @@ static pid_t daemon_pid;
+-static int daemon_should_exit = 0;
++static volatile sig_atomic_t daemon_should_exit = 0;
+@@ -690,0 +695,6 @@ static int cgid_server(void *data)
++    if (sd >= FD_SETSIZE) {
++        close(sd);
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, main_server,
++                     "cgid socket descriptor exceeds select() capacity");
++        return APR_EINVAL;
++    }
+@@ -745,0 +756,3 @@ static int cgid_server(void *data)
++        fd_set accept_fds;
++        struct timeval accept_timeout;
++        int ready;
+@@ -762,0 +776,23 @@ static int cgid_server(void *data)
++        /* Bound the time spent waiting for accept() so a SIGHUP received
++         * just before this wait cannot be lost and leave the daemon stuck. */
++        FD_ZERO(&accept_fds);
++        FD_SET(sd, &accept_fds);
++        accept_timeout.tv_sec = 1;
++        accept_timeout.tv_usec = 0;
++        ready = select(sd + 1, &accept_fds, NULL, NULL, &accept_timeout);
++        if (daemon_should_exit) {
++            break;
++        }
++        if (ready == 0) {
++            continue;
++        }
++        if (ready < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            rv = errno;
++            ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
++                         "Error waiting on cgid socket");
++            break;
++        }
++
+diff --git a/modules/http/chunk_filter.c b/modules/http/chunk_filter.c
+index 666c2b6..99edd89 100644
+--- a/modules/http/chunk_filter.c
++++ b/modules/http/chunk_filter.c
+@@ -137,0 +138,6 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
++            if (e == NULL) {
++                if (more != NULL) {
++                    apr_brigade_destroy(more);
++                }
++                return APR_ENOMEM;
++            }
+@@ -144,0 +151,6 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
++            if (e == NULL) {
++                if (more != NULL) {
++                    apr_brigade_destroy(more);
++                }
++                return APR_ENOMEM;
++            }
+@@ -180,0 +193,6 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
++            if (e == NULL) {
++                if (more != NULL) {
++                    apr_brigade_destroy(more);
++                }
++                return APR_ENOMEM;
++            }
+@@ -186 +204,7 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
+-        if (rv != APR_SUCCESS || eos != NULL) {
++        if (rv != APR_SUCCESS) {
++            if (more != NULL) {
++                apr_brigade_destroy(more);
++            }
++            return rv;
++        }
++        if (eos != NULL) {
+diff --git a/modules/http/http_etag.c b/modules/http/http_etag.c
+index a7d3d9c..e3d1027 100644
+--- a/modules/http/http_etag.c
++++ b/modules/http/http_etag.c
+@@ -175 +175 @@ AP_DECLARE(void) ap_set_etag(request_rec *r)
+-    if (!r->vlist_validator) {
++    if (!r->vlist_validator || !r->vlist_validator[0]) {
+@@ -201 +201,14 @@ AP_DECLARE(void) ap_set_etag(request_rec *r)
+-        vlv_weak = (vlv[0] == 'W');
++        vlv_weak = (vlv[0] == 'W' && vlv[1] == '/');
++        {
++            apr_size_t vlv_len = strlen(vlv);
++            if ((vlv_weak &&
++                 (vlv_len < 4 || vlv[2] != '"' || vlv[vlv_len - 1] != '"')) ||
++                (!vlv_weak &&
++                 (vlv_len < 2 || vlv[0] != '"' || vlv[vlv_len - 1] != '"'))) {
++            etag = ap_make_etag(r, 0);
++            if (etag[0]) {
++                apr_table_setn(r->headers_out, "ETag", etag);
++            }
++            return;
++            }
++        }
+diff --git a/modules/http/mod_mime.c b/modules/http/mod_mime.c
+index 5f49253..29cd70f 100644
+--- a/modules/http/mod_mime.c
++++ b/modules/http/mod_mime.c
+@@ -615,0 +616,5 @@ static content_type *analyze_ct(request_rec *r, const char *s)
++    if (*cp != ';') {
++        ap_log_error(APLOG_MARK, APLOG_WARNING, 0, ss,
++                     "Cannot get media parameter.");
++        return NULL;
++    }
+@@ -695,0 +701,5 @@ static content_type *analyze_ct(request_rec *r, const char *s)
++                if (quoted > 0) {
++                    ap_log_error(APLOG_MARK, APLOG_WARNING, 0, ss,
++                                 "Unterminated quoted media parameter.");
++                    return NULL;
++                }
+diff --git a/modules/ldap/util_ldap_cache.c b/modules/ldap/util_ldap_cache.c
+index 3d60883..27bcafd 100644
+--- a/modules/ldap/util_ldap_cache.c
++++ b/modules/ldap/util_ldap_cache.c
+@@ -167 +167,2 @@ void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
+-            if (!(newnode->vals = util_ald_alloc(cache, sizeof(char *) * (k+1)))) {
++            apr_size_t count;
++            if (k < 0 || (apr_size_t)k >= APR_SIZE_MAX / sizeof(char *) - 1) {
+@@ -171 +172,6 @@ void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
+-            memset(newnode->vals, 0, sizeof(char *) * (k + 1));
++            count = (apr_size_t)k + 1;
++            if (!(newnode->vals = util_ald_alloc(cache, sizeof(char *) * count))) {
++                util_ldap_search_node_free(cache, newnode);
++                return NULL;
++            }
++            memset(newnode->vals, 0, sizeof(char *) * count);
+diff --git a/modules/loggers/mod_log_config.c b/modules/loggers/mod_log_config.c
+index fe7d134..695a46b 100644
+--- a/modules/loggers/mod_log_config.c
++++ b/modules/loggers/mod_log_config.c
+@@ -1397 +1397 @@ static void init_child(apr_pool_t *p, server_rec *s)
+-    int mpm_threads;
++    int mpm_threads = 1;
+@@ -1399 +1399,3 @@ static void init_child(apr_pool_t *p, server_rec *s)
+-    ap_mpm_query(AP_MPMQ_MAX_THREADS, &mpm_threads);
++    if (ap_mpm_query(AP_MPMQ_MAX_THREADS, &mpm_threads) != APR_SUCCESS) {
++        mpm_threads = 2;
++    }
+diff --git a/modules/mappers/mod_imagemap.c b/modules/mappers/mod_imagemap.c
+index a356fe3..5b2453a 100644
+--- a/modules/mappers/mod_imagemap.c
++++ b/modules/mappers/mod_imagemap.c
+@@ -243,0 +244 @@ static double get_x_coord(const char *args)
++    errno = 0;
+@@ -246 +247,2 @@ static double get_x_coord(const char *args)
+-    if (endptr > args) {        /* if a conversion was made */
++    if (endptr > args && errno != ERANGE && x_coord == x_coord &&
++        x_coord <= DBL_MAX && x_coord >= -DBL_MAX) {
+@@ -276,0 +279 @@ static double get_y_coord(const char *args)
++        errno = 0;
+@@ -279 +282,2 @@ static double get_y_coord(const char *args)
+-        if (endptr > start_of_y) {
++        if (endptr > start_of_y && errno != ERANGE && y_coord == y_coord &&
++            y_coord <= DBL_MAX && y_coord >= -DBL_MAX) {
+@@ -641,0 +646 @@ static int imap_handler_internal(request_rec *r)
++        ap_cfg_closefile(imap);
+@@ -646,0 +652 @@ static int imap_handler_internal(request_rec *r)
++        ap_cfg_closefile(imap);
+@@ -814,0 +821,4 @@ static int imap_handler_internal(request_rec *r)
++            if (vertex < 3) {
++                continue;
++            }
++
+@@ -827,0 +838,4 @@ static int imap_handler_internal(request_rec *r)
++            if (vertex < 2) {
++                continue;
++            }
++
+@@ -840,0 +855,4 @@ static int imap_handler_internal(request_rec *r)
++            if (vertex < 2) {
++                continue;
++            }
++
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index 3bbec0d..9761271 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -333 +333 @@ static void set_vlist_validator(request_rec *r, request_rec *vlistr)
+-        r->vlist_validator = etag ? apr_pstrdup(r->pool, etag) : NULL;
++        r->vlist_validator = (etag && *etag) ? apr_pstrdup(r->pool, etag) : NULL;
+@@ -547 +547 @@ static apr_array_header_t *do_languages_line(apr_pool_t *p,
+-    if (!lang_line) {
++    if (!lang_line || !*lang_line) {
+@@ -1090 +1090 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
+-    if (map_)
++    if (map_) {
+@@ -1091,0 +1092 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
++    }
+@@ -1093 +1094,5 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
+-    if (status != OK)
++    if (status != OK) {
++        if (!map_ && *map) {
++            apr_file_close(*map);
++            *map = NULL;
++        }
+@@ -1094,0 +1100 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
++    }
+@@ -3046 +3052,4 @@ static int handle_map_file(request_rec *r)
+-    if (res != 0) return res;
++    if (res != 0) {
++        apr_file_close(map);
++        return res;
++    }
+@@ -3061,0 +3071 @@ static int handle_map_file(request_rec *r)
++            apr_file_close(map);
+@@ -3100,0 +3111 @@ static int handle_map_file(request_rec *r)
++            apr_file_close(map);
+@@ -3104,0 +3116 @@ static int handle_map_file(request_rec *r)
++            apr_file_close(map);
+@@ -3107,0 +3120,4 @@ static int handle_map_file(request_rec *r)
++        if (bb == NULL) {
++            apr_file_close(map);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+@@ -3110,0 +3127,5 @@ static int handle_map_file(request_rec *r)
++        if (e == NULL) {
++            apr_brigade_destroy(bb);
++            apr_file_close(map);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+@@ -3112,0 +3134,4 @@ static int handle_map_file(request_rec *r)
++        if (e == NULL) {
++            apr_brigade_destroy(bb);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+@@ -3117,0 +3143 @@ static int handle_map_file(request_rec *r)
++    apr_file_close(map);
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index a14ea50..dac57e4 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1327,0 +1328,3 @@ static apr_status_t run_rewritemap_programs(server_rec *s, apr_pool_t *p)
++            if (rc == APR_SUCCESS) {
++                rc = APR_EGENERAL;
++            }
+@@ -4983,0 +4987,3 @@ static int hook_fixup(request_rec *r)
++        if (dconf->directory == NULL || dconf->directory[0] == '\0') {
++            return DECLINED;
++        }
+diff --git a/modules/mappers/mod_so.c b/modules/mappers/mod_so.c
+index 6a9fdae..f42d2b9 100644
+--- a/modules/mappers/mod_so.c
++++ b/modules/mappers/mod_so.c
+@@ -151 +151 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
+-    const char *fullname = ap_server_root_relative(cmd->temp_pool, filename);
++    const char *fullname = filename ? ap_server_root_relative(cmd->temp_pool, filename) : NULL;
+@@ -152,0 +153 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
++    *modhandlep = NULL;
+@@ -163 +164,2 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
+-    if (apr_dso_load(modhandlep, fullname, cmd->pool) == APR_SUCCESS) {
++    if (fullname != NULL &&
++        apr_dso_load(modhandlep, fullname, cmd->pool) == APR_SUCCESS) {
+@@ -174 +176,2 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
+-                        apr_dso_error(*modhandlep, my_error, sizeof(my_error)),
++                        (*modhandlep ? apr_dso_error(*modhandlep, my_error, sizeof(my_error))
++                                     : "no DSO handle"),
+@@ -236,0 +240,3 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
++        if (strlen(preload_name) < 3) {
++            continue;
++        }
+@@ -258,3 +263,0 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
+-    modi = apr_array_push(sconf->loaded_modules);
+-    modi->name = modname;
+-
+@@ -307,0 +311,4 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
++    modi = apr_array_push(sconf->loaded_modules);
++    modi->name = modname;
++    modi->modp = modp;
++
+diff --git a/modules/mappers/mod_userdir.c b/modules/mappers/mod_userdir.c
+index 24b4df3..db51af3 100644
+--- a/modules/mappers/mod_userdir.c
++++ b/modules/mappers/mod_userdir.c
+@@ -277 +277 @@ static int translate_userdir(request_rec *r)
+-                if (strchr(x + 2, ':'))
++                if (strlen(x) > 2 && strchr(x + 2, ':'))
+diff --git a/modules/metadata/mod_cern_meta.c b/modules/metadata/mod_cern_meta.c
+index 0f66ccd..9881d26 100644
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -111,0 +112 @@
++#include <errno.h>
+@@ -262,2 +263,9 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
+-            apr_int64_t status = apr_strtoi64(l, &end, 10);
+-            if (end == l || (*end && !apr_isspace((unsigned char)*end)) ||
++            apr_int64_t status;
++            if (strpbrk(l, "\r\n") != NULL) {
++                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++                              "invalid Status value in meta file: %s", r->filename);
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
++            errno = 0;
++            status = apr_strtoi64(l, &end, 10);
++            if (errno || end == l || (*end && !apr_isspace((unsigned char)*end)) ||
+diff --git a/modules/metadata/mod_ident.c b/modules/metadata/mod_ident.c
+index e5c51d0..ad59474 100644
+--- a/modules/metadata/mod_ident.c
++++ b/modules/metadata/mod_ident.c
+@@ -186 +186 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
+-        apr_size_t j = strlen(buffer + i);
++        apr_size_t j = buflen - i;
+@@ -196,0 +197,3 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
++        else {
++            return APR_EGENERAL;
++        }
+diff --git a/modules/metadata/mod_unique_id.c b/modules/metadata/mod_unique_id.c
+index 0868edc..2b276b7 100644
+--- a/modules/metadata/mod_unique_id.c
++++ b/modules/metadata/mod_unique_id.c
+@@ -195 +195,7 @@ static int unique_id_global_init(apr_pool_t *p, apr_pool_t *plog, apr_pool_t *pt
+-    apr_sockaddr_ip_get(&ipaddrstr, sockaddr);
++    ipaddrstr = NULL;
++    rv = apr_sockaddr_ip_get(&ipaddrstr, sockaddr);
++    if (rv != APR_SUCCESS || ipaddrstr == NULL) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
++                     "mod_unique_id: unable to format server address");
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+diff --git a/modules/metadata/mod_usertrack.c b/modules/metadata/mod_usertrack.c
+index 1e23d2a..d8b45e9 100644
+--- a/modules/metadata/mod_usertrack.c
++++ b/modules/metadata/mod_usertrack.c
+@@ -134,2 +134,8 @@ static void make_cookie(request_rec *r)
+-            apr_time_exp_gmt(&tms, r->request_time
+-                                 + apr_time_from_sec(cls->expires));
++            apr_time_t expiry_delta = apr_time_from_sec(cls->expires);
++            if ((expiry_delta > 0 && r->request_time > APR_INT64_MAX - expiry_delta) ||
++                (expiry_delta < 0 && r->request_time < APR_INT64_MIN - expiry_delta) ||
++                apr_time_exp_gmt(&tms, r->request_time + expiry_delta) != APR_SUCCESS ||
++                tms.tm_wday < 0 || tms.tm_wday > 6 ||
++                tms.tm_mon < 0 || tms.tm_mon > 11) {
++                return;
++            }
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index 35ea05d..a49db96 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -2223 +2223,4 @@ static apr_status_t warn_rx_free(void *p)
+-    ap_pregfree((apr_pool_t*)p, warn_rx);
++    if (warn_rx) {
++        ap_pregfree((apr_pool_t*)p, warn_rx);
++        warn_rx = NULL;
++    }
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index c3c6e79..a11810c 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -1024,0 +1025,4 @@ PROXY_DECLARE(apr_status_t) ap_proxy_string_read(conn_rec *c, apr_bucket_brigade
++    if (c == NULL || bb == NULL || buff == NULL || bufflen == 0 || eos == NULL) {
++        return APR_EINVAL;
++    }
++
+@@ -1261,3 +1265,4 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-    int i;
+-    int ddiff = 0;
+-    int pdiff = 0;
++    size_t path_oldlen = 0, domain_oldlen = 0;
++    size_t path_newlen = 0, domain_newlen = 0;
++    int i, n;
++    apr_size_t outlen;
+@@ -1288 +1293 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-        pdiff = 0;
++        path_oldlen = l1;
+@@ -1289,0 +1295,3 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            if (rconf->cookie_paths == NULL) {
++                return str;
++            }
+@@ -1290,0 +1299 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            n = rconf->cookie_paths->nelts;
+@@ -1293,0 +1303 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            n = conf->cookie_paths->nelts;
+@@ -1295 +1305 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-        for (i = 0; i < conf->cookie_paths->nelts; i++) {
++        for (i = 0; i < n; i++) {
+@@ -1299 +1309 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-                pdiff = strlen(newpath) - l1;
++                path_newlen = strlen(newpath);
+@@ -1316 +1326 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-        ddiff = 0;
++        domain_oldlen = l1;
+@@ -1317,0 +1328,3 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            if (rconf->cookie_domains == NULL) {
++                return str;
++            }
+@@ -1318,0 +1332 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            n = rconf->cookie_domains->nelts;
+@@ -1321,0 +1336 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            n = conf->cookie_domains->nelts;
+@@ -1323 +1338 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-        for (i = 0; i < conf->cookie_domains->nelts; i++) {
++        for (i = 0; i < n; i++) {
+@@ -1327 +1342 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-                ddiff = strlen(newdomain) - l1;
++                domain_newlen = strlen(newdomain);
+@@ -1332,0 +1348,7 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++    if (newpath && newdomain &&
++        ((doffs > poffs && domainp < pathe) ||
++         (poffs > doffs && pathp < domaine))) {
++        return str;
++    }
++
++    outlen = len;
+@@ -1334,2 +1356,16 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-        ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
+-        l1 = strlen(newpath);
++        if (path_oldlen > outlen) return str;
++        outlen -= path_oldlen;
++        if (path_newlen > APR_SIZE_MAX - outlen) return str;
++        outlen += path_newlen;
++    }
++    if (newdomain) {
++        if (domain_oldlen > outlen) return str;
++        outlen -= domain_oldlen;
++        if (domain_newlen > APR_SIZE_MAX - outlen) return str;
++        outlen += domain_newlen;
++    }
++    if (outlen == APR_SIZE_MAX) return str;
++    ++outlen; /* terminating NUL */
++
++    if (newpath) {
++        size_t path_end = (size_t)(pathe - str);
+@@ -1337,5 +1373,2 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-            if ((doffs > poffs && domainp < pathe) ||
+-                (poffs > doffs && pathp < domaine)) {
+-                return str;
+-            }
+-            l2 = strlen(newdomain);
++            size_t domain_end = (size_t)(domaine - str);
++            ret = apr_palloc(r->pool, outlen);
+@@ -1344,4 +1377,7 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-                memcpy(ret + poffs, newpath, l1);
+-                memcpy(ret + poffs + l1, pathe, domainp - pathe);
+-                memcpy(ret + doffs + pdiff, newdomain, l2);
+-                strcpy(ret + doffs + pdiff + l2, domaine);
++                memcpy(ret + poffs, newpath, path_newlen);
++                memcpy(ret + poffs + path_newlen, str + path_end,
++                       doffs - path_end);
++                memcpy(ret + doffs - path_oldlen + path_newlen,
++                       newdomain, domain_newlen);
++                memcpy(ret + doffs - path_oldlen + path_newlen + domain_newlen,
++                       str + domain_end, len - domain_end + 1);
+@@ -1350,5 +1386,8 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-                memcpy(ret, str, doffs) ;
+-                memcpy(ret + doffs, newdomain, l2);
+-                memcpy(ret + doffs + l2, domaine, pathp - domaine);
+-                memcpy(ret + poffs + ddiff, newpath, l1);
+-                strcpy(ret + poffs + ddiff + l1, pathe);
++                memcpy(ret, str, doffs);
++                memcpy(ret + doffs, newdomain, domain_newlen);
++                memcpy(ret + doffs + domain_newlen, str + domain_end,
++                       poffs - domain_end);
++                memcpy(ret + poffs - domain_oldlen + domain_newlen,
++                       newpath, path_newlen);
++                memcpy(ret + poffs - domain_oldlen + domain_newlen + path_newlen,
++                       str + path_end, len - path_end + 1);
+@@ -1357,0 +1397 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
++            ret = apr_palloc(r->pool, outlen);
+@@ -1359,2 +1399,3 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-            memcpy(ret + poffs, newpath, l1);
+-            strcpy(ret + poffs + l1, pathe);
++            memcpy(ret + poffs, newpath, path_newlen);
++            memcpy(ret + poffs + path_newlen, str + path_end,
++                   len - path_end + 1);
+@@ -1365,2 +1406 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-            ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
+-            l2 = strlen(newdomain);
++            ret = apr_palloc(r->pool, outlen);
+@@ -1368,2 +1408,3 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
+-            memcpy(ret + doffs, newdomain, l2);
+-            strcpy(ret + doffs+l2, domaine);
++            memcpy(ret + doffs, newdomain, domain_newlen);
++            memcpy(ret + doffs + domain_newlen, domaine,
++                   len - (size_t)(domaine - str) + 1);
+@@ -2281 +2322 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
+-        *url = apr_pstrcat(p, uri->path, uri->query ? "?" : "",
++        *url = apr_pstrcat(p, uri->path ? uri->path : "", uri->query ? "?" : "",
+@@ -2923,0 +2965,4 @@ ap_proxy_buckets_lifetime_transform(request_rec *r, apr_bucket_brigade *from,
++            if (new == NULL) {
++                apr_brigade_cleanup(to);
++                return APR_ENOMEM;
++            }
+@@ -2927,0 +2973,4 @@ ap_proxy_buckets_lifetime_transform(request_rec *r, apr_bucket_brigade *from,
++            if (new == NULL) {
++                apr_brigade_cleanup(to);
++                return APR_ENOMEM;
++            }
+@@ -2931,0 +2981,4 @@ ap_proxy_buckets_lifetime_transform(request_rec *r, apr_bucket_brigade *from,
++            if (new == NULL) {
++                apr_brigade_cleanup(to);
++                return APR_ENOMEM;
++            }
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index 2dafdda..167fa8b 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -538 +538 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
+-    if (ASN1_UTCTIME_print(bio, tm) != 1) {
++    if (ASN1_TIME_print(bio, (const ASN1_TIME *)tm) != 1) {
+diff --git a/server/config.c b/server/config.c
+index 954b2b4..aa3c325 100644
+--- a/server/config.c
++++ b/server/config.c
+@@ -518,0 +519,7 @@ AP_DECLARE(const char *) ap_add_module(module *m, apr_pool_t *p)
++    if (m->module_index == -1 && dynamic_modules >= DYNAMIC_MODULE_LIMIT) {
++        return apr_psprintf(p, "Module \"%s\" could not be loaded, "
++                            "because the dynamic module limit was "
++                            "reached. Please increase "
++                            "DYNAMIC_MODULE_LIMIT and recompile.", m->name);
++    }
++
+@@ -528,6 +534,0 @@ AP_DECLARE(const char *) ap_add_module(module *m, apr_pool_t *p)
+-        if (dynamic_modules > DYNAMIC_MODULE_LIMIT) {
+-            return apr_psprintf(p, "Module \"%s\" could not be loaded, "
+-                                "because the dynamic module limit was "
+-                                "reached. Please increase "
+-                                "DYNAMIC_MODULE_LIMIT and recompile.", m->name);
+-        }
+@@ -554 +555 @@ AP_DECLARE(const char *) ap_add_module(module *m, apr_pool_t *p)
+-        char *tmp = strdup(m->name); /* FIXME: memory leak, albeit a small one */
++        char *tmp = apr_pstrdup(p, m->name);
+@@ -1676,0 +1678,3 @@ static const char *process_resource_config_nofnmatch(server_rec *s,
++        if (parms.err_directive == NULL) {
++            return apr_psprintf(p, "Syntax error in %s: %s", fname, error);
++        }
+@@ -1719 +1723,4 @@ AP_DECLARE(const char *) ap_process_resource_config(server_rec *s,
+-        AP_DEBUG_ASSERT(pattern != NULL); /* path must be absolute. */
++        if (pattern == NULL) {
++            return apr_pstrcat(p, "Include wildcard path must contain '/': ",
++                               fname, NULL);
++        }
+diff --git a/server/core.c b/server/core.c
+index 253a164..95f8983 100644
+--- a/server/core.c
++++ b/server/core.c
+@@ -2983,0 +2984,3 @@ static const char *set_limit_req_line(cmd_parms *cmd, void *dummy,
++    if (lim > INT_MAX - 2) {
++        return "LimitRequestLine must not exceed INT_MAX - 2";
++    }
+@@ -3008,0 +3012,3 @@ static const char *set_limit_req_fieldsize(cmd_parms *cmd, void *dummy,
++    if (lim > INT_MAX - 2) {
++        return "LimitRequestFieldsize must not exceed INT_MAX - 2";
++    }
+@@ -3075,0 +3082,3 @@ static const char *set_limit_xml_req_body(cmd_parms *cmd, void *conf_,
++    if ((apr_uint64_t)conf->limit_xml_body > (apr_uint64_t)APR_SIZE_MAX)
++        return "LimitXMLRequestBody exceeds the addressable size limit.";
++
+diff --git a/server/log.c b/server/log.c
+index b1aa543..a6b3c69 100644
+--- a/server/log.c
++++ b/server/log.c
+@@ -177,0 +178,7 @@ static void close_handle_in_child(apr_pool_t *p, apr_file_t *f)
++    read_handle_t *cur;
++
++    for (cur = read_handles; cur; cur = cur->next) {
++        if (cur->handle == f) {
++            return;
++        }
++    }
+@@ -185,0 +193,15 @@ static void close_handle_in_child(apr_pool_t *p, apr_file_t *f)
++static void remove_handle_in_child(apr_file_t *f)
++{
++#ifndef WIN32
++    read_handle_t **cur = &read_handles;
++
++    while (*cur != NULL) {
++        if ((*cur)->handle == f) {
++            *cur = (*cur)->next;
++            return;
++        }
++        cur = &(*cur)->next;
++    }
++#endif
++}
++
+@@ -533,0 +556,2 @@ static void log_error_core(const char *file, int line, int level,
++    errstr[0] = '\0';
++
+@@ -902,0 +927,6 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status);
++typedef struct {
++    apr_proc_t proc;
++    piped_log *pl;
++    apr_pool_t *pool;
++} piped_log_child_t;
++
+@@ -907 +937,3 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-    apr_proc_t *procnew = NULL;
++    piped_log_child_t *child;
++    apr_proc_t *procnew;
++    apr_pool_t *child_pool;
+@@ -910 +942,14 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-    if (((status = apr_procattr_create(&procattr, pl->p)) != APR_SUCCESS) ||
++    status = apr_pool_create(&child_pool, pl->p);
++    if (status != APR_SUCCESS) {
++        return status;
++    }
++    child = apr_pcalloc(child_pool, sizeof(*child));
++    if (child == NULL) {
++        apr_pool_destroy(child_pool);
++        return APR_ENOMEM;
++    }
++    child->pl = pl;
++    child->pool = child_pool;
++    procnew = &child->proc;
++
++    if (((status = apr_procattr_create(&procattr, child_pool)) != APR_SUCCESS) ||
+@@ -931 +976 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-        status = apr_file_open_stdout(&outfile, pl->p);
++        status = apr_file_open_stdout(&outfile, child_pool);
+@@ -936 +981 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-            status = apr_file_open_stderr(&errfile, pl->p);
++            status = apr_file_open_stderr(&errfile, child_pool);
+@@ -943 +988 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-            status = apr_tokenize_to_argv(pl->program, &args, pl->p);
++            status = apr_tokenize_to_argv(pl->program, &args, child_pool);
+@@ -945,2 +990 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-                pname = apr_pstrdup(pl->p, args[0]);
+-                procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
++                pname = apr_pstrdup(child_pool, args[0]);
+@@ -949 +993 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-                                         NULL, procattr, pl->p);
++                                         NULL, procattr, child_pool);
+@@ -963,3 +1007,2 @@ static apr_status_t piped_log_spawn(piped_log *pl)
+-            apr_proc_other_child_register(procnew, piped_log_maintenance, pl,
+-                                          ap_piped_log_write_fd(pl), pl->p);
+-            close_handle_in_child(pl->p, ap_piped_log_read_fd(pl));
++            apr_proc_other_child_register(procnew, piped_log_maintenance, child,
++                                          ap_piped_log_write_fd(pl), child_pool);
+@@ -975,0 +1019,4 @@ static apr_status_t piped_log_spawn(piped_log *pl)
++    if (status != APR_SUCCESS) {
++        apr_pool_destroy(child_pool);
++    }
++
+@@ -982 +1029,2 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
+-    piped_log *pl = data;
++    piped_log_child_t *child = data;
++    piped_log *pl = child->pl;
+@@ -992 +1040 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
+-        apr_proc_other_child_unregister(pl);
++        apr_proc_other_child_unregister(child);
+@@ -1012,0 +1061 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
++        apr_pool_destroy(child->pool);
+@@ -1024,0 +1074,2 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
++        apr_proc_other_child_unregister(child);
++        apr_pool_destroy(child->pool);
+@@ -1027,0 +1079,3 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
++        if (pl->pid == &child->proc) {
++            pl->pid = NULL;
++        }
+@@ -1046,0 +1101 @@ static apr_status_t piped_log_cleanup(void *data)
++    remove_handle_in_child(ap_piped_log_read_fd(pl));
+@@ -1047,0 +1103 @@ static apr_status_t piped_log_cleanup(void *data)
++        piped_log_child_t *child = (piped_log_child_t *)pl->pid;
+@@ -1048,0 +1105,3 @@ static apr_status_t piped_log_cleanup(void *data)
++        pl->pid = NULL;
++        apr_proc_other_child_unregister(child);
++        apr_pool_destroy(child->pool);
+@@ -1076,0 +1136 @@ AP_DECLARE(piped_log *) ap_open_piped_log_ex(apr_pool_t *p,
++    close_handle_in_child(p, ap_piped_log_read_fd(pl));
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index c7f0e48..19a2a35 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -828 +828,4 @@ static apr_status_t push2worker(const apr_pollfd_t * pfd,
+-        return 0;
++        /* This connection has already been queued for a worker. */
++        /* get_worker() has reserved an idle worker for this duplicate event;
++         * return that reservation because no queue push will consume it. */
++        return ap_queue_info_set_idle(worker_queue_info, NULL);
+@@ -999,0 +1003 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
++        num = 0;
+@@ -1011,0 +1016 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
++                continue;
+@@ -1012,0 +1018 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
++            num = 0;
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index 16d5e84..84a3d72 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -271 +271,7 @@ static void track_worker_socket(int slot, apr_socket_t *sock)
+-    apr_atomic_xchg32(&worker_sockets[slot], (apr_uint32_t)fd + 1);
++    {
++        apr_uint32_t old_fd = apr_atomic_xchg32(&worker_sockets[slot],
++                                                (apr_uint32_t)fd + 1);
++        if (old_fd != 0) {
++            close((int)(old_fd - 1));
++        }
++    }
+@@ -750,0 +757 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
++                    continue;
+diff --git a/server/protocol.c b/server/protocol.c
+index 6295e4f..5f5f4a9 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -648 +648 @@ static int read_request_line(request_rec *r, apr_bucket_brigade *bb)
+-        rv = ap_rgetline(&(r->the_request), (apr_size_t)(r->server->limit_req_line + 2),
++        rv = ap_rgetline(&(r->the_request), (apr_size_t)r->server->limit_req_line + 2,
+@@ -974 +974 @@ AP_DECLARE(void) ap_get_mime_headers_core(request_rec *r, apr_bucket_brigade *bb
+-        rv = ap_rgetline(&field, r->server->limit_req_fieldsize + 2,
++        rv = ap_rgetline(&field, (apr_size_t)r->server->limit_req_fieldsize + 2,
+@@ -1047,0 +1048,6 @@ AP_DECLARE(void) ap_get_mime_headers_core(request_rec *r, apr_bucket_brigade *bb
++            if (last_len >= APR_SIZE_MAX - len) {
++                r->status = HTTP_BAD_REQUEST;
++                apr_table_setn(r->notes, "error-notes",
++                               "Size of a request header field exceeds server limit.");
++                return;
++            }
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index 6648a15..b857ed8 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -131,2 +131,7 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
+-    ap_mpm_query(AP_MPMQ_HARD_LIMIT_THREADS, &thread_limit);
+-    ap_mpm_query(AP_MPMQ_HARD_LIMIT_DAEMONS, &server_limit);
++    apr_size_t workers;
++
++    if (ap_mpm_query(AP_MPMQ_HARD_LIMIT_THREADS, &thread_limit) != APR_SUCCESS ||
++        ap_mpm_query(AP_MPMQ_HARD_LIMIT_DAEMONS, &server_limit) != APR_SUCCESS) {
++        scoreboard_size = 0;
++        return 0;
++    }
+@@ -149,2 +154,12 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
+-    scoreboard_size += sizeof(process_score) * server_limit;
+-    scoreboard_size += sizeof(worker_score) * server_limit * thread_limit;
++    if ((apr_size_t)server_limit >
++        (APR_SIZE_MAX - scoreboard_size) / sizeof(process_score)) {
++        scoreboard_size = 0;
++        return 0;
++    }
++    scoreboard_size += sizeof(process_score) * (apr_size_t)server_limit;
++    workers = (apr_size_t)server_limit * (apr_size_t)thread_limit;
++    if (workers > (APR_SIZE_MAX - scoreboard_size) / sizeof(worker_score)) {
++        scoreboard_size = 0;
++        return 0;
++    }
++    scoreboard_size += sizeof(worker_score) * workers;
+@@ -176,0 +192,4 @@ apr_status_t ap_init_scoreboard(void *shared_score)
++    if ((apr_size_t)server_limit >
++        (APR_SIZE_MAX - sizeof(scoreboard)) / sizeof(worker_score *)) {
++        return APR_ENOSPC;
++    }
+diff --git a/server/util.c b/server/util.c
+index 0184585..6b22f6d 100644
+--- a/server/util.c
++++ b/server/util.c
+@@ -122 +122,3 @@ AP_DECLARE(char *) ap_ht_time(apr_pool_t *p, apr_time_t t, const char *fmt,
+-        apr_time_exp_gmt(&xt, t);
++        if (apr_time_exp_gmt(&xt, t) != APR_SUCCESS) {
++            return apr_pstrdup(p, "");
++        }
+@@ -154 +156,3 @@ AP_DECLARE(char *) ap_ht_time(apr_pool_t *p, apr_time_t t, const char *fmt,
+-        apr_time_exp_lt(&xt, t);
++        if (apr_time_exp_lt(&xt, t) != APR_SUCCESS) {
++            return apr_pstrdup(p, "");
++        }
+@@ -158 +162,5 @@ AP_DECLARE(char *) ap_ht_time(apr_pool_t *p, apr_time_t t, const char *fmt,
+-    apr_strftime(ts, &retcode, MAX_STRING_LEN, fmt, &xt);
++    ts[0] = '\0';
++    if (apr_strftime(ts, &retcode, MAX_STRING_LEN, fmt, &xt) != APR_SUCCESS ||
++        retcode == 0) {
++        return apr_pstrdup(p, "");
++    }
+@@ -899 +907 @@ static int cfg_getch(void *param)
+-        return ch;
++        return (int)(unsigned char)ch;
+@@ -1102,0 +1111,4 @@ AP_DECLARE(int) ap_cfg_getline(char *buf, size_t bufsize, ap_configfile_t *cfp)
++        if (bufsize < 2) {
++            /* too small, assume caller is crazy */
++            return 1;
++        }
+@@ -1112,5 +1123,0 @@ AP_DECLARE(int) ap_cfg_getline(char *buf, size_t bufsize, ap_configfile_t *cfp)
+-        if(bufsize < 2) {
+-            /* too small, assume caller is crazy */
+-            return 1;
+-        }
+-
+@@ -2285,0 +2293,4 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
++    if (timeout_parameter == NULL || timeout == NULL) {
++        return APR_EINVAL;
++    }
++    errno = 0;
+@@ -2290 +2301,4 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
+-    if (!endp || !*endp) {
++    if (!endp || endp == timeout_parameter || tout < 0) {
++        return APR_EGENERAL;
++    }
++    if (!*endp) {
+@@ -2296,0 +2311,3 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
++    if (time_str == NULL || *time_str == '\0') {
++        return APR_EGENERAL;
++    }
+@@ -2300 +2317,4 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
+-        *timeout = (apr_interval_time_t) apr_time_from_sec(tout);
++        if (time_str[1] != '\0' || tout > APR_INT64_MAX / 1000000) {
++            return APR_EGENERAL;
++        }
++        *timeout = (apr_interval_time_t)(tout * 1000000);
+@@ -2304 +2324,4 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
+-        *timeout = (apr_interval_time_t) apr_time_from_sec(tout * 3600);
++        if (time_str[1] != '\0' || tout > APR_INT64_MAX / 3600000000) {
++            return APR_EGENERAL;
++        }
++        *timeout = (apr_interval_time_t)(tout * 3600000000);
+@@ -2310 +2333,4 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
+-            *timeout = (apr_interval_time_t) tout * 1000;
++            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 1000) {
++                return APR_EGENERAL;
++            }
++            *timeout = (apr_interval_time_t)(tout * 1000);
+@@ -2314 +2340,4 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
+-            *timeout = (apr_interval_time_t) apr_time_from_sec(tout * 60);
++            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 60000000) {
++                return APR_EGENERAL;
++            }
++            *timeout = (apr_interval_time_t)(tout * 60000000);
+diff --git a/server/util_pcre.c b/server/util_pcre.c
+index 6d5f209..fbf5539 100644
+--- a/server/util_pcre.c
++++ b/server/util_pcre.c
+@@ -106 +106,4 @@ AP_DECLARE(void) ap_regfree(ap_regex_t *preg)
+-(pcre_free)(preg->re_pcre);
++    if (preg && preg->re_pcre) {
++        (pcre_free)(preg->re_pcre);
++        preg->re_pcre = NULL;
++    }
+diff --git a/server/util_script.c b/server/util_script.c
+index 48c6d2c..2e92bdf 100644
+--- a/server/util_script.c
++++ b/server/util_script.c
+@@ -612,0 +613,3 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
++            if (strpbrk(l, "\r\n") != NULL) {
++                return HTTP_INTERNAL_SERVER_ERROR;
++            }
+@@ -748 +751,4 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
+-    if (len <= 0 || !strs->curpos || !*strs->curpos) {
++    if (len <= 0) {
++        return 0;
++    }
++    if (!strs->curpos || !*strs->curpos) {
+diff --git a/server/util_time.c b/server/util_time.c
+index a3c9c85..7fc366e 100644
+--- a/server/util_time.c
++++ b/server/util_time.c
+@@ -59 +59,7 @@ AP_DECLARE(apr_status_t) ap_recent_ctime(char *date_str, apr_time_t t)
+-    ap_explode_recent_localtime(&xt, t);
++    if (ap_explode_recent_localtime(&xt, t) != APR_SUCCESS ||
++        xt.tm_wday < 0 || xt.tm_wday > 6 ||
++        xt.tm_mon < 0 || xt.tm_mon > 11) {
++        memcpy(date_str, "Thu Jan  1 00:00:00 1970", APR_CTIME_LEN);
++        date_str[APR_CTIME_LEN - 1] = '\0';
++        return APR_EGENERAL;
++    }
+@@ -101 +107,7 @@ AP_DECLARE(apr_status_t) ap_recent_rfc822_date(char *date_str, apr_time_t t)
+-    ap_explode_recent_gmt(&xt, t);
++    if (ap_explode_recent_gmt(&xt, t) != APR_SUCCESS ||
++        xt.tm_wday < 0 || xt.tm_wday > 6 ||
++        xt.tm_mon < 0 || xt.tm_mon > 11) {
++        memcpy(date_str, "Thu, 01 Jan 1970 00:00:00 GMT", APR_RFC822_DATE_LEN);
++        date_str[APR_RFC822_DATE_LEN - 1] = '\0';
++        return APR_EGENERAL;
++    }
+diff --git a/server/vhost.c b/server/vhost.c
+index d0c2ac2..a0d6870 100644
+--- a/server/vhost.c
++++ b/server/vhost.c
+@@ -339 +339,6 @@ static APR_INLINE unsigned hash_addr(struct apr_sockaddr_t *sa)
+-    key = *(unsigned *)((char *)sa->ipaddr_ptr + sa->ipaddr_len - 4);
++    if (sa == NULL || sa->ipaddr_ptr == NULL ||
++        sa->ipaddr_len < sizeof(key)) {
++        return 0;
++    }
++    memcpy(&key, (const char *)sa->ipaddr_ptr + sa->ipaddr_len - sizeof(key),
++           sizeof(key));
+diff --git a/support/ab.c b/support/ab.c
+index fb243a7..4bfac19 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -1259,2 +1259,4 @@ static void start_connect(struct connection * c)
+-    else
+-        apr_pool_create(&c->ctx, cntxt);
++    else if (apr_pool_create(&c->ctx, cntxt) != APR_SUCCESS) {
++        fprintf(stderr, "Cannot create connection pool\n");
++        exit(1);
++    }
+@@ -2282 +2284,4 @@ int main(int argc, const char * const argv[])
+-    apr_pool_create(&cntxt, NULL);
++    if (apr_pool_create(&cntxt, NULL) != APR_SUCCESS) {
++        fprintf(stderr, "Cannot create APR pool\n");
++        exit(1);
++    }
+@@ -2330 +2335 @@ int main(int argc, const char * const argv[])
+-                gnuplot = strdup(optarg);
++                gnuplot = apr_pstrdup(cntxt, optarg);
+@@ -2337 +2342 @@ int main(int argc, const char * const argv[])
+-                csvperc = strdup(optarg);
++                csvperc = apr_pstrdup(cntxt, optarg);
+@@ -2475 +2480 @@ int main(int argc, const char * const argv[])
+-                ssl_cipher = strdup(optarg);
++                ssl_cipher = apr_pstrdup(cntxt, optarg);
+diff --git a/support/checkgid.c b/support/checkgid.c
+index 1ced59e..fd7604a 100644
+--- a/support/checkgid.c
++++ b/support/checkgid.c
+@@ -108,0 +109 @@ int main(int argc, char *argv[])
++                int saved_errno = errno;
+@@ -109,0 +111 @@ int main(int argc, char *argv[])
++                errno = saved_errno;
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 4760fe3..5d876db 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -148,3 +147,0 @@ static void setterm(int unused)
+-#ifdef DEBUG
+-    apr_file_printf(errfile, "interrupt" APR_EOL_STR);
+-#endif
+@@ -183 +180 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
+-    tfrag = ((total * 10) / KBYTE) % 10;
++    tfrag = ((total % KBYTE) * 10) / KBYTE;
+@@ -187 +184 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
+-        tfrag = ((total * 10) / KBYTE) % 10;
++        tfrag = ((total % KBYTE) * 10) / KBYTE;
+@@ -192 +189 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
+-    sfrag = ((sum * 10) / KBYTE) % 10;
++    sfrag = ((sum % KBYTE) * 10) / KBYTE;
+@@ -196 +193 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
+-        sfrag = ((sum * 10) / KBYTE) % 10;
++        sfrag = ((sum % KBYTE) * 10) / KBYTE;
+@@ -210 +207 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
+-        ufrag = ((unsolicited * 10) / KBYTE) % 10;
++    ufrag = ((unsolicited % KBYTE) * 10) / KBYTE;
+@@ -643,0 +641,5 @@ static void purge(char *path, apr_pool_t *pool, apr_off_t max)
++        if (e->hsize < 0 || e->dsize < 0 ||
++            e->hsize > APR_INT64_MAX - sum) {
++            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
++            return;
++        }
+@@ -644,0 +647,4 @@ static void purge(char *path, apr_pool_t *pool, apr_off_t max)
++        if (e->dsize > APR_INT64_MAX - sum) {
++            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
++            return;
++        }
+diff --git a/support/htdbm.c b/support/htdbm.c
+index 3e9d7f4..a1eed01 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -346,0 +347,4 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
++    if (htdbm == NULL || htdbm->userpass == NULL) {
++        return APR_EINVAL;
++    }
++
+@@ -653,0 +658 @@ int main(int argc, const char * const argv[])
++            htdbm_terminate(h);
+@@ -701,0 +707,2 @@ int main(int argc, const char * const argv[])
++            fprintf(stderr, "%s: %s\n", h->filename, errbuf);
++            htdbm_terminate(h);
+diff --git a/support/httxt2dbm.c b/support/httxt2dbm.c
+index aae1ddb..cbe8d1f 100644
+--- a/support/httxt2dbm.c
++++ b/support/httxt2dbm.c
+@@ -206 +206,5 @@ int main(int argc, const char *const argv[])
+-    apr_pool_create(&pool, NULL);
++    rv = apr_pool_create(&pool, NULL);
++    if (rv != APR_SUCCESS) {
++        fprintf(stderr, "Error: Cannot create APR pool: %d\n", rv);
++        return 1;
++    }
+@@ -336,0 +341 @@ int main(int argc, const char *const argv[])
++        apr_dbm_close(outdbm);
+diff --git a/support/suexec.c b/support/suexec.c
+index 3e213d1..a139250 100644
+--- a/support/suexec.c
++++ b/support/suexec.c
+@@ -215,0 +216 @@ static void clean_env(void)
++    int pathlen;
+@@ -233 +234,5 @@ static void clean_env(void)
+-    snprintf(pathbuf, sizeof(pathbuf), "PATH=%s", AP_SAFE_PATH);
++    pathlen = snprintf(pathbuf, sizeof(pathbuf), "PATH=%s", AP_SAFE_PATH);
++    if (pathlen < 0 || (size_t)pathlen >= sizeof(pathbuf)) {
++        log_err("safe PATH does not fit in the environment buffer\n");
++        exit(120);
++    }
+-- 
+2.39.5 (Apple Git-154)
+

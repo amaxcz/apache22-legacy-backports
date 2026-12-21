@@ -5,7 +5,7 @@ Last-Update: 2026-12-17
 
 --- a/debian/apache2.2-common.apache2.cron.daily
 +++ b/debian/apache2.2-common.apache2.cron.daily
-@@ -24,7 +24,29 @@
+@@ -24,7 +24,31 @@
  ( [ "$HTCACHECLEAN_RUN" = "auto" ] && \
    [ -e /etc/apache2/mods-enabled/disk_cache.load ] )  || exit 0
  
@@ -15,6 +15,7 @@ Last-Update: 2026-12-17
 +APACHE_ENVVARS=/etc/apache2/envvars
 +HTCACHECLEAN_USER=$(APACHE_CONFDIR=/etc/apache2; . "$APACHE_ENVVARS" >/dev/null 2>&1 || :; echo "${APACHE_RUN_USER:-www-data}")
 +HTCACHECLEAN_HAS_U=0
++set -f
 +for _opt in $HTCACHECLEAN_OPTIONS; do
 +	case "$_opt" in
 +		-?*)
@@ -29,6 +30,7 @@ Last-Update: 2026-12-17
 +			;;
 +	esac
 +done
++set +f
 +HTCACHECLEAN_USER_ARG=""
 +if [ "$HTCACHECLEAN_HAS_U" -eq 0 ]; then
 +	HTCACHECLEAN_USER_ARG="-u${HTCACHECLEAN_USER:-www-data}"

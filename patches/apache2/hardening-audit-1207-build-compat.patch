@@ -1,0 +1,27 @@
+From 608a215acb769d4e72224af99b327b19344b092d Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 13:54:59 +0100
+Subject: [PATCH] fix: keep audit fixes compatible with legacy toolchains
+
+---
+ modules/filters/mod_deflate.c | 2 +-
+ modules/mappers/mod_so.c      | 2 --
+ 2 files changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index f16da14..0adb092 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -1938 +1938 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
+-                APR_BRIGADE_INSERT_BEFORE(e, header_bucket);
++                APR_BUCKET_INSERT_BEFORE(e, header_bucket);
+diff --git a/modules/mappers/mod_so.c b/modules/mappers/mod_so.c
+index f42d2b9..f13a8cb 100644
+--- a/modules/mappers/mod_so.c
++++ b/modules/mappers/mod_so.c
+@@ -288,2 +287,0 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
+-    modi->modp = modp;
+-
+-- 
+2.39.5 (Apple Git-154)
+

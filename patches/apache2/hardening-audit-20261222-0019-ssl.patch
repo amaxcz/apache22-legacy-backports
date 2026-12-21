@@ -1,0 +1,387 @@
+Description: Check SSL callbacks and session cache lifetime
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-22
+
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index f21c0b0..4a790f9 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -365,6 +365,11 @@ static void ssl_init_ctx_protocol(server_rec *s,
+ #endif
+ #endif
+                      NULL);
++    if (strlen(cp) < 2) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
++                     "Invalid empty SSL protocol description");
++        ssl_die();
++    }
+     cp[strlen(cp)-2] = NUL;
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+diff --git a/modules/ssl/ssl_engine_io.c b/modules/ssl/ssl_engine_io.c
+index 37e64fe..6349acb 100644
+--- a/modules/ssl/ssl_engine_io.c
++++ b/modules/ssl/ssl_engine_io.c
+@@ -197,6 +197,13 @@ static int bio_filter_out_read(BIO *bio, char *out, int outl)
+ static int bio_filter_out_write(BIO *bio, const char *in, int inl)
+ {
+     bio_filter_out_ctx_t *outctx = (bio_filter_out_ctx_t *)BIO_get_data(bio);
++
++    if (!outctx || inl < 0 || (inl > 0 && !in)) {
++        return -1;
++    }
++    if (inl == 0) {
++        return 0;
++    }
+     
+     /* Abort early if the client has initiated a renegotiation. */
+     if (outctx->filter_ctx->config->reneg_state == RENEG_ABORT) {
+@@ -210,7 +217,8 @@ static int bio_filter_out_write(BIO *bio, const char *in, int inl)
+      */
+     BIO_clear_retry_flags(bio);
+ 
+-    if (!outctx->length && (inl + outctx->blen < sizeof(outctx->buffer)) &&
++    if (!outctx->length && outctx->blen < sizeof(outctx->buffer) &&
++        (apr_size_t)inl < sizeof(outctx->buffer) - outctx->blen &&
+         !outctx->filter_ctx->nobuffer) {
+         /* the first two SSL_writes (of 1024 and 261 bytes)
+          * need to be in the same packet (vec[0].iov_base)
+@@ -459,16 +467,22 @@ static apr_status_t brigade_consume(apr_bucket_brigade *bb,
+  */
+ static int bio_filter_in_read(BIO *bio, char *in, int inlen)
+ {
+-    apr_size_t inl = inlen;
+     bio_filter_in_ctx_t *inctx = (bio_filter_in_ctx_t *)BIO_get_data(bio);
+-    apr_read_type_e block = inctx->block;
++    apr_size_t inl;
++    apr_read_type_e block;
++
++    if (!inctx) {
++        return -1;
++    }
++    if (!in || inlen <= 0) {
++        return 0;
++    }
++    inl = (apr_size_t)inlen;
++    block = inctx->block;
+ 
+     inctx->rc = APR_SUCCESS;
+ 
+     /* OpenSSL catches this case, so should we. */
+-    if (!in)
+-        return 0;
+-
+     /* Abort early if the client has initiated a renegotiation. */
+     if (inctx->filter_ctx->config->reneg_state == RENEG_ABORT) {
+         inctx->rc = APR_ECONNABORTED;
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 94de927..0fae004 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -797,7 +797,11 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
+              * we print the prompt to stdout before EVP_read_pw_string turns
+              * off tty echo
+              */
+-            apr_file_open_stdout(&writetty, p);
++            if (apr_file_open_stdout(&writetty, p) != APR_SUCCESS ||
++                !writetty) {
++                OPENSSL_cleanse(buf, (unsigned int)bufsize);
++                return (-1);
++            }
+ 
+             ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
+                          "Init: Requesting pass phrase via builtin terminal "
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index 56ff461..2dafdda 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -399,7 +399,15 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
+         resdup = FALSE;
+     }
+     else if (strcEQ(var, "A_SIG")) {
++#if OPENSSL_VERSION_NUMBER >= 0x10100000L
++        {
++            const X509_ALGOR *sigalg = X509_get0_tbs_sigalg(xs);
++            nid = (sigalg && sigalg->algorithm) ?
++                  OBJ_obj2nid(sigalg->algorithm) : NID_undef;
++        }
++#else
+         nid = OBJ_obj2nid((ASN1_OBJECT *)X509_get_signature_algorithm(xs));
++#endif
+         result = apr_pstrdup(p,
+                              (nid == NID_undef) ? "UNKNOWN" : OBJ_nid2ln(nid));
+         resdup = FALSE;
+diff --git a/modules/ssl/ssl_scache_dbm.c b/modules/ssl/ssl_scache_dbm.c
+index 8aa53a6..7349b7c 100644
+--- a/modules/ssl/ssl_scache_dbm.c
++++ b/modules/ssl/ssl_scache_dbm.c
+@@ -46,7 +46,7 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
+         return;
+     }
+     if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
+-            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, mc->pPool)) != APR_SUCCESS) {
++            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, p)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                      "Cannot create SSLSessionCache DBM file `%s'",
+                      mc->szSessionCacheDataFile);
+@@ -131,7 +131,7 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
+     apr_status_t rv;
+     apr_pool_t *p;
+ 
+-    if (id == NULL || idlen <= 0 || idlen > SSL_SESSION_MAX_DER
++    if (!mc->szSessionCacheDataFile || id == NULL || idlen <= 0 || idlen > SSL_SESSION_MAX_DER
+         || sess == NULL) {
+         return FALSE;
+     }
+@@ -254,7 +254,7 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
+     apr_status_t rc;
+     apr_pool_t *p;
+ 
+-    if (id == NULL || idlen <= 0) {
++    if (!mc->szSessionCacheDataFile || id == NULL || idlen <= 0) {
+         return NULL;
+     }
+ 
+@@ -352,7 +352,7 @@ void ssl_scache_dbm_remove(server_rec *s, UCHAR *id, int idlen)
+     apr_status_t rv;
+     apr_pool_t *p;
+ 
+-    if (id == NULL || idlen <= 0) {
++    if (!mc->szSessionCacheDataFile || id == NULL || idlen <= 0) {
+         return;
+     }
+ 
+@@ -395,7 +395,8 @@ static void ssl_scache_dbm_expire(server_rec *s)
+     SSLSrvConfigRec *sc = mySrvConfig(s);
+     static time_t tLast = 0;
+     apr_dbm_t *dbm;
+-    apr_datum_t dbmkey;
++    apr_datum_t dbmkey = { NULL, 0 };
++    apr_datum_t prevkey;
+     apr_datum_t dbmval;
+     apr_pool_t *p;
+     time_t tExpiresAt;
+@@ -408,6 +409,10 @@ static void ssl_scache_dbm_expire(server_rec *s)
+     time_t tNow;
+     apr_status_t rv;
+ 
++    if (!mc->szSessionCacheDataFile) {
++        return;
++    }
++
+     /*
+      * make sure the expiration for still not-accessed session
+      * cache entries is done only from time to time
+@@ -464,6 +469,9 @@ static void ssl_scache_dbm_expire(server_rec *s)
+                          "Cannot read first SSL session key while expiring DBM cache");
+         }
+         if (rv != APR_SUCCESS) {
++            if (dbmkey.dptr != NULL) {
++                apr_dbm_freedatum(dbm, dbmkey);
++            }
+             dbmkey.dptr = NULL;
+         }
+         while (dbmkey.dptr != NULL) {
+@@ -478,6 +486,8 @@ static void ssl_scache_dbm_expire(server_rec *s)
+                 if (dbmval.dptr != NULL) {
+                     apr_dbm_freedatum(dbm, dbmval);
+                 }
++                apr_dbm_freedatum(dbm, dbmkey);
++                dbmkey.dptr = NULL;
+                 break;
+             }
+             if (dbmval.dsize <= sizeof(time_t) || dbmval.dptr == NULL)
+@@ -494,16 +504,26 @@ static void ssl_scache_dbm_expire(server_rec *s)
+                 if ((keylist[keyidx].dptr = apr_pmemdup(p, dbmkey.dptr, dbmkey.dsize)) != NULL) {
+                     keylist[keyidx].dsize = dbmkey.dsize;
+                     keyidx++;
+-                    if (keyidx == KEYMAX)
++                    if (keyidx == KEYMAX) {
++                        apr_dbm_freedatum(dbm, dbmkey);
++                        dbmkey.dptr = NULL;
+                         break;
++                    }
+                 }
+             }
++            prevkey = dbmkey;
++            dbmkey.dptr = NULL;
++            dbmkey.dsize = 0;
+             rv = apr_dbm_nextkey(dbm, &dbmkey);
++            apr_dbm_freedatum(dbm, prevkey);
+             if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                              "Cannot read next SSL session key while expiring DBM cache");
+             }
+             if (rv != APR_SUCCESS) {
++                if (dbmkey.dptr != NULL) {
++                    apr_dbm_freedatum(dbm, dbmkey);
++                }
+                 dbmkey.dptr = NULL;
+             }
+         }
+@@ -556,12 +576,17 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
+     SSLModConfigRec *mc = myModConfig(r->server);
+     apr_dbm_t *dbm;
+     apr_datum_t dbmkey = { NULL, 0 };
++    apr_datum_t prevkey;
+     apr_datum_t dbmval;
+     int nElem;
+     int nSize;
+     int nAverage;
+     apr_status_t rv;
+ 
++    if (!mc->szSessionCacheDataFile) {
++        return;
++    }
++
+     nElem = 0;
+     nSize = 0;
+     if (!ssl_mutex_on(r->server)) {
+@@ -586,6 +611,9 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
+                       "Cannot read first SSL session key while reporting DBM cache");
+     }
+     if (rv != APR_SUCCESS) {
++        if (dbmkey.dptr != NULL) {
++            apr_dbm_freedatum(dbm, dbmkey);
++        }
+         dbmkey.dptr = NULL;
+     }
+     while (dbmkey.dptr != NULL) {
+@@ -598,6 +626,8 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
+             if (dbmval.dptr != NULL) {
+                 apr_dbm_freedatum(dbm, dbmval);
+             }
++            apr_dbm_freedatum(dbm, dbmkey);
++            dbmkey.dptr = NULL;
+             break;
+         }
+         if (dbmval.dptr != NULL) {
+@@ -605,12 +635,19 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
+             nSize += dbmval.dsize;
+             apr_dbm_freedatum(dbm, dbmval);
+         }
++        prevkey = dbmkey;
++        dbmkey.dptr = NULL;
++        dbmkey.dsize = 0;
+         rv = apr_dbm_nextkey(dbm, &dbmkey);
++        apr_dbm_freedatum(dbm, prevkey);
+         if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
+             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                           "Cannot read next SSL session key while reporting DBM cache");
+         }
+         if (rv != APR_SUCCESS) {
++            if (dbmkey.dptr != NULL) {
++                apr_dbm_freedatum(dbm, dbmkey);
++            }
+             dbmkey.dptr = NULL;
+         }
+     }
+diff --git a/modules/ssl/ssl_scache_shmcb.c b/modules/ssl/ssl_scache_shmcb.c
+index 1181f4d..540fbf2 100644
+--- a/modules/ssl/ssl_scache_shmcb.c
++++ b/modules/ssl/ssl_scache_shmcb.c
+@@ -378,7 +378,7 @@ BOOL ssl_scache_shmcb_store(server_rec *s, UCHAR *id, int idlen,
+     unsigned char encoded[SSL_SESSION_MAX_DER];
+     unsigned char *ptr_encoded;
+     int len_encoded;
+-    SHMCBHeader *header = mc->tSessionCacheDataTable;
++    SHMCBHeader *header;
+     SHMCBSubcache *subcache;
+ 
+     if (!id || idlen < 4) {
+@@ -386,11 +386,15 @@ BOOL ssl_scache_shmcb_store(server_rec *s, UCHAR *id, int idlen,
+                 "(%d bytes)", idlen);
+         return FALSE;
+     }
+-    subcache = SHMCB_MASK(header, id);
+     if (!ssl_mutex_on(s)) {
+-        OPENSSL_cleanse(encoded, sizeof(encoded));
+         return FALSE;
+     }
++    header = mc->tSessionCacheDataTable;
++    if (!header || !pSession) {
++        ssl_mutex_off(s);
++        return FALSE;
++    }
++    subcache = SHMCB_MASK(header, id);
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                  "ssl_scache_shmcb_store (0x%02x -> subcache %d)",
+                  SHMCB_MASK_DBG(header, id));
+@@ -425,7 +429,7 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
+ {
+     SSLModConfigRec *mc = myModConfig(s);
+     SSL_SESSION *pSession = NULL;
+-    SHMCBHeader *header = mc->tSessionCacheDataTable;
++    SHMCBHeader *header;
+     SHMCBSubcache *subcache;
+ 
+     if (!id || idlen < 4) {
+@@ -433,10 +437,15 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
+                 "(%d bytes)", idlen);
+         return NULL;
+     }
+-    subcache = SHMCB_MASK(header, id);
+     if (!ssl_mutex_on(s)) {
+         return NULL;
+     }
++    header = mc->tSessionCacheDataTable;
++    if (!header) {
++        ssl_mutex_off(s);
++        return NULL;
++    }
++    subcache = SHMCB_MASK(header, id);
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                  "ssl_scache_shmcb_retrieve (0x%02x -> subcache %d)",
+                  SHMCB_MASK_DBG(header, id));
+@@ -456,7 +465,7 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
+ void ssl_scache_shmcb_remove(server_rec *s, UCHAR *id, int idlen)
+ {
+     SSLModConfigRec *mc = myModConfig(s);
+-    SHMCBHeader *header = mc->tSessionCacheDataTable;
++    SHMCBHeader *header;
+     SHMCBSubcache *subcache;
+ 
+     if (!id || idlen < 4) {
+@@ -464,10 +473,15 @@ void ssl_scache_shmcb_remove(server_rec *s, UCHAR *id, int idlen)
+                 "(%d bytes)", idlen);
+         return;
+     }
+-    subcache = SHMCB_MASK(header, id);
+     if (!ssl_mutex_on(s)) {
+         return;
+     }
++    header = mc->tSessionCacheDataTable;
++    if (!header) {
++        ssl_mutex_off(s);
++        return;
++    }
++    subcache = SHMCB_MASK(header, id);
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                  "ssl_scache_shmcb_remove (0x%02x -> subcache %d)",
+                  SHMCB_MASK_DBG(header, id));
+@@ -836,7 +850,10 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
+             if (!pSession) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                              "shmcb_subcache_retrieve internal error");
+-                return NULL;
++                idx->removed = 1;
++                loop++;
++                pos = SHMCB_CYCLIC_INCREMENT(pos, 1, header->index_num);
++                continue;
+             }
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+             s_id = SSL_SESSION_get_session_id(pSession);
+@@ -923,7 +940,10 @@ static BOOL shmcb_subcache_remove(server_rec *s, SHMCBHeader *header,
+             if (!pSession) {
+                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                              "shmcb_subcache_remove internal error");
+-                return FALSE;
++                idx->removed = 1;
++                loop++;
++                pos = SHMCB_CYCLIC_INCREMENT(pos, 1, header->index_num);
++                continue;
+             }
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+             s_id = SSL_SESSION_get_session_id(pSession);

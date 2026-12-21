@@ -10,6 +10,8 @@ on:
       - apt_repo.py
       - security.csv
       - upstream-tarballs.sha
+      - patched-source.sha
+      - scripts/verify-patched-source.sh
       - patches/**
       - packaging/**
       - security/**
@@ -21,6 +23,8 @@ on:
       - apt_repo.py
       - security.csv
       - upstream-tarballs.sha
+      - patched-source.sha
+      - scripts/verify-patched-source.sh
       - patches/**
       - packaging/**
       - security/**

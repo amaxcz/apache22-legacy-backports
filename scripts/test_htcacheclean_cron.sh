@@ -47,7 +47,6 @@ HTCACHECLEAN_CAPTURE="$WORK/args" "$TEST_CRON"
 grep -Fx -- "-p$WORK/cache dir" "$WORK/args" >/dev/null
 grep -Fx -- "-l1M" "$WORK/args" >/dev/null
 grep -Fx -- "-uwww-data" "$WORK/args" >/dev/null
-HTCACHECLEAN_CAPTURE="$WORK/args" "$TEST_CRON"
 
 echo "=== htcacheclean cron: explicit -u is preserved ==="
 write_defaults "-u www-data"
@@ -58,6 +57,5 @@ if grep -Fx -- "-uwww-data" "$WORK/args" >/dev/null; then
   echo "cron wrapper duplicated an explicit -u option" >&2
   exit 1
 fi
-HTCACHECLEAN_CAPTURE="$WORK/args" "$TEST_CRON"
 
 echo "htcacheclean cron runtime checks passed"

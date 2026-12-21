@@ -4,6 +4,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 
 ## History
 
+- [2026-12-22](#2026-12-22)
 - [2026-12-20](#2026-12-20)
 - [2026-12-18](#2026-12-18)
 - [2026-12-17](#2026-12-17)
@@ -13,6 +14,15 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - [2026-12-12](#2026-12-12)
 - [2026-12-11](#2026-12-11)
 - [2026-12-10](#2026-12-10)
+
+## 2026-12-22
+
+### Audit follow-up
+
+- Added checks and cleanup for authentication and LDAP cache failure paths, DAV property database sizing, cache and filter state, HTTP request lengths, CGI/CGID errors, proxy response handling, SSL BIO callbacks and session-cache iteration, worker pool teardown, scoreboard sizing, and support-tool error handling. AutoIndex handles a missing subrequest core filter through its existing fallback; the memory-cache file-range guard reads range metadata from the APR bucket.
+- Prevented shell pathname expansion from changing whitespace-separated `htcacheclean` options and removed duplicate invocations from the cron smoke checks.
+- Removed tracked `.orig` source backups and made the patched-source verifier compare the complete replayed tree.
+- Kept the pinned Apache-Test suite, its fixtures, configuration, and port assignments unchanged.
 
 ## 2026-12-20
 

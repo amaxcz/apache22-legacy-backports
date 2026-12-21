@@ -1,0 +1,237 @@
+Description: Validate cache and DAV state
+Author: Aleksey Maximov <amaxcz@gmail.com>
+Origin: local
+Forwarded: not-needed
+Last-Update: 2026-12-22
+
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index e633b1b..e6e0712 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -817,7 +817,10 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
+      */
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                  "cache: Removing CACHE_REMOVE_URL filter.");
+-    ap_remove_output_filter(cache->remove_url_filter);
++    if (cache->remove_url_filter) {
++        ap_remove_output_filter(cache->remove_url_filter);
++        cache->remove_url_filter = NULL;
++    }
+ 
+     /*
+      * We now want to update the cache file header information with
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index fc75bbc..8c816e8 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -477,6 +477,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+             return DECLINED;
+         }
+         apr_file_close(dobj->hfd);
++        dobj->hfd = NULL;
+ 
+         nkey = regen_key(r->pool, r->headers_in, varray, key);
+ 
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index f3b3f56..5f536da 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -278,7 +278,7 @@ static apr_status_t cleanup_cache_mem(void *sconfv)
+         return APR_SUCCESS;
+     }
+ 
+-    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
++    if (co->lock && apr_thread_mutex_lock(co->lock) != APR_SUCCESS) {
+         return APR_EGENERAL;
+     }
+     obj = cache_pop(co->cache_cache);
+@@ -292,9 +292,10 @@ static apr_status_t cleanup_cache_mem(void *sconfv)
+ 
+     /* Cache is empty, free the cache table */
+     cache_free(co->cache_cache);
++    co->cache_cache = NULL;
+ 
+-    if (sconf->lock) {
+-        apr_thread_mutex_unlock(sconf->lock);
++    if (co->lock) {
++        apr_thread_mutex_unlock(co->lock);
+     }
+     return APR_SUCCESS;
+ }
+@@ -745,6 +746,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+         apr_file_t *file = NULL;
+         int fd = 0;
+         int other = 0;
++        int file_supported = 1;
+ 
+         /* We can cache an open file descriptor if:
+          * - the brigade contains one and only one file_bucket &&
+@@ -762,12 +764,15 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
+                 apr_bucket_file *a = e->data;
+                 fd++;
+                 file = a->fd;
++                if (a->start != 0 || a->length != (apr_off_t)mobj->m_len) {
++                    file_supported = 0;
++                }
+             }
+             else {
+                 other++;
+             }
+         }
+-        if (fd == 1 && !other && eos) {
++        if (fd == 1 && !other && eos && file_supported) {
+             apr_file_t *tmpfile;
+             const char *name;
+             /* Open a new XTHREAD handle to the file */
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index 4ee879a..d65a28f 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -336,8 +336,17 @@ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
+         l_ns = apr_snprintf(nsbuf, sizeof(nsbuf), "%ld", ns_id - 1);
+     }
+ 
++    if (l_name > APR_SIZE_MAX - 2 ||
++        l_ns > APR_SIZE_MAX - l_name - 2) {
++        return key;
++    }
++
+     /* assemble: #:name */
+     dav_set_bufsize(db->pool, &db->wb_key, l_ns + 1 + l_name + 1);
++    if (!db->wb_key.buf ||
++        db->wb_key.cur_len != l_ns + 1 + l_name + 1) {
++        return key;
++    }
+     memcpy(db->wb_key.buf, nsbuf, l_ns);
+     db->wb_key.buf[l_ns] = ':';
+     memcpy(&db->wb_key.buf[l_ns + 1], name->name, l_name + 1);
+@@ -447,6 +456,12 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+ 
+         /* initialize a new metadata structure */
+         dav_set_bufsize(pool, &db->ns_table, sizeof(m));
++        if (!db->ns_table.buf || db->ns_table.cur_len != sizeof(m)) {
++            dav_dbm_close(db);
++            return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
++                                 DAV_ERR_PROP_OPENING,
++                                 "Could not allocate property namespace table.");
++        }
+         memcpy(db->ns_table.buf, &m, sizeof(m));
+     }
+     else {
+@@ -458,7 +473,14 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+             goto invalid_namespaces;
+         }
+ 
++        if (value.dsize < sizeof(m)) {
++            dav_dbm_freedatum(db, value);
++            goto invalid_namespaces;
++        }
+         dav_set_bufsize(pool, &db->ns_table, value.dsize);
++        if (!db->ns_table.buf || db->ns_table.cur_len != value.dsize) {
++            goto invalid_namespaces;
++        }
+         memcpy(db->ns_table.buf, value.dptr, value.dsize);
+ 
+         memcpy(&m, value.dptr, sizeof(m));
+@@ -581,6 +603,12 @@ static dav_error * dav_propdb_output_value(dav_db *db,
+     apr_datum_t value;
+     dav_error *err;
+ 
++    if (!key.dptr) {
++        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
++                             DAV_ERR_PROP_OPENING,
++                             "Could not create property database key.");
++    }
++
+     if ((err = dav_dbm_fetch(db, key, &value)) != NULL)
+         return err;
+     if (value.dptr == NULL) {
+@@ -673,6 +701,12 @@ static dav_error * dav_propdb_store(dav_db *db, const dav_prop_name *name,
+     apr_datum_t key = dav_build_key(db, name);
+     apr_datum_t value;
+ 
++    if (!key.dptr) {
++        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
++                             DAV_ERR_PROP_OPENING,
++                             "Could not create property database key.");
++    }
++
+     /* Note: mapping->ns_map was set up in dav_propdb_map_namespaces() */
+ 
+     /* ### use a db- subpool for these values? clear on exit? */
+@@ -693,12 +727,20 @@ static dav_error * dav_propdb_store(dav_db *db, const dav_prop_name *name,
+ static dav_error * dav_propdb_remove(dav_db *db, const dav_prop_name *name)
+ {
+     apr_datum_t key = dav_build_key(db, name);
++    if (!key.dptr) {
++        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
++                             DAV_ERR_PROP_OPENING,
++                             "Could not create property database key.");
++    }
+     return dav_dbm_delete(db, key);
+ }
+ 
+ static int dav_propdb_exists(dav_db *db, const dav_prop_name *name)
+ {
+     apr_datum_t key = dav_build_key(db, name);
++    if (!key.dptr) {
++        return 0;
++    }
+     return dav_dbm_exists(db, key);
+ }
+ 
+@@ -817,6 +859,11 @@ static dav_error * dav_propdb_get_rollback(dav_db *db,
+     dav_error *err;
+ 
+     key = dav_build_key(db, name);
++    if (!key.dptr) {
++        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
++                             DAV_ERR_PROP_OPENING,
++                             "Could not create property database key.");
++    }
+     rb->key.dptr = apr_pstrdup(db->pool, key.dptr);
+     rb->key.dsize = key.dsize;
+ 
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index 48cb6de..bf82822 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -217,6 +217,7 @@ DAV_DECLARE(dav_lookup_result) dav_lookup_uri(const char *uri,
+ {
+     dav_lookup_result result = { 0 };
+     const char *scheme;
++    const char *dest_scheme;
+     apr_port_t port;
+     apr_uri_t comp;
+     char *new_file;
+@@ -260,15 +261,19 @@ DAV_DECLARE(dav_lookup_result) dav_lookup_uri(const char *uri,
+         if (scheme == NULL)
+             scheme = ap_http_scheme(r);
+ 
++        /* A network-path reference may include a port without a scheme.
++         * Interpret it with the current request scheme before comparing. */
++        dest_scheme = comp.scheme ? comp.scheme : scheme;
++
+         /* insert a port if the URI did not contain one */
+         if (comp.port == 0)
+-            comp.port = apr_uri_port_of_scheme(comp.scheme);
++            comp.port = apr_uri_port_of_scheme(dest_scheme);
+ 
+         /* now, verify that the URI uses the same scheme as the current.
+            request. the port must match our port.
+         */
+         port = r->connection->local_addr->port;
+-        if (strcasecmp(comp.scheme, scheme) != 0
++        if (strcasecmp(dest_scheme, scheme) != 0
+ #ifdef APACHE_PORT_HANDLING_IS_BUSTED
+             || comp.port != port
+ #endif
+@@ -279,7 +284,7 @@ DAV_DECLARE(dav_lookup_result) dav_lookup_uri(const char *uri,
+                                            "different scheme or port "
+                                            "(%s://hostname:%d)" APR_EOL_STR
+                                            "(want: %s://hostname:%d)",
+-                                           comp.scheme ? comp.scheme : scheme,
++                                           dest_scheme,
+                                            comp.port ? comp.port : port,
+                                            scheme, port);
+             return result;

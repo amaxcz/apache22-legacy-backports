@@ -68,7 +68,7 @@ This ordering preserves the project's fast, focused checks and then uses Apache-
 - With `massif_profile=true` or `heaptrack_profile=true`, the harness starts Apache through the corresponding profiler wrapper.
 - With `fullstack_asan_ubsan=true`, it runs against the fully instrumented Clang dependency stack.
 
-Every sanitizer/profile build runs the same complete pinned Apache-Test suite after the focused tests. The Wheezy and Precise production package runs execute that same suite against the installed package in each target chroot. The push/PR sanitizer matrix and package checks run automatically; additional optimization, Valgrind, memory-profiling, and full-stack builds are manual selections. Selecting one of those profiles does not reduce or replace Apache-Test. There is no separate Apache-Test opt-in switch.
+Every sanitizer/profile build runs the same complete pinned Apache-Test suite after the focused tests. The Wheezy and Precise production package runs execute that same suite against the installed package in each target chroot. The sanitizer matrix and the Wheezy and Precise package workflows are manual or reusable workflows; they do not start on ordinary pushes or pull requests. The lint workflow is the automatic push/PR check. Additional optimization, Valgrind, memory-profiling, and full-stack builds are manual selections. Selecting one of those profiles does not reduce or replace Apache-Test. There is no separate Apache-Test opt-in switch.
 
 The manual Heaptrack job installs `libc6-dbg` before profiling so the interpreter can resolve internal glibc and loader frames. It records the installed package versions in the job log. Both the focused suite and Apache-Test artifacts contain a `*.leaks.folded` file next to each profile and text summary. Each folded entry contains a recorded allocation stack and its bytes remaining at the end of the trace, without the text summary's top-N limits. Zero-byte entries may also be present. Heaptrack does not determine pointer reachability, so a positive value alone does not establish a server defect. The reports currently apply no project allowlist or byte threshold; unresolved stacks remain visible for review. Installing debug symbols after a trace has already been interpreted does not restore its missing symbols.
 
@@ -79,7 +79,10 @@ Install the pinned `Apache-Test` version and the Perl dependencies listed in the
 ```sh
 git clone https://github.com/apache/httpd-tests.git
 git -C httpd-tests checkout --detach e271a7b5beabc6810d8b8173540c1318e11bb02b
-git -C httpd-tests apply "$PWD/tests/httpd-tests/patches/0001-apache22-compatibility.patch"
+while IFS= read -r patch; do
+  [ -n "$patch" ] || continue
+  git -C httpd-tests apply "$PWD/tests/httpd-tests/patches/$patch"
+done < tests/httpd-tests/patches/series
 perl httpd-tests/Makefile.PL -apxs /path/to/apache-prefix/bin/apxs
 make -C httpd-tests
 ```

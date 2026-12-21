@@ -1,0 +1,81 @@
+From 5c9b7683237d5997d22ce2ed1c8efc46f1da2a45 Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 14:13:06 +0100
+Subject: [PATCH] fix(cache): serialize stale lock cleanup across workers
+
+---
+ modules/cache/cache_util.c | 61 ++++++++++++++++++++++++++++++++++----
+ 1 file changed, 56 insertions(+), 5 deletions(-)
+
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index d25ee3c..3b65265 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -299,0 +300 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
++    apr_file_t *cleanup_lock = NULL;
+@@ -348 +348,0 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+-    apr_pool_userdata_set(lockname, CACHE_LOCKNAME_KEY, NULL, r->pool);
+@@ -361,4 +361,50 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+-        ap_log_error(APLOG_MARK, APLOG_INFO, status, r->server,
+-                     "Cache lock file for '%s' too old, removing: %s",
+-                     r->uri, lockname);
+-        apr_file_remove(lockname, r->pool);
++        const char *cleanup_name;
++
++        /* Serialize stale-lock removal across workers.  A pathname recheck
++         * alone is insufficient: another worker could replace the stale file
++         * after that check and before remove(). */
++        cleanup_name = apr_pstrcat(r->pool, conf->lockpath,
++                                   "/.cache-lock-cleanup", NULL);
++        status = apr_file_open(&cleanup_lock, cleanup_name,
++                               APR_READ | APR_WRITE | APR_CREATE,
++                               APR_UREAD | APR_UWRITE, r->pool);
++        if (status != APR_SUCCESS) {
++            return status;
++        }
++        status = apr_file_lock(cleanup_lock, APR_FLOCK_EXCLUSIVE);
++        if (status != APR_SUCCESS) {
++            apr_file_close(cleanup_lock);
++            return status;
++        }
++
++        /* Recheck and create the replacement while holding the cross-process
++         * lock so another stale-lock cleanup cannot remove the new lock. */
++        status = apr_stat(&finfo, lockname,
++                          APR_FINFO_MTIME | APR_FINFO_NLINK, r->pool);
++        now = apr_time_now();
++        if (status == APR_SUCCESS) {
++            if (((now - finfo.mtime) > conf->lockmaxage) ||
++                (now < finfo.mtime)) {
++                ap_log_error(APLOG_MARK, APLOG_INFO, 0, r->server,
++                             "Cache lock file for '%s' too old, removing: %s",
++                             r->uri, lockname);
++                status = apr_file_remove(lockname, r->pool);
++                if (APR_STATUS_IS_ENOENT(status)) {
++                    status = APR_SUCCESS;
++                }
++            }
++            else {
++                status = APR_EEXIST;
++            }
++        }
++        else if (APR_STATUS_IS_ENOENT(status)) {
++            status = APR_SUCCESS;
++        }
++        if (status != APR_SUCCESS) {
++            apr_file_unlock(cleanup_lock);
++            apr_file_close(cleanup_lock);
++            return status;
++        }
++    }
++    else if (status == APR_SUCCESS) {
++        return APR_EEXIST;
+@@ -371,0 +418,5 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
++        apr_pool_userdata_set(lockname, CACHE_LOCKNAME_KEY, NULL, r->pool);
++    }
++    if (cleanup_lock != NULL) {
++        apr_file_unlock(cleanup_lock);
++        apr_file_close(cleanup_lock);
+-- 
+2.39.5 (Apple Git-154)
+

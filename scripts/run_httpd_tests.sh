@@ -306,27 +306,29 @@ if [ "$(id -u)" -eq 0 ]; then
         --inh-caps="$ITK_CAPS" --ambient-caps="$ITK_CAPS" -- "$@"
     }
     echo "Running Apache-Test as www-data with ambient ITK capabilities: ${ITK_CAPS#+}"
-  elif command -v runuser >/dev/null 2>&1; then
-    runuser_path=$(command -v runuser)
-  elif [ -x /sbin/runuser ]; then
-    runuser_path=/sbin/runuser
-  elif [ -x /usr/sbin/runuser ]; then
-    runuser_path=/usr/sbin/runuser
   else
-    runuser_path=
-  fi
-  if [ -n "$runuser_path" ]; then
-    run_as() { "$runuser_path" -u www-data -- "$@"; }
-  elif [ -x /bin/su ] && [ -x /bin/bash ]; then
-    # Legacy util-linux lacks runuser; pass a fully quoted command to su.
-    run_as() {
-      local command
-      printf -v command '%q ' "$@"
-      /bin/su -s /bin/bash -c "exec $command" www-data
-    }
-  else
-    echo "Neither runuser nor a usable su is available to run Apache-Test as www-data" >&2
-    exit 1
+    if command -v runuser >/dev/null 2>&1; then
+      runuser_path=$(command -v runuser)
+    elif [ -x /sbin/runuser ]; then
+      runuser_path=/sbin/runuser
+    elif [ -x /usr/sbin/runuser ]; then
+      runuser_path=/usr/sbin/runuser
+    else
+      runuser_path=
+    fi
+    if [ -n "$runuser_path" ]; then
+      run_as() { "$runuser_path" -u www-data -- "$@"; }
+    elif [ -x /bin/su ] && [ -x /bin/bash ]; then
+      # Legacy util-linux lacks runuser; pass a fully quoted command to su.
+      run_as() {
+        local command
+        printf -v command '%q ' "$@"
+        /bin/su -s /bin/bash -c "exec $command" www-data
+      }
+    else
+      echo "Neither runuser nor a usable su is available to run Apache-Test as www-data" >&2
+      exit 1
+    fi
   fi
 else
   run_as() { "$@"; }
