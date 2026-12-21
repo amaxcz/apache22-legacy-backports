@@ -1,17 +1,16 @@
 --- a/server/mpm/experimental/itk/itk.c
 +++ b/server/mpm/experimental/itk/itk.c
-@@ -77,7 +77,10 @@
+@@ -77,6 +77,9 @@
  
  #include <signal.h>
  #include <sys/times.h>
- #include <limits.h>
 +#include <errno.h>
 +#include <stdlib.h>
 +#include <pwd.h>
+ #include <limits.h>
  
  /* Limit on the total --- clients will be locked out if more servers than
-  * this are needed.  It is intended solely to keep the server from crashing
-@@ -589,10 +593,23 @@
+@@ -589,10 +596,23 @@
       * is likely to come first.)
       */
      caps = cap_init();
@@ -39,7 +38,7 @@
      cap_free(caps);
  #endif    
  
-@@ -737,14 +754,27 @@
+@@ -737,14 +757,27 @@
                      child_pid = waitpid(pid, &status, 0);
                  } while (child_pid == -1 && errno == EINTR);
  
@@ -72,14 +71,23 @@
                      clean_child_exit(1);
                  }
                  break;
-@@ -1486,6 +1516,17 @@
+@@ -1486,6 +1519,26 @@
          wanted_username = unixd_config.user_name;
      }
  
 +    if (wanted_username && wanted_username[0] == '#') {
-+        struct passwd *pw = getpwuid(wanted_uid);
++        struct passwd *pw;
++        int lookup_errno;
++        errno = 0;
++        pw = getpwuid(wanted_uid);
++        lookup_errno = errno;
 +        if (pw == NULL) {
-+            _DBG("getpwuid(%d) failed: %s", (int)wanted_uid, strerror(errno));
++            if (lookup_errno != 0) {
++                _DBG("getpwuid(%d) failed: %s", (int)wanted_uid, strerror(lookup_errno));
++            }
++            else {
++                _DBG("getpwuid(%d) failed: no passwd entry", (int)wanted_uid);
++            }
 +            err = 1;
 +        }
 +        else {
@@ -90,7 +98,7 @@
      if (!err && wanted_uid != -1 && wanted_gid != -1 && (getuid() != wanted_uid || getgid() != wanted_gid)) {
          if (setgid(wanted_gid)) {
              _DBG("setgid(%d): %s", wanted_gid, strerror(errno));
-@@ -1654,19 +1695,44 @@
+@@ -1654,19 +1706,44 @@
      return NULL;
  }
  
