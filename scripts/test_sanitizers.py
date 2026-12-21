@@ -1181,6 +1181,15 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             except OSError:
                 time.sleep(0.25 if slow_run else 0.1)
 
+        if mpm == "itk" and session_cache == "dbm" and os.geteuid() == 0:
+            # mod_ssl may create the DBM cache files before ITK switches the
+            # request process to its configured service identity. Give the
+            # default www-data vhost ownership before the first TLS request.
+            for cache_path in glob.glob(os.path.join(work, "logs", "ssl_scache*")):
+                if os.path.isfile(cache_path):
+                    os.chown(cache_path, www_data.pw_uid, www_data.pw_gid)
+                    os.chmod(cache_path, 0o600)
+
         # 1. Core HTTP, pipelining, smuggling checks
         print("[1/7] HTTP parsing, pipelining, and smuggling regressions", flush=True)
         r = raw_http(http_port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nX: 1\r\n\r\nGET /rw-ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
