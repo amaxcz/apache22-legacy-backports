@@ -978,7 +978,10 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             runtime_dir = os.path.join(work, sub)
             if os.geteuid() == 0:
                 os.chown(runtime_dir, www_data.pw_uid, www_data.pw_gid)
-            os.chmod(runtime_dir, 0o700)
+            # The ITK profile serves the main vhost as nobody and its second
+            # vhost as www-data. Both identities need the same temporary log,
+            # DAV-lock, and cache directories for this harness run.
+            os.chmod(runtime_dir, 0o777 if mpm == "itk" else 0o700)
         with open(conf_path, "w") as f:
             f.write(conf)
 
@@ -1137,7 +1140,10 @@ CustomLog "{work}/logs/deflate.log" audit_deflate
             forensic_path = os.path.join(work, "forensic.log")
             with open(forensic_path, "ab"):
                 pass
-            os.chmod(forensic_path, 0o600)
+            # ITK requests can be handled by either configured test identity.
+            # The parent work directory is private to this process, so the
+            # temporary forensic file can be writable by both request users.
+            os.chmod(forensic_path, 0o666)
         httpd_stdout_path = os.path.join(work, "httpd.stdout")
         httpd_stderr_path = os.path.join(work, "httpd.stderr")
         httpd_stdout_file = open(httpd_stdout_path, "wb")
