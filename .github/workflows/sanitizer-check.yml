@@ -533,7 +533,8 @@ jobs:
             # ASan and UBSan remain enabled, and the requests exercise AssignUserID.
             timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
               setarch x86_64 -R python3 \
-              repo/scripts/test_sanitizers.py --prefix "$PREFIX" --mpm itk
+              repo/scripts/test_sanitizers.py --prefix "$PREFIX" --mpm itk \
+              --session-cache shmcb
           else
             timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
               setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
