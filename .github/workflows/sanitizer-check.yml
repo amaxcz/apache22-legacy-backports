@@ -528,11 +528,11 @@ jobs:
           PREFIX="/tmp/prefix-${{ matrix.id }}"
           RUN_TIMEOUT=15m
           if [ "${{ matrix.mpm }}" = itk ]; then
-            # Run the test harness and httpd as www-data. The ITK vhost also
-            # assigns www-data, so this exercises requests without changing UID
-            # and keeps LeakSanitizer enabled for this regular matrix lane.
+            # Keep the harness privileged so ITK can apply its capability restriction. The
+            # server runs as www-data and the test vhost uses the same identity, so
+            # the request path is same-user while LeakSanitizer stays enabled.
             timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
-              runuser -u www-data -- setarch x86_64 -R python3 \
+              setarch x86_64 -R python3 \
               repo/scripts/test_sanitizers.py --prefix "$PREFIX" --mpm itk --itk-same-user
           else
             timeout --signal=TERM --kill-after=10s "$RUN_TIMEOUT" \
