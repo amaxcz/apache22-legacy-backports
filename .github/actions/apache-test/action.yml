@@ -43,7 +43,11 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        timeout --signal=TERM --kill-after=30s 45m \
+        test_timeout=15m
+        case "${{ inputs.mode }}" in
+          fullstack|valgrind|massif|heaptrack) test_timeout=45m ;;
+        esac
+        timeout --signal=TERM --kill-after=30s "$test_timeout" \
           env APACHE_TEST_OPENSSL_CMD="${{ inputs.openssl-cli }}" \
           bash repo/scripts/run_httpd_tests.sh \
           "$GITHUB_WORKSPACE/httpd-tests" \
