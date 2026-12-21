@@ -28,6 +28,18 @@ command -v "$OPENSSL_CMD" >/dev/null 2>&1 || {
   echo "Missing Apache-Test OpenSSL CLI: $OPENSSL_CMD" >&2
   exit 1
 }
+if "$HTTPD" -V 2>&1 | grep -Eqi 'Server MPM:[[:space:]]*ITK'; then
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "ITK Apache-Test setup must run as root to grant capabilities to the temporary httpd binary" >&2
+    exit 1
+  fi
+  command -v setcap >/dev/null 2>&1 || {
+    echo "setcap is required to run the ITK Apache-Test server as www-data" >&2
+    exit 1
+  }
+  setcap 'cap_setuid,cap_setgid,cap_setpcap,cap_dac_read_search,cap_sys_nice=ep' "$HTTPD"
+  echo "ITK test-server capabilities: $(getcap "$HTTPD")"
+fi
 export APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD"
 OPENSSL_VERSION=$("$OPENSSL_CMD" version)
 case "$OPENSSL_VERSION" in
