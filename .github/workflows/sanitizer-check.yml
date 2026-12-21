@@ -26,10 +26,6 @@ on:
         required: false
         type: boolean
         default: false
-      sanitizer_lane:
-        required: false
-        type: string
-        default: all
   workflow_dispatch:
     inputs:
       deep_checks:
@@ -62,20 +58,6 @@ on:
         required: false
         type: boolean
         default: false
-      sanitizer_lane:
-        description: "Run the full base matrix or one selected sanitizer lane"
-        required: false
-        type: choice
-        options:
-          - all
-          - gcc-asan-ubsan
-          - clang-asan-ubsan
-          - clang-asan-ubsan-worker
-          - clang-asan-ubsan-event
-          - clang-tsan-worker
-          - clang-tsan-event
-          - gcc-asan-ubsan-itk
-        default: all
 
 permissions:
   contents: read
@@ -305,8 +287,7 @@ jobs:
     if: >-
       inputs.deep_checks != true &&
       inputs.massif_profile != true &&
-      inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true &&
-      (inputs.sanitizer_lane == '' || inputs.sanitizer_lane == 'all' || matrix.id == inputs.sanitizer_lane)
+      inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true
     needs: static-deps
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -318,6 +299,11 @@ jobs:
       max-parallel: 1
       matrix:
         include:
+          - id: gcc-asan-ubsan-itk
+            name: gcc-asan-ubsan-itk
+            cc: gcc
+            mpm: itk
+            san_flags: -fsanitize=address,undefined
           - id: gcc-asan-ubsan
             name: gcc-asan-ubsan
             cc: gcc
@@ -348,11 +334,6 @@ jobs:
             cc: clang
             mpm: event
             san_flags: -fsanitize=thread
-          - id: gcc-asan-ubsan-itk
-            name: gcc-asan-ubsan-itk
-            cc: gcc
-            mpm: itk
-            san_flags: -fsanitize=address,undefined
 
     steps:
       - name: Install Ubuntu 26.04 toolchain & APR dev packages
