@@ -308,6 +308,8 @@ typedef struct {
     apr_bucket_brigade *in;
     ap_regex_t *ls_regex;
     char buffer[MAX_STRING_LEN];
+    int firstfile;
+    int searchidx;
     enum {
         HEADER, BODY, FOOTER
     }    state;
@@ -337,6 +339,8 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
     if (!ctx) {
         f->ctx = ctx = apr_pcalloc(p, sizeof(*ctx));
         ctx->in = apr_brigade_create(p, c->bucket_alloc);
+        ctx->firstfile = 1;
+        ctx->searchidx = 0;
         ctx->buffer[0] = 0;
         ctx->state = HEADER;
         ctx->ls_regex = ap_pregcomp(p, LS_REG_PATTERN, AP_REG_EXTENDED);
@@ -550,9 +554,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
 
         /* a directory/file? */
         else if (ctx->buffer[0] == 'd' || ctx->buffer[0] == '-' || ctx->buffer[0] == 'l' || apr_isdigit(ctx->buffer[0])) {
-            int searchidx = 0;
             char *searchptr = NULL;
-            int firstfile = 1;
             if (apr_isdigit(ctx->buffer[0])) {  /* handle DOS dir */
                 searchptr = strchr(ctx->buffer, '<');
                 if (searchptr != NULL)
@@ -574,14 +576,14 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
             *(filename++) = '\0';
 
             /* handle filenames with spaces in 'em */
-            if (!strcmp(filename, ".") || !strcmp(filename, "..") || firstfile) {
-                firstfile = 0;
-                searchidx = filename - ctx->buffer;
+            if (!strcmp(filename, ".") || !strcmp(filename, "..") || ctx->firstfile) {
+                ctx->firstfile = 0;
+                ctx->searchidx = filename - ctx->buffer;
             }
-            else if (searchidx != 0 && ctx->buffer[searchidx] != 0) {
+            else if (ctx->searchidx != 0 && ctx->buffer[ctx->searchidx] != 0) {
                 *(--filename) = ' ';
-                ctx->buffer[searchidx - 1] = '\0';
-                filename = &ctx->buffer[searchidx];
+                ctx->buffer[ctx->searchidx - 1] = '\0';
+                filename = &ctx->buffer[ctx->searchidx];
             }
 
             /* Append a slash to the HREF link for directories */

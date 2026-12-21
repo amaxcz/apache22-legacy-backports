@@ -450,6 +450,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
     rc = apr_file_read_full(dobj->hfd, &format, len, &len);
     if (rc != APR_SUCCESS || len != sizeof(format)) {
         apr_file_close(dobj->hfd);
+        dobj->hfd = NULL;
         return DECLINED;
     }
 
@@ -461,6 +462,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
         rc = apr_file_read_full(dobj->hfd, &expire, len, &len);
         if (rc != APR_SUCCESS || len != sizeof(expire)) {
             apr_file_close(dobj->hfd);
+            dobj->hfd = NULL;
             return DECLINED;
         }
 
@@ -471,6 +473,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
                          "disk_cache: Cannot parse vary header file: %s",
                          dobj->hdrsfile);
             apr_file_close(dobj->hfd);
+            dobj->hfd = NULL;
             return DECLINED;
         }
         apr_file_close(dobj->hfd);
