@@ -397,7 +397,7 @@ static void *merge_expires_dir_configs(apr_pool_t *p, void *basev, void *addv)
     else {
         new->expiresdefault = base->expiresdefault;
     }
-    new->wildcards = add->wildcards;
+    new->wildcards = add->wildcards || base->wildcards;
     new->expiresbytype = apr_table_overlay(p, add->expiresbytype,
                                         base->expiresbytype);
     return new;

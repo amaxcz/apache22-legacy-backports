@@ -909,7 +909,7 @@ static int cgi_handler(request_rec *r)
                 script_err = NULL;
             }
             apr_brigade_cleanup(bb);
-            return HTTP_INTERNAL_SERVER_ERROR;
+            return rv == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_INTERNAL_SERVER_ERROR;
         }
 
         for (bucket = APR_BRIGADE_FIRST(bb);

@@ -737,16 +737,16 @@ static const char *filter_chain(cmd_parms *cmd, void *CFG, const char *arg)
         break;
 
     case '-':        /* remove from chain */
-        if (cfg->chain) {
-            if (strcasecmp(cfg->chain->fname, arg+1)) {
-                for (p = cfg->chain; p->next; p = p->next) {
-                    if (!strcasecmp(p->next->fname, arg+1)) {
-                        p->next = p->next->next;
-                    }
+        {
+            mod_filter_chain **link = &cfg->chain;
+            while (*link) {
+                if ((*link)->fname != NULL &&
+                    !strcasecmp((*link)->fname, arg + 1)) {
+                    *link = (*link)->next;
                 }
-            }
-            else {
-                cfg->chain = cfg->chain->next;
+                else {
+                    link = &(*link)->next;
+                }
             }
         }
         break;
@@ -802,6 +802,7 @@ static const char *filter_debug(cmd_parms *cmd, void *CFG, const char *fname,
 static void filter_insert(request_rec *r)
 {
     mod_filter_chain *p;
+    mod_filter_chain *start;
     ap_filter_rec_t *filter;
     mod_filter_cfg *cfg = ap_get_module_config(r->per_dir_config,
                                                &filter_module);
@@ -814,12 +815,13 @@ static void filter_insert(request_rec *r)
     /** IG: Now that we've merged to the final config, go one last time
      *  through the chain, and prune out the NULL filters */
 
-    for (p = cfg->chain; p; p = p->next) {
-        if (p->fname == NULL) 
-            cfg->chain = p->next;
+    start = cfg->chain;
+    for (p = start; p; p = p->next) {
+        if (p->fname == NULL)
+            start = p->next;
     }
 
-    for (p = cfg->chain; p; p = p->next) {
+    for (p = start; p; p = p->next) {
         filter = apr_hash_get(cfg->live_filters, p->fname, APR_HASH_KEY_STRING);
         if (filter == NULL) {
             ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r,

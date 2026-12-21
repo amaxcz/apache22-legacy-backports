@@ -936,6 +936,7 @@ static int dav_method_put(request_rec *r)
     const char *body;
     dav_error *err;
     dav_error *err2;
+    int input_filter_error = 0;
     dav_stream_mode mode;
     dav_stream *stream;
     dav_response *multi_response;
@@ -1040,6 +1041,9 @@ static int dav_method_put(request_rec *r)
                                 APR_BLOCK_READ, DAV_READ_BLOCKSIZE);
 
             if (rc != APR_SUCCESS) {
+                if (rc == AP_FILTER_ERROR) {
+                    input_filter_error = 1;
+                }
                 err = dav_new_error(r->pool, HTTP_INTERNAL_SERVER_ERROR, 0,
                                     apr_psprintf(r->pool,
                                                  "Could not get next bucket "
@@ -1106,6 +1110,10 @@ static int dav_method_put(request_rec *r)
     /* restore modifiability of resources back to what they were */
     err2 = dav_auto_checkin(r, resource, err != NULL /* undo if error */,
                             0 /*unlock*/, &av_info);
+
+    if (input_filter_error) {
+        return AP_FILTER_ERROR;
+    }
 
     /* check for errors now */
     if (err != NULL) {

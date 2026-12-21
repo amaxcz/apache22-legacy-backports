@@ -799,15 +799,25 @@ static int do_headers_fixup(request_rec *r, apr_table_t *headers,
     return 1;
 }
 
-static void ap_headers_drop_failed_response(ap_filter_t *f,
-                                            apr_bucket_brigade *bb)
+static apr_status_t ap_headers_drop_failed_response(ap_filter_t *f,
+                                                    apr_bucket_brigade *bb)
 {
+    apr_bucket *eos;
+
     f->r->status = HTTP_INTERNAL_SERVER_ERROR;
     f->r->status_line = NULL;
+    f->r->connection->keepalive = AP_CONN_CLOSE;
     apr_table_unset(f->r->headers_out, "Content-Length");
     apr_table_unset(f->r->err_headers_out, "Content-Length");
+    apr_table_unset(f->r->headers_out, "Transfer-Encoding");
+    apr_table_unset(f->r->err_headers_out, "Transfer-Encoding");
     apr_brigade_cleanup(bb);
-    APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_eos_create(f->c->bucket_alloc));
+    eos = apr_bucket_eos_create(f->c->bucket_alloc);
+    if (eos == NULL) {
+        return AP_FILTER_ERROR;
+    }
+    APR_BRIGADE_INSERT_TAIL(bb, eos);
+    return APR_SUCCESS;
 }
 
 static void ap_headers_insert_output_filter(request_rec *r)
@@ -838,6 +848,8 @@ static apr_status_t ap_headers_output_filter(ap_filter_t *f,
 {
     headers_conf *dirconf = ap_get_module_config(f->r->per_dir_config,
                                                  &headers_module);
+    int failed = 0;
+    apr_status_t rv;
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, f->r->server,
                  "headers: ap_headers_output_filter()");
@@ -847,14 +859,20 @@ static apr_status_t ap_headers_output_filter(ap_filter_t *f,
                           dirconf->fixup_err, 0) ||
         !do_headers_fixup(f->r, f->r->headers_out,
                           dirconf->fixup_out, 0)) {
-        ap_headers_drop_failed_response(f, in);
+        rv = ap_headers_drop_failed_response(f, in);
+        failed = 1;
+        if (rv != APR_SUCCESS) {
+            ap_remove_output_filter(f);
+            return rv;
+        }
     }
 
     /* remove ourselves from the filter chain */
     ap_remove_output_filter(f);
 
     /* send the data up the stack */
-    return ap_pass_brigade(f->next,in);
+    rv = ap_pass_brigade(f->next, in);
+    return failed && rv == APR_SUCCESS ? AP_FILTER_ERROR : rv;
 }
 
 /*
@@ -865,6 +883,8 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
                                             apr_bucket_brigade *in)
 {
     headers_conf *dirconf;
+    int failed = 0;
+    apr_status_t rv;
 
     dirconf = ap_get_module_config(f->r->per_dir_config,
                                     &headers_module);
@@ -877,7 +897,12 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
      */
     if (!do_headers_fixup(f->r, f->r->err_headers_out,
                           dirconf->fixup_err, 0)) {
-        ap_headers_drop_failed_response(f, in);
+        rv = ap_headers_drop_failed_response(f, in);
+        failed = 1;
+        if (rv != APR_SUCCESS) {
+            ap_remove_output_filter(f);
+            return rv;
+        }
     }
 
     /*
@@ -889,7 +914,8 @@ static apr_status_t ap_headers_error_filter(ap_filter_t *f,
     /*
      * Pass the buck.  (euro?)
      */
-    return ap_pass_brigade(f->next, in);
+    rv = ap_pass_brigade(f->next, in);
+    return failed && rv == APR_SUCCESS ? AP_FILTER_ERROR : rv;
 }
 
 static apr_status_t ap_headers_fixup(request_rec *r)

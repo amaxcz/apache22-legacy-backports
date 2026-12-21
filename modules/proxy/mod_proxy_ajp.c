@@ -374,6 +374,15 @@ static int ap_proxy_ajp_request(apr_pool_t *p, request_rec *r,
                 ap_log_error(APLOG_MARK, APLOG_DEBUG, status, r->server,
                              "proxy: request body read failed");
                 apr_brigade_destroy(input_brigade);
+                if (status == AP_FILTER_ERROR) {
+                    return AP_FILTER_ERROR;
+                }
+                if (APR_STATUS_IS_TIMEUP(status)) {
+                    return HTTP_REQUEST_TIME_OUT;
+                }
+                if (status == APR_ENOSPC) {
+                    return HTTP_REQUEST_ENTITY_TOO_LARGE;
+                }
                 return HTTP_BAD_REQUEST;
             }
             if (body_eos) {

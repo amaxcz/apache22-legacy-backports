@@ -1168,7 +1168,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         inflate_limit = ap_get_limit_req_body(f->r);
     }
 
-    while (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete) {
+    while (APR_BRIGADE_EMPTY(ctx->proc_bb) && !ctx->input_complete &&
+           !(block == APR_BLOCK_READ &&
+             ctx->stream.avail_out < c->bufferSize)) {
         if (APR_BRIGADE_EMPTY(ctx->bb)) {
             rv = ap_get_brigade(f->next, ctx->bb, mode, block, readbytes);
 
@@ -1496,6 +1498,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
         tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
                                           NULL, f->c->bucket_alloc);
+        if (tmp_heap == NULL) {
+            apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+            ap_remove_input_filter(f);
+            return APR_ENOMEM;
+        }
         APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
         ctx->stream.avail_out = c->bufferSize;
     }

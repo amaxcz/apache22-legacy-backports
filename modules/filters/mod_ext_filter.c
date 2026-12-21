@@ -811,6 +811,7 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
     apr_status_t rv;
     char buf[4096];
     apr_bucket *eos = NULL;
+    apr_bucket *error = NULL;
     apr_bucket_brigade *bb_tmp;
 
     dc = ctx->dc;
@@ -820,6 +821,11 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
          b != APR_BRIGADE_SENTINEL(bb);
          b = APR_BUCKET_NEXT(b))
     {
+        if (AP_BUCKET_IS_ERROR(b)) {
+            APR_BUCKET_REMOVE(b);
+            error = b;
+            break;
+        }
         if (APR_BUCKET_IS_EOS(b)) {
             eos = b;
             break;
@@ -845,7 +851,7 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
     APR_BRIGADE_CONCAT(bb, bb_tmp);
     apr_brigade_destroy(bb_tmp);
 
-    if (eos) {
+    if (eos || error) {
         /* close the child's stdin to signal that no more data is coming;
          * that will cause the child to finish generating output
          */
@@ -878,9 +884,13 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                           !rv ? len : -1);
         }
         if (APR_STATUS_IS_EAGAIN(rv)) {
-            if (eos) {
+            if (eos || error) {
                 /* should not occur, because we have an APR timeout in place */
                 AP_DEBUG_ASSERT(1 != 1);
+            }
+            if (error) {
+                APR_BRIGADE_INSERT_TAIL(bb, error);
+                return AP_FILTER_ERROR;
             }
             return APR_SUCCESS;
         }
@@ -892,12 +902,21 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
     } while (rv == APR_SUCCESS);
 
     if (!APR_STATUS_IS_EOF(rv)) {
+        if (error) {
+            APR_BRIGADE_INSERT_TAIL(bb, error);
+            return AP_FILTER_ERROR;
+        }
         return rv;
     }
 
     if (eos) {
         b = apr_bucket_eos_create(c->bucket_alloc);
         APR_BRIGADE_INSERT_TAIL(bb, b);
+    }
+
+    if (error) {
+        APR_BRIGADE_INSERT_TAIL(bb, error);
+        return AP_FILTER_ERROR;
     }
 
     return APR_SUCCESS;
@@ -951,6 +970,11 @@ static apr_status_t ef_output_filter(ap_filter_t *f, apr_bucket_brigade *bb)
 
     rv = ef_unified_filter(f, bb);
     if (rv != APR_SUCCESS) {
+        if (rv == AP_FILTER_ERROR) {
+            ap_remove_output_filter(f);
+            (void)ap_pass_brigade(f->next, bb);
+            return AP_FILTER_ERROR;
+        }
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                       "ef_unified_filter() failed");
         if (ctx->dc->onfail == 1) {

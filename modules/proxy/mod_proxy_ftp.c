@@ -378,7 +378,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
 
         (void)decodeenc(path);
 
-        while (path[1] == '/') /* collapse multiple leading slashes to one */
+        while (path[0] == '/' && path[1] == '/')
             ++path;
 
         reldir = strrchr(path, '/');

@@ -408,6 +408,9 @@ static void check_args(apr_pool_t *pool, int argc, const char *const argv[],
                 *mask |= APHTP_NEWFILE;
             }
             else if (*arg == 'n') {
+                if (*mask & APHTP_NOFILE) {
+                    usage();
+                }
                 *mask |= APHTP_NOFILE;
                 args_left--;
             }
@@ -424,6 +427,9 @@ static void check_args(apr_pool_t *pool, int argc, const char *const argv[],
                 *alg = ALG_CRYPT;
             }
             else if (*arg == 'b') {
+                if (*mask & APHTP_NONINTERACTIVE) {
+                    usage();
+                }
                 *mask |= APHTP_NONINTERACTIVE;
                 args_left++;
             }

@@ -58,6 +58,9 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
                                 READ_BLOCKSIZE);
 
         if (status != APR_SUCCESS) {
+            if (status == AP_FILTER_ERROR) {
+                result = AP_FILTER_ERROR;
+            }
             goto read_error;
         }
 
@@ -79,6 +82,9 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
 
             status = apr_bucket_read(bucket, &data, &len, APR_BLOCK_READ);
             if (status != APR_SUCCESS) {
+                if (status == AP_FILTER_ERROR) {
+                    result = AP_FILTER_ERROR;
+                }
                 goto read_error;
             }
 

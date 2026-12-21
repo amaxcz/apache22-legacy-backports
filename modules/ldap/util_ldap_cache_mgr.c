@@ -1022,7 +1022,6 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
                 ap_rputs(util_ald_cache_display_stats(r, n->dn_compare_cache, t3, id3), r);
             }
         }
-        ap_rputs(buf, r);
         ap_rputs("</table>\n</p>\n", r);
     }
 

@@ -353,7 +353,7 @@ static int stream_reqbody_chunked(apr_pool_t *p,
                                     AP_MODE_READBYTES, APR_BLOCK_READ,
                                     HUGE_STRING_LEN);
             if (status != APR_SUCCESS) {
-                return HTTP_BAD_REQUEST;
+                return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
             }
             continue;
         }
@@ -414,7 +414,7 @@ static int stream_reqbody_chunked(apr_pool_t *p,
                                 HUGE_STRING_LEN);
 
         if (status != APR_SUCCESS) {
-            return HTTP_BAD_REQUEST;
+            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
         }
     }
 
@@ -559,7 +559,7 @@ static int stream_reqbody_cl(apr_pool_t *p,
                                 HUGE_STRING_LEN);
 
         if (status != APR_SUCCESS) {
-            return HTTP_BAD_REQUEST;
+            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
         }
     }
 
@@ -717,7 +717,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                                 HUGE_STRING_LEN);
 
         if (status != APR_SUCCESS) {
-            return HTTP_BAD_REQUEST;
+            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
         }
     }
 
@@ -1080,7 +1080,7 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
                          c->remote_ip, c->remote_host ? c->remote_host: "");
             apr_brigade_cleanup(temp_brigade);
             apr_brigade_cleanup(input_brigade);
-            return HTTP_BAD_REQUEST;
+            return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
         }
 
         status = apr_brigade_length(temp_brigade, 1, &bytes);

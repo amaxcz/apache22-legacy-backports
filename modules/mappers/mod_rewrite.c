@@ -1493,7 +1493,7 @@ static char *lookup_map_program(request_rec *r, rewritemap_entry *map,
      * after the \n instead of the new key etc etc - in other words,
      * the Rewritemap falls out of sync with the requests).
      */
-    if (ap_strchr(key, '\n')) {
+    if (strpbrk(key, "\r\n")) {
         return NULL;
     }
 
