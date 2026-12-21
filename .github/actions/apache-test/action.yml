@@ -24,7 +24,7 @@ runs:
         apt-get update
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
           build-essential ca-certificates cpanminus git libevent-dev libexpat1-dev libfcgi-dev \
-          libssl-dev zlib1g-dev
+          libssl-dev util-linux zlib1g-dev
         cpanm --notest \
           'Apache::Test@1.43' HTTP::DAV DateTime IO::Socket::IP IO::Socket::SSL \
           LWP::Protocol::https AnyEvent AnyEvent::WebSocket::Client \

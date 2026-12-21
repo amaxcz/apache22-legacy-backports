@@ -28,17 +28,9 @@ command -v "$OPENSSL_CMD" >/dev/null 2>&1 || {
   echo "Missing Apache-Test OpenSSL CLI: $OPENSSL_CMD" >&2
   exit 1
 }
+ITK_MPM=0
 if "$HTTPD" -V 2>&1 | grep -Eqi 'Server MPM:[[:space:]]*ITK'; then
-  if [ "$(id -u)" -ne 0 ]; then
-    echo "ITK Apache-Test setup must run as root to grant capabilities to the temporary httpd binary" >&2
-    exit 1
-  fi
-  command -v setcap >/dev/null 2>&1 || {
-    echo "setcap is required to run the ITK Apache-Test server as www-data" >&2
-    exit 1
-  }
-  setcap 'cap_setuid,cap_setgid,cap_setpcap,cap_dac_read_search,cap_sys_nice=ep' "$HTTPD"
-  echo "ITK test-server capabilities: $(getcap "$HTTPD")"
+  ITK_MPM=1
 fi
 export APACHE_TEST_OPENSSL_CMD="$OPENSSL_CMD"
 OPENSSL_VERSION=$("$OPENSSL_CMD" version)
@@ -299,7 +291,22 @@ esac
 
 if [ "$(id -u)" -eq 0 ]; then
   chown -R www-data:www-data "$TESTS_DIR" "$ARTIFACT_DIR"
-  if command -v runuser >/dev/null 2>&1; then
+  if [ "$ITK_MPM" -eq 1 ]; then
+    command -v setpriv >/dev/null 2>&1 || {
+      echo "setpriv is required to run the ITK Apache-Test suite as www-data with ambient capabilities" >&2
+      exit 1
+    }
+    ITK_CAPS='+setuid,+setgid,+setpcap,+dac_read_search,+sys_nice'
+    # Apache-Test rejects a root harness, while ITK's children need these
+    # capabilities when cap_set_proc() narrows their permitted set. Ambient
+    # capabilities keep the harness non-root without marking httpd privileged
+    # (which would put the ASan/LSan binary into secure-exec mode).
+    run_as() {
+      setpriv --reuid=www-data --regid=www-data --init-groups \
+        --inh-caps="$ITK_CAPS" --ambient-caps="$ITK_CAPS" -- "$@"
+    }
+    echo "Running Apache-Test as www-data with ambient ITK capabilities: ${ITK_CAPS#+}"
+  elif command -v runuser >/dev/null 2>&1; then
     runuser_path=$(command -v runuser)
   elif [ -x /sbin/runuser ]; then
     runuser_path=/sbin/runuser
