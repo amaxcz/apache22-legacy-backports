@@ -38,6 +38,12 @@ apply_series() {
 
 apply_series "$scratch/debian/patches" "$source_dir"
 apply_series "$repo/patches/apache2" "$source_dir"
+# Normalize three legacy attribution lines before comparing the replay.
+# The historical Debian archive uses ISO-8859-1; patched-source stores UTF-8.
+for file in modules/aaa/mod_auth_digest.c modules/metadata/mod_version.c modules/proxy/mod_proxy_scgi.c; do
+  iconv -f ISO-8859-1 -t UTF-8 "$source_dir/$file" > "$scratch/normalized-source"
+  mv "$scratch/normalized-source" "$source_dir/$file"
+done
 # This APR fix is packaged independently and is not part of the Apache patch
 # series, so apply it to the bundled APR copy for the exact-tree comparison.
 patch --quiet --no-backup-if-mismatch --fuzz=0 -p1 \
