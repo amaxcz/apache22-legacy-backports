@@ -46,7 +46,7 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
         return;
     }
     if ((rv = apr_dbm_open(&dbm, mc->szSessionCacheDataFile,
-            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, mc->pPool)) != APR_SUCCESS) {
+            APR_DBM_RWCREATE, SSL_DBM_FILE_MODE, p)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                      "Cannot create SSLSessionCache DBM file `%s'",
                      mc->szSessionCacheDataFile);
@@ -131,7 +131,7 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
     apr_status_t rv;
     apr_pool_t *p;
 
-    if (id == NULL || idlen <= 0 || idlen > SSL_SESSION_MAX_DER
+    if (!mc->szSessionCacheDataFile || id == NULL || idlen <= 0 || idlen > SSL_SESSION_MAX_DER
         || sess == NULL) {
         return FALSE;
     }
@@ -254,7 +254,7 @@ SSL_SESSION *ssl_scache_dbm_retrieve(server_rec *s, UCHAR *id, int idlen)
     apr_status_t rc;
     apr_pool_t *p;
 
-    if (id == NULL || idlen <= 0) {
+    if (!mc->szSessionCacheDataFile || id == NULL || idlen <= 0) {
         return NULL;
     }
 
@@ -352,7 +352,7 @@ void ssl_scache_dbm_remove(server_rec *s, UCHAR *id, int idlen)
     apr_status_t rv;
     apr_pool_t *p;
 
-    if (id == NULL || idlen <= 0) {
+    if (!mc->szSessionCacheDataFile || id == NULL || idlen <= 0) {
         return;
     }
 
@@ -395,7 +395,8 @@ static void ssl_scache_dbm_expire(server_rec *s)
     SSLSrvConfigRec *sc = mySrvConfig(s);
     static time_t tLast = 0;
     apr_dbm_t *dbm;
-    apr_datum_t dbmkey;
+    apr_datum_t dbmkey = { NULL, 0 };
+    apr_datum_t prevkey;
     apr_datum_t dbmval;
     apr_pool_t *p;
     time_t tExpiresAt;
@@ -407,6 +408,10 @@ static void ssl_scache_dbm_expire(server_rec *s)
     int i;
     time_t tNow;
     apr_status_t rv;
+
+    if (!mc->szSessionCacheDataFile) {
+        return;
+    }
 
     /*
      * make sure the expiration for still not-accessed session
@@ -464,6 +469,9 @@ static void ssl_scache_dbm_expire(server_rec *s)
                          "Cannot read first SSL session key while expiring DBM cache");
         }
         if (rv != APR_SUCCESS) {
+            if (dbmkey.dptr != NULL) {
+                apr_dbm_freedatum(dbm, dbmkey);
+            }
             dbmkey.dptr = NULL;
         }
         while (dbmkey.dptr != NULL) {
@@ -478,6 +486,8 @@ static void ssl_scache_dbm_expire(server_rec *s)
                 if (dbmval.dptr != NULL) {
                     apr_dbm_freedatum(dbm, dbmval);
                 }
+                apr_dbm_freedatum(dbm, dbmkey);
+                dbmkey.dptr = NULL;
                 break;
             }
             if (dbmval.dsize <= sizeof(time_t) || dbmval.dptr == NULL)
@@ -494,16 +504,26 @@ static void ssl_scache_dbm_expire(server_rec *s)
                 if ((keylist[keyidx].dptr = apr_pmemdup(p, dbmkey.dptr, dbmkey.dsize)) != NULL) {
                     keylist[keyidx].dsize = dbmkey.dsize;
                     keyidx++;
-                    if (keyidx == KEYMAX)
+                    if (keyidx == KEYMAX) {
+                        apr_dbm_freedatum(dbm, dbmkey);
+                        dbmkey.dptr = NULL;
                         break;
+                    }
                 }
             }
+            prevkey = dbmkey;
+            dbmkey.dptr = NULL;
+            dbmkey.dsize = 0;
             rv = apr_dbm_nextkey(dbm, &dbmkey);
+            apr_dbm_freedatum(dbm, prevkey);
             if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
                              "Cannot read next SSL session key while expiring DBM cache");
             }
             if (rv != APR_SUCCESS) {
+                if (dbmkey.dptr != NULL) {
+                    apr_dbm_freedatum(dbm, dbmkey);
+                }
                 dbmkey.dptr = NULL;
             }
         }
@@ -556,11 +576,16 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
     SSLModConfigRec *mc = myModConfig(r->server);
     apr_dbm_t *dbm;
     apr_datum_t dbmkey = { NULL, 0 };
+    apr_datum_t prevkey;
     apr_datum_t dbmval;
     int nElem;
     int nSize;
     int nAverage;
     apr_status_t rv;
+
+    if (!mc->szSessionCacheDataFile) {
+        return;
+    }
 
     nElem = 0;
     nSize = 0;
@@ -586,6 +611,9 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
                       "Cannot read first SSL session key while reporting DBM cache");
     }
     if (rv != APR_SUCCESS) {
+        if (dbmkey.dptr != NULL) {
+            apr_dbm_freedatum(dbm, dbmkey);
+        }
         dbmkey.dptr = NULL;
     }
     while (dbmkey.dptr != NULL) {
@@ -598,6 +626,8 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
             if (dbmval.dptr != NULL) {
                 apr_dbm_freedatum(dbm, dbmval);
             }
+            apr_dbm_freedatum(dbm, dbmkey);
+            dbmkey.dptr = NULL;
             break;
         }
         if (dbmval.dptr != NULL) {
@@ -605,12 +635,19 @@ void ssl_scache_dbm_status(request_rec *r, int flags, apr_pool_t *p)
             nSize += dbmval.dsize;
             apr_dbm_freedatum(dbm, dbmval);
         }
+        prevkey = dbmkey;
+        dbmkey.dptr = NULL;
+        dbmkey.dsize = 0;
         rv = apr_dbm_nextkey(dbm, &dbmkey);
+        apr_dbm_freedatum(dbm, prevkey);
         if (rv != APR_SUCCESS && !APR_STATUS_IS_EOF(rv)) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "Cannot read next SSL session key while reporting DBM cache");
         }
         if (rv != APR_SUCCESS) {
+            if (dbmkey.dptr != NULL) {
+                apr_dbm_freedatum(dbm, dbmkey);
+            }
             dbmkey.dptr = NULL;
         }
     }

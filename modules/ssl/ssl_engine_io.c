@@ -197,6 +197,13 @@ static int bio_filter_out_read(BIO *bio, char *out, int outl)
 static int bio_filter_out_write(BIO *bio, const char *in, int inl)
 {
     bio_filter_out_ctx_t *outctx = (bio_filter_out_ctx_t *)BIO_get_data(bio);
+
+    if (!outctx || inl < 0 || (inl > 0 && !in)) {
+        return -1;
+    }
+    if (inl == 0) {
+        return 0;
+    }
     
     /* Abort early if the client has initiated a renegotiation. */
     if (outctx->filter_ctx->config->reneg_state == RENEG_ABORT) {
@@ -210,7 +217,8 @@ static int bio_filter_out_write(BIO *bio, const char *in, int inl)
      */
     BIO_clear_retry_flags(bio);
 
-    if (!outctx->length && (inl + outctx->blen < sizeof(outctx->buffer)) &&
+    if (!outctx->length && outctx->blen < sizeof(outctx->buffer) &&
+        (apr_size_t)inl < sizeof(outctx->buffer) - outctx->blen &&
         !outctx->filter_ctx->nobuffer) {
         /* the first two SSL_writes (of 1024 and 261 bytes)
          * need to be in the same packet (vec[0].iov_base)
@@ -459,16 +467,22 @@ static apr_status_t brigade_consume(apr_bucket_brigade *bb,
  */
 static int bio_filter_in_read(BIO *bio, char *in, int inlen)
 {
-    apr_size_t inl = inlen;
     bio_filter_in_ctx_t *inctx = (bio_filter_in_ctx_t *)BIO_get_data(bio);
-    apr_read_type_e block = inctx->block;
+    apr_size_t inl;
+    apr_read_type_e block;
+
+    if (!inctx) {
+        return -1;
+    }
+    if (!in || inlen <= 0) {
+        return 0;
+    }
+    inl = (apr_size_t)inlen;
+    block = inctx->block;
 
     inctx->rc = APR_SUCCESS;
 
     /* OpenSSL catches this case, so should we. */
-    if (!in)
-        return 0;
-
     /* Abort early if the client has initiated a renegotiation. */
     if (inctx->filter_ctx->config->reneg_state == RENEG_ABORT) {
         inctx->rc = APR_ECONNABORTED;

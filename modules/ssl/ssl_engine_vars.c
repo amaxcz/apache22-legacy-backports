@@ -399,7 +399,15 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
         resdup = FALSE;
     }
     else if (strcEQ(var, "A_SIG")) {
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+        {
+            const X509_ALGOR *sigalg = X509_get0_tbs_sigalg(xs);
+            nid = (sigalg && sigalg->algorithm) ?
+                  OBJ_obj2nid(sigalg->algorithm) : NID_undef;
+        }
+#else
         nid = OBJ_obj2nid((ASN1_OBJECT *)X509_get_signature_algorithm(xs));
+#endif
         result = apr_pstrdup(p,
                              (nid == NID_undef) ? "UNKNOWN" : OBJ_nid2ln(nid));
         resdup = FALSE;

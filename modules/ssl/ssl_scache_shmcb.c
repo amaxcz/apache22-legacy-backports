@@ -378,7 +378,7 @@ BOOL ssl_scache_shmcb_store(server_rec *s, UCHAR *id, int idlen,
     unsigned char encoded[SSL_SESSION_MAX_DER];
     unsigned char *ptr_encoded;
     int len_encoded;
-    SHMCBHeader *header = mc->tSessionCacheDataTable;
+    SHMCBHeader *header;
     SHMCBSubcache *subcache;
 
     if (!id || idlen < 4) {
@@ -386,11 +386,15 @@ BOOL ssl_scache_shmcb_store(server_rec *s, UCHAR *id, int idlen,
                 "(%d bytes)", idlen);
         return FALSE;
     }
-    subcache = SHMCB_MASK(header, id);
     if (!ssl_mutex_on(s)) {
-        OPENSSL_cleanse(encoded, sizeof(encoded));
         return FALSE;
     }
+    header = mc->tSessionCacheDataTable;
+    if (!header || !pSession) {
+        ssl_mutex_off(s);
+        return FALSE;
+    }
+    subcache = SHMCB_MASK(header, id);
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "ssl_scache_shmcb_store (0x%02x -> subcache %d)",
                  SHMCB_MASK_DBG(header, id));
@@ -425,7 +429,7 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
 {
     SSLModConfigRec *mc = myModConfig(s);
     SSL_SESSION *pSession = NULL;
-    SHMCBHeader *header = mc->tSessionCacheDataTable;
+    SHMCBHeader *header;
     SHMCBSubcache *subcache;
 
     if (!id || idlen < 4) {
@@ -433,10 +437,15 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
                 "(%d bytes)", idlen);
         return NULL;
     }
-    subcache = SHMCB_MASK(header, id);
     if (!ssl_mutex_on(s)) {
         return NULL;
     }
+    header = mc->tSessionCacheDataTable;
+    if (!header) {
+        ssl_mutex_off(s);
+        return NULL;
+    }
+    subcache = SHMCB_MASK(header, id);
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "ssl_scache_shmcb_retrieve (0x%02x -> subcache %d)",
                  SHMCB_MASK_DBG(header, id));
@@ -456,7 +465,7 @@ SSL_SESSION *ssl_scache_shmcb_retrieve(server_rec *s, UCHAR *id, int idlen)
 void ssl_scache_shmcb_remove(server_rec *s, UCHAR *id, int idlen)
 {
     SSLModConfigRec *mc = myModConfig(s);
-    SHMCBHeader *header = mc->tSessionCacheDataTable;
+    SHMCBHeader *header;
     SHMCBSubcache *subcache;
 
     if (!id || idlen < 4) {
@@ -464,10 +473,15 @@ void ssl_scache_shmcb_remove(server_rec *s, UCHAR *id, int idlen)
                 "(%d bytes)", idlen);
         return;
     }
-    subcache = SHMCB_MASK(header, id);
     if (!ssl_mutex_on(s)) {
         return;
     }
+    header = mc->tSessionCacheDataTable;
+    if (!header) {
+        ssl_mutex_off(s);
+        return;
+    }
+    subcache = SHMCB_MASK(header, id);
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "ssl_scache_shmcb_remove (0x%02x -> subcache %d)",
                  SHMCB_MASK_DBG(header, id));
@@ -836,7 +850,10 @@ static SSL_SESSION *shmcb_subcache_retrieve(server_rec *s, SHMCBHeader *header,
             if (!pSession) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                              "shmcb_subcache_retrieve internal error");
-                return NULL;
+                idx->removed = 1;
+                loop++;
+                pos = SHMCB_CYCLIC_INCREMENT(pos, 1, header->index_num);
+                continue;
             }
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
             s_id = SSL_SESSION_get_session_id(pSession);
@@ -923,7 +940,10 @@ static BOOL shmcb_subcache_remove(server_rec *s, SHMCBHeader *header,
             if (!pSession) {
                 ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
                              "shmcb_subcache_remove internal error");
-                return FALSE;
+                idx->removed = 1;
+                loop++;
+                pos = SHMCB_CYCLIC_INCREMENT(pos, 1, header->index_num);
+                continue;
             }
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
             s_id = SSL_SESSION_get_session_id(pSession);

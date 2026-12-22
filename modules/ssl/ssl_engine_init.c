@@ -365,6 +365,11 @@ static void ssl_init_ctx_protocol(server_rec *s,
 #endif
 #endif
                      NULL);
+    if (strlen(cp) < 2) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
+                     "Invalid empty SSL protocol description");
+        ssl_die();
+    }
     cp[strlen(cp)-2] = NUL;
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,

@@ -797,7 +797,11 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
              * we print the prompt to stdout before EVP_read_pw_string turns
              * off tty echo
              */
-            apr_file_open_stdout(&writetty, p);
+            if (apr_file_open_stdout(&writetty, p) != APR_SUCCESS ||
+                !writetty) {
+                OPENSSL_cleanse(buf, (unsigned int)bufsize);
+                return (-1);
+            }
 
             ap_log_error(APLOG_MARK, APLOG_INFO, 0, s,
                          "Init: Requesting pass phrase via builtin terminal "
