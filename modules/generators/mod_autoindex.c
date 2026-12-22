@@ -1091,20 +1091,22 @@ static void emit_head(request_rec *r, char *header_fname, int suppress_amble,
                 for (f=rr->output_filters; f &&
                      f->frec != ap_subreq_core_filter_handle; f = f->next);
                 if (!f) {
-                    ap_destroy_sub_req(rr);
-                    continue;
-                }
-                f->next = r->output_filters;
-
-                /*
-                 * If there's a problem running the subrequest, display the
-                 * preamble if we didn't do it before -- the header file
-                 * didn't get displayed.
-                 */
-                if (ap_run_sub_req(rr) != OK) {
-                    /* It didn't work */
                     emit_amble = suppress_amble;
                     emit_H1 = 1;
+                }
+                else {
+                    f->next = r->output_filters;
+
+                    /*
+                     * If there's a problem running the subrequest, display the
+                     * preamble if we didn't do it before -- the header file
+                     * didn't get displayed.
+                     */
+                    if (ap_run_sub_req(rr) != OK) {
+                        /* It didn't work */
+                        emit_amble = suppress_amble;
+                        emit_H1 = 1;
+                    }
                 }
             }
             else if (!strncasecmp("text/", rr->content_type, 5)) {
@@ -1186,17 +1188,14 @@ static void emit_tail(request_rec *r, char *readme_fname, int suppress_amble)
                 ap_filter_t *f;
                 for (f=rr->output_filters; f &&
                      f->frec != ap_subreq_core_filter_handle; f = f->next);
-                if (!f) {
-                    ap_destroy_sub_req(rr);
-                    continue;
-                }
-                f->next = r->output_filters;
+                if (f) {
+                    f->next = r->output_filters;
 
-
-                if (ap_run_sub_req(rr) == OK) {
-                    /* worked... */
-                    suppress_sig = 1;
-                    suppress_post = suppress_amble;
+                    if (ap_run_sub_req(rr) == OK) {
+                        /* worked... */
+                        suppress_sig = 1;
+                        suppress_post = suppress_amble;
+                    }
                 }
             }
             else if (!strncasecmp("text/", rr->content_type, 5)) {
