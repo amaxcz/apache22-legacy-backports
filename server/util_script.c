@@ -612,7 +612,8 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
         else if (!strcasecmp(w, "Status")) {
             char *end;
             apr_int64_t parsed_status;
-            if (strpbrk(l, "\r\n") != NULL) {
+            if (strpbrk(l, "\r\n") != NULL ||
+                *ap_scan_http_field_content(l) != '\0') {
                 return HTTP_INTERNAL_SERVER_ERROR;
             }
             errno = 0;

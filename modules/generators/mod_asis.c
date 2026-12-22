@@ -33,6 +33,7 @@ static int asis_handler(request_rec *r)
     conn_rec *c = r->connection;
     apr_file_t *f = NULL;
     apr_status_t rv;
+    int header_status;
     const char *location;
 
     if(strcmp(r->handler,ASIS_MAGIC_TYPE) && strcmp(r->handler,"send-as-is"))
@@ -54,7 +55,11 @@ static int asis_handler(request_rec *r)
         return HTTP_FORBIDDEN;
     }
 
-    ap_scan_script_header_err(r, f, NULL);
+    header_status = ap_scan_script_header_err(r, f, NULL);
+    if (header_status != OK) {
+        apr_file_close(f);
+        return header_status;
+    }
     location = apr_table_get(r->headers_out, "Location");
 
     if (location && location[0] == '/' &&
@@ -88,6 +93,10 @@ static int asis_handler(request_rec *r)
             apr_file_close(f);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
+        if (pos < 0 || pos > r->finfo.size) {
+            apr_file_close(f);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         bb = apr_brigade_create(r->pool, c->bucket_alloc);
 #if APR_HAS_LARGE_FILES
@@ -101,7 +110,11 @@ static int asis_handler(request_rec *r)
                                        r->pool, c->bucket_alloc);
             while (fsize > AP_MAX_SENDFILE) {
                 APR_BRIGADE_INSERT_TAIL(bb, b);
-                apr_bucket_copy(b, &b);
+                if (apr_bucket_copy(b, &b) != APR_SUCCESS) {
+                    apr_brigade_destroy(bb);
+                    apr_file_close(f);
+                    return HTTP_INTERNAL_SERVER_ERROR;
+                }
                 b->start += AP_MAX_SENDFILE;
                 fsize -= AP_MAX_SENDFILE;
             }

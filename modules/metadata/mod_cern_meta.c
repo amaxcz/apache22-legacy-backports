@@ -261,7 +261,8 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
         else if (!strcasecmp(w, "Status")) {
             char *end;
             apr_int64_t status;
-            if (strpbrk(l, "\r\n") != NULL) {
+            if (strpbrk(l, "\r\n") != NULL ||
+                *ap_scan_http_field_content(l) != '\0') {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "invalid Status value in meta file: %s", r->filename);
                 return HTTP_INTERNAL_SERVER_ERROR;
