@@ -327,6 +327,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
     apr_pool_t *p = r->pool;
     apr_bucket_brigade *out = apr_brigade_create(p, c->bucket_alloc);
     apr_status_t rv;
+    apr_size_t line_len;
 
     register int n;
     char *dir, *path, *reldir, *site, *str, *type;
@@ -527,13 +528,11 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
             return APR_SUCCESS;
         }
 
-        {
-            apr_size_t n = strlen(ctx->buffer);
-            if (n > 0 && ctx->buffer[n-1] == CRLF[1])  /* strip trailing '\n' */
-                ctx->buffer[--n] = '\0';
-            if (n > 0 && ctx->buffer[n-1] == CRLF[0])  /* strip trailing '\r' if present */
-                ctx->buffer[--n] = '\0';
-        }
+        line_len = strlen(ctx->buffer);
+        if (line_len > 0 && ctx->buffer[line_len-1] == CRLF[1])
+            ctx->buffer[--line_len] = '\0';
+        if (line_len > 0 && ctx->buffer[line_len-1] == CRLF[0])
+            ctx->buffer[--line_len] = '\0';
 
         /* a symlink? */
         if (ctx->buffer[0] == 'l' && (filename = strstr(ctx->buffer, " -> ")) != NULL) {
@@ -580,7 +579,10 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
                 ctx->firstfile = 0;
                 ctx->searchidx = filename - ctx->buffer;
             }
-            else if (ctx->searchidx != 0 && ctx->buffer[ctx->searchidx] != 0) {
+            else if (ctx->searchidx > 0 &&
+                     (apr_size_t)ctx->searchidx < line_len &&
+                     (filename - ctx->buffer) > ctx->searchidx &&
+                     ctx->buffer[ctx->searchidx - 1] == ' ') {
                 *(--filename) = ' ';
                 ctx->buffer[ctx->searchidx - 1] = '\0';
                 filename = &ctx->buffer[ctx->searchidx];

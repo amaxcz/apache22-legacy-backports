@@ -1089,7 +1089,10 @@ static int proxy_handler(request_rec *r)
                         }
                         cl_a = apr_table_get(r->headers_in, "Content-Length");
                         if (cl_a) {
-                            apr_strtoff(&cl, cl_a, &end, 0);
+                            if (apr_strtoff(&cl, cl_a, &end, 10) != APR_SUCCESS ||
+                                end == cl_a || *end != '\0' || cl < 0) {
+                                goto cleanup;
+                            }
                             /*
                              * The request body is of length > 0. We cannot
                              * retry with a direct connection since we already

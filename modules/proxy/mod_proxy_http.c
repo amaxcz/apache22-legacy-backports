@@ -1750,6 +1750,7 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
         } else {
             /* an http/0.9 response */
             backasswards = 1;
+            proxy_status = HTTP_OK;
             r->status = 200;
             r->status_line = "200 OK";
             backend->close += 1;
@@ -1903,6 +1904,26 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                         continue;
                     }
                     else if (rv == APR_EOF) {
+                        if (backasswards) {
+                            e = apr_bucket_eos_create(c->bucket_alloc);
+                            if (!e) {
+                                backend->close = 1;
+                                finish = TRUE;
+                                break;
+                            }
+                            APR_BRIGADE_INSERT_TAIL(bb, e);
+                            status = ap_proxy_buckets_lifetime_transform(r,
+                                                                         bb,
+                                                                         pass_bb);
+                            if (status != APR_SUCCESS ||
+                                ap_pass_brigade(r->output_filters, pass_bb)
+                                != APR_SUCCESS || c->aborted) {
+                                backend->close = 1;
+                            }
+                            apr_brigade_cleanup(bb);
+                            apr_brigade_cleanup(pass_bb);
+                            finish = TRUE;
+                        }
                         break;
                     }
                     else if (rv != APR_SUCCESS) {

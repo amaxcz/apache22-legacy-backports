@@ -513,6 +513,9 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
                 "ajp_unmarshal_response: Null status");
         return rc;
     }
+    if (status < 100 || status > 599) {
+        return AJP_EBAD_HEADER;
+    }
     r->status = status;
 
     rc = ajp_msg_get_string(msg, &ptr);
