@@ -1,0 +1,1550 @@
+From e2d1e791a0376c4fa8b79b0dd99e32661ede276f Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 16:32:05 +0100
+Subject: [PATCH] fix: close remaining audit 1207 findings
+
+---
+ include/http_request.h             |   8 +-
+ modules/arch/win32/mod_isapi.c     |  10 +-
+ modules/cache/cache_util.c         | 229 +++++++++++++++++++++--------
+ modules/cache/mod_cache.c          |   1 +
+ modules/cache/mod_cache.h          |   4 +-
+ modules/dav/main/mod_dav.c         |  12 +-
+ modules/dav/main/props.c           |  27 +++-
+ modules/dav/main/util_lock.c       |  70 +++++----
+ modules/filters/mod_include.c      |  15 ++
+ modules/generators/mod_cgi.c       |  10 +-
+ modules/generators/mod_cgid.c      |  10 +-
+ modules/mappers/mod_dir.c          |   6 +
+ modules/mappers/mod_negotiation.c  |  10 ++
+ modules/mappers/mod_rewrite.c      |  54 ++++---
+ modules/metadata/mod_cern_meta.c   |   5 +-
+ modules/metadata/mod_mime_magic.c  |   3 +
+ modules/proxy/mod_proxy_balancer.c |  29 +++-
+ modules/proxy/mod_proxy_scgi.c     |   4 +
+ modules/ssl/ssl_engine_init.c      |   5 +-
+ modules/ssl/ssl_engine_mutex.c     |   6 +
+ modules/ssl/ssl_private.h          |   1 +
+ server/protocol.c                  |   8 +-
+ server/request.c                   |  16 +-
+ server/util_script.c               |   6 +-
+ support/htcacheclean.c             |   2 +-
+ support/htpasswd.c                 | 145 +++++++++++++-----
+ 26 files changed, 517 insertions(+), 179 deletions(-)
+
+diff --git a/include/http_request.h b/include/http_request.h
+index f6ff55f..d5d85e1 100644
+--- a/include/http_request.h
++++ b/include/http_request.h
+@@ -66,7 +66,7 @@ AP_DECLARE(int) ap_process_request_internal(request_rec *r);
+  * @param r The current request
+  * @param next_filter The first filter the sub_request should use.  If this is
+  *                    NULL, it defaults to the first filter for the main request
+- * @return The new request record
++ * @return The new request record, or NULL if its request pool could not be created
+  */
+ AP_DECLARE(request_rec *) ap_sub_req_lookup_uri(const char *new_uri,
+                                                 const request_rec *r,
+@@ -79,7 +79,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_uri(const char *new_uri,
+  * @param r The current request
+  * @param next_filter The first filter the sub_request should use.  If this is
+  *                    NULL, it defaults to the first filter for the main request
+- * @return The new request record
++ * @return The new request record, or NULL if its request pool could not be created
+  */
+ AP_DECLARE(request_rec *) ap_sub_req_lookup_file(const char *new_file,
+                                               const request_rec *r,
+@@ -96,7 +96,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_file(const char *new_file,
+  * </PRE>
+  * @param next_filter The first filter the sub_request should use.  If this is
+  *                    NULL, it defaults to the first filter for the main request
+- * @return The new request record
++ * @return The new request record, or NULL if its request pool could not be created
+  * @note The apr_dir_read flags value APR_FINFO_MIN|APR_FINFO_NAME flag is the 
+  * minimum recommended query if the results will be passed to apr_dir_read.
+  * The file info passed must include the name, and must have the same relative
+@@ -114,7 +114,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_dirent(const apr_finfo_t *finfo,
+  * @param r The current request
+  * @param next_filter The first filter the sub_request should use.  If this is
+  *                    NULL, it defaults to the first filter for the main request
+- * @return The new request record
++ * @return The new request record, or NULL if its request pool could not be created
+  */
+ AP_DECLARE(request_rec *) ap_sub_req_method_uri(const char *method,
+                                                 const char *new_uri,
+diff --git a/modules/arch/win32/mod_isapi.c b/modules/arch/win32/mod_isapi.c
+index ec0c800..18b0a33 100644
+--- a/modules/arch/win32/mod_isapi.c
++++ b/modules/arch/win32/mod_isapi.c
+@@ -971,8 +971,10 @@ int APR_THREAD_FUNC ServerSupportFunction(isapi_cid    *cid,
+         subreq = ap_sub_req_lookup_uri(
+                      apr_pstrndup(cid->r->pool, file, *buf_size), r, NULL);
+ 
+-        if (!subreq->filename) {
+-            ap_destroy_sub_req(subreq);
++        if (!subreq || !subreq->filename) {
++            if (subreq) {
++                ap_destroy_sub_req(subreq);
++            }
+             return 0;
+         }
+ 
+@@ -1241,6 +1243,10 @@ int APR_THREAD_FUNC ServerSupportFunction(isapi_cid    *cid,
+         char* test_uri = apr_pstrndup(r->pool, (char *)buf_data, *buf_size);
+ 
+         subreq = ap_sub_req_lookup_uri(test_uri, r, NULL);
++        if (!subreq) {
++            apr_set_os_error(APR_FROM_OS_ERROR(ERROR_NOT_ENOUGH_MEMORY));
++            return 0;
++        }
+         info->cchMatchingURL = strlen(test_uri);
+         info->cchMatchingPath = apr_cpystrn(info->lpszPath, subreq->filename,
+                                       sizeof(info->lpszPath)) - info->lpszPath;
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index 3b65265..b9ebdd5 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -27,6 +27,140 @@ extern APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
+ 
+ extern module AP_MODULE_DECLARE_DATA cache_module;
+ 
++static apr_pool_t *cache_lock_pool;
++static apr_thread_mutex_t *cache_lock_mutex;
++
++typedef struct {
++    apr_pool_t *pool;
++    apr_file_t *file;
++} cache_lock_guard;
++
++typedef struct {
++    apr_file_t *file;
++    const char *path;
++    cache_server_conf *conf;
++    server_rec *server;
++} cache_owned_lock;
++
++void ap_cache_child_init(apr_pool_t *p, server_rec *s)
++{
++    apr_status_t rv;
++
++    rv = apr_pool_create(&cache_lock_pool, p);
++    if (rv == APR_SUCCESS) {
++        rv = apr_thread_mutex_create(&cache_lock_mutex,
++                                     APR_THREAD_MUTEX_DEFAULT,
++                                     cache_lock_pool);
++    }
++    if (rv != APR_SUCCESS) {
++        cache_lock_pool = NULL;
++        cache_lock_mutex = NULL;
++        ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                     "Could not initialize cache lock synchronization");
++    }
++}
++
++static apr_status_t cache_lock_guard_acquire(cache_server_conf *conf,
++                                             cache_lock_guard *guard)
++{
++    apr_status_t rv;
++    const char *path;
++
++    if (cache_lock_mutex == NULL || cache_lock_pool == NULL) {
++        return APR_EGENERAL;
++    }
++    rv = apr_thread_mutex_lock(cache_lock_mutex);
++    if (rv != APR_SUCCESS) {
++        return rv;
++    }
++    rv = apr_pool_create(&guard->pool, cache_lock_pool);
++    if (rv != APR_SUCCESS) {
++        apr_thread_mutex_unlock(cache_lock_mutex);
++        return rv;
++    }
++    path = apr_pstrcat(guard->pool, conf->lockpath,
++                       "/.cache-lock-cleanup", NULL);
++    rv = apr_file_open(&guard->file, path,
++                       APR_READ | APR_WRITE | APR_CREATE,
++                       APR_UREAD | APR_UWRITE, guard->pool);
++    if (rv == APR_SUCCESS) {
++        rv = apr_file_lock(guard->file, APR_FLOCK_EXCLUSIVE);
++    }
++    if (rv != APR_SUCCESS) {
++        if (guard->file != NULL) {
++            apr_file_close(guard->file);
++            guard->file = NULL;
++        }
++        apr_pool_destroy(guard->pool);
++        guard->pool = NULL;
++        apr_thread_mutex_unlock(cache_lock_mutex);
++    }
++    return rv;
++}
++
++static apr_status_t cache_lock_guard_release(cache_lock_guard *guard)
++{
++    apr_status_t rv = APR_SUCCESS;
++
++    if (guard->file != NULL) {
++        rv = apr_file_unlock(guard->file);
++        apr_file_close(guard->file);
++        guard->file = NULL;
++    }
++    if (guard->pool != NULL) {
++        apr_pool_destroy(guard->pool);
++        guard->pool = NULL;
++    }
++    apr_thread_mutex_unlock(cache_lock_mutex);
++    return rv;
++}
++
++static apr_status_t cache_lock_owner_release(cache_owned_lock *owner)
++{
++    apr_status_t rv = APR_SUCCESS;
++    cache_lock_guard guard;
++    apr_finfo_t held, current;
++
++    if (owner == NULL || owner->file == NULL) {
++        return APR_SUCCESS;
++    }
++    memset(&guard, 0, sizeof(guard));
++    rv = cache_lock_guard_acquire(owner->conf, &guard);
++    if (rv == APR_SUCCESS) {
++        rv = apr_file_info_get(&held, APR_FINFO_IDENT, owner->file);
++        if (rv == APR_SUCCESS) {
++            rv = apr_stat(&current, owner->path, APR_FINFO_IDENT,
++                          guard.pool);
++            if (APR_STATUS_IS_ENOENT(rv)) {
++                rv = APR_SUCCESS;
++            }
++            else if (rv == APR_SUCCESS && held.device == current.device &&
++                     held.inode == current.inode) {
++                rv = apr_file_remove(owner->path, guard.pool);
++                if (APR_STATUS_IS_ENOENT(rv)) {
++                    rv = APR_SUCCESS;
++                }
++            }
++        }
++        cache_lock_guard_release(&guard);
++    }
++    if (rv != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_WARNING, rv, owner->server,
++                     "Could not safely remove owned cache lock: %s",
++                     owner->path);
++    }
++    if (owner->file != NULL) {
++        apr_file_close(owner->file);
++        owner->file = NULL;
++    }
++    return rv;
++}
++
++static apr_status_t cache_lock_owner_cleanup(void *data)
++{
++    return cache_lock_owner_release((cache_owned_lock *)data);
++}
++
+ static apr_int64_t cache_parse_delta(const char *value)
+ {
+     char *end;
+@@ -297,9 +431,12 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+     apr_time_t now = apr_time_now();
+     apr_finfo_t finfo;
+     apr_file_t *lockfile;
+-    apr_file_t *cleanup_lock = NULL;
++    cache_lock_guard cleanup_guard;
++    cache_owned_lock *owner;
+     void *dummy;
+ 
++    memset(&cleanup_guard, 0, sizeof(cleanup_guard));
++
+     finfo.mtime = 0;
+ 
+     if (!conf || !conf->lock || !conf->lockpath) {
+@@ -358,22 +495,10 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+     }
+     if ((status == APR_SUCCESS) && (((now - finfo.mtime) > conf->lockmaxage)
+                                   || (now < finfo.mtime))) {
+-        const char *cleanup_name;
+-
+-        /* Serialize stale-lock removal across workers.  A pathname recheck
+-         * alone is insufficient: another worker could replace the stale file
+-         * after that check and before remove(). */
+-        cleanup_name = apr_pstrcat(r->pool, conf->lockpath,
+-                                   "/.cache-lock-cleanup", NULL);
+-        status = apr_file_open(&cleanup_lock, cleanup_name,
+-                               APR_READ | APR_WRITE | APR_CREATE,
+-                               APR_UREAD | APR_UWRITE, r->pool);
+-        if (status != APR_SUCCESS) {
+-            return status;
+-        }
+-        status = apr_file_lock(cleanup_lock, APR_FLOCK_EXCLUSIVE);
++        /* Serialize stale-lock removal and replacement across both threads
++         * in this child and workers in other processes. */
++        status = cache_lock_guard_acquire(conf, &cleanup_guard);
+         if (status != APR_SUCCESS) {
+-            apr_file_close(cleanup_lock);
+             return status;
+         }
+ 
+@@ -401,8 +526,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+             status = APR_SUCCESS;
+         }
+         if (status != APR_SUCCESS) {
+-            apr_file_unlock(cleanup_lock);
+-            apr_file_close(cleanup_lock);
++            cache_lock_guard_release(&cleanup_guard);
+             return status;
+         }
+     }
+@@ -412,14 +536,21 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+ 
+     /* try obtain a lock on the file */
+     if (APR_SUCCESS == (status = apr_file_open(&lockfile, lockname,
+-            APR_WRITE | APR_CREATE | APR_EXCL | APR_DELONCLOSE,
++            APR_WRITE | APR_CREATE | APR_EXCL,
+             APR_UREAD | APR_UWRITE, r->pool))) {
+-        apr_pool_userdata_set(lockfile, CACHE_LOCKFILE_KEY, NULL, r->pool);
+-        apr_pool_userdata_set(lockname, CACHE_LOCKNAME_KEY, NULL, r->pool);
++        owner = apr_pcalloc(r->pool, sizeof(*owner));
++        owner->file = lockfile;
++        owner->path = lockname;
++        owner->conf = conf;
++        owner->server = r->server;
++        status = apr_pool_userdata_setn(owner, CACHE_LOCKFILE_KEY,
++                                        cache_lock_owner_cleanup, r->pool);
++        if (status != APR_SUCCESS) {
++            cache_lock_owner_release(owner);
++        }
+     }
+-    if (cleanup_lock != NULL) {
+-        apr_file_unlock(cleanup_lock);
+-        apr_file_close(cleanup_lock);
++    if (cleanup_guard.pool != NULL) {
++        cache_lock_guard_release(&cleanup_guard);
+     }
+     return status;
+ 
+@@ -428,11 +559,8 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+ /**
+  * Remove the cache lock, if present.
+  *
+- * First, try to close the file handle, whose delete-on-close should
+- * kill the file. Otherwise, just delete the file by name.
+- *
+- * If no lock name has yet been calculated, do the calculation of the
+- * lock name first before trying to delete the file.
++ * Only remove a lock created by this request. A request without an owned
++ * handle must not remove a lock which another worker may currently own.
+  *
+  * If an optional bucket brigade is passed, the lock will only be
+  * removed if the bucket brigade contains an EOS bucket.
+@@ -440,7 +568,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
+         request_rec *r, char *key, apr_bucket_brigade *bb) {
+     void *dummy;
+-    const char *lockname;
++    cache_owned_lock *owner;
+ 
+     if (!conf || !conf->lock || !conf->lockpath) {
+         /* no locks configured, leave */
+@@ -466,41 +594,14 @@ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
+         }
+     }
+     apr_pool_userdata_get(&dummy, CACHE_LOCKFILE_KEY, r->pool);
+-    if (dummy) {
+-        apr_pool_userdata_setn(NULL, CACHE_LOCKFILE_KEY, NULL, r->pool);
+-        return apr_file_close((apr_file_t *)dummy);
+-    }
+-    apr_pool_userdata_get(&dummy, CACHE_LOCKNAME_KEY, r->pool);
+-    lockname = (const char *)dummy;
+-    if (!lockname) {
+-        char dir[5];
+-
+-        /* create the key if it doesn't exist */
+-        if (!key) {
+-            apr_status_t rv = cache_generate_key(r, r->pool, &key);
+-            if (rv != APR_SUCCESS || !key) {
+-                return rv != APR_SUCCESS ? rv : APR_EGENERAL;
+-            }
+-        }
+-
+-        /* create a hashed filename from the key, and save it for later */
+-        lockname = ap_cache_generate_name(r->pool, 0, 0, key);
+-        if (!lockname || strlen(lockname) < 2) {
+-            return APR_EINVAL;
+-        }
+-
+-        /* lock files represent discrete just-went-stale URLs "in flight", so
+-         * we support a simple two level directory structure, more is overkill.
+-         */
+-        dir[0] = '/';
+-        dir[1] = lockname[0];
+-        dir[2] = '/';
+-        dir[3] = lockname[1];
+-        dir[4] = 0;
+-
+-        lockname = apr_pstrcat(r->pool, conf->lockpath, dir, "/", lockname, NULL);
++    owner = (cache_owned_lock *)dummy;
++    if (owner == NULL) {
++        return APR_SUCCESS;
+     }
+-    return apr_file_remove(lockname, r->pool);
++    apr_pool_cleanup_kill(r->pool, owner, cache_lock_owner_cleanup);
++    apr_pool_userdata_setn(NULL, CACHE_LOCKFILE_KEY, NULL, r->pool);
++    (void)key;
++    return cache_lock_owner_release(owner);
+ }
+ 
+ CACHE_DECLARE(int) ap_cache_check_allowed(request_rec *r) {
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index 0fdb66c..523c833 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -1639,6 +1639,7 @@ static void register_hooks(apr_pool_t *p)
+                                   cache_out_filter,
+                                   NULL,
+                                   AP_FTYPE_CONTENT_SET-1);
++    ap_hook_child_init(ap_cache_child_init, NULL, NULL, APR_HOOK_MIDDLE);
+     /* CACHE_REMOVE_URL has to be a protocol filter to ensure that is
+      * run even if the response is a canned error message, which
+      * removes the content filters.
+diff --git a/modules/cache/mod_cache.h b/modules/cache/mod_cache.h
+index a5ada01..cb646f7 100644
+--- a/modules/cache/mod_cache.h
++++ b/modules/cache/mod_cache.h
+@@ -53,6 +53,7 @@
+ #include "util_filter.h"
+ #include "apr_date.h"
+ #include "apr_uri.h"
++#include "apr_thread_mutex.h"
+ 
+ #ifdef HAVE_NETDB_H
+ #include <netdb.h>
+@@ -88,9 +89,10 @@
+ #define DEFAULT_CACHE_LMFACTOR  (0.1)
+ #define DEFAULT_CACHE_MAXAGE    5
+ #define DEFAULT_CACHE_LOCKPATH "/mod_cache-lock"
+-#define CACHE_LOCKNAME_KEY "mod_cache-lockname"
+ #define CACHE_LOCKFILE_KEY "mod_cache-lockfile"
+ 
++void ap_cache_child_init(apr_pool_t *p, server_rec *s);
++
+ /* Create a set of CACHE_DECLARE(type), CACHE_DECLARE_NONSTD(type) and
+  * CACHE_DECLARE_DATA with appropriate export and import tags for the platform
+  */
+diff --git a/modules/dav/main/mod_dav.c b/modules/dav/main/mod_dav.c
+index b83b93b..f261cca 100644
+--- a/modules/dav/main/mod_dav.c
++++ b/modules/dav/main/mod_dav.c
+@@ -3072,6 +3072,7 @@ static int dav_method_lock(request_rec *r)
+     dav_response *multi_response = NULL;
+     dav_lockdb *lockdb;
+     int resource_state;
++    const char *lock_xml = NULL;
+ 
+     /* If no locks provider, decline the request */
+     locks_hooks = DAV_GET_HOOKS_LOCKS(r);
+@@ -3209,6 +3210,15 @@ static int dav_method_lock(request_rec *r)
+         apr_table_set(r->headers_out, "Lock-Token", locktoken_txt);
+     }
+ 
++    if (lock != NULL) {
++        lock_xml = dav_lock_get_activelock(r, lock, NULL);
++        if (lock_xml == NULL) {
++            err = dav_new_error(r->pool, HTTP_INTERNAL_SERVER_ERROR, 0,
++                                "Could not serialize DAV lockdiscovery.");
++            goto error;
++        }
++    }
++
+     (*locks_hooks->close_lockdb)(lockdb);
+ 
+     r->status = HTTP_OK;
+@@ -3222,7 +3232,7 @@ static int dav_method_lock(request_rec *r)
+                    "<D:lockdiscovery>" DEBUG_CR
+                    "%s" DEBUG_CR
+                    "</D:lockdiscovery>" DEBUG_CR,
+-                   dav_lock_get_activelock(r, lock, NULL));
++                   lock_xml);
+     }
+     ap_rputs("</D:prop>", r);
+ 
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index b32b005..776dc7b 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -319,12 +319,17 @@ static int dav_rw_liveprop(dav_propdb *propdb, dav_elem_private *priv)
+ }
+ 
+ /* do a sub-request to fetch properties for the target resource's URI. */
+-static void dav_do_prop_subreq(dav_propdb *propdb)
++static dav_error *dav_do_prop_subreq(dav_propdb *propdb)
+ {
+     /* perform a "GET" on the resource's URI (note that the resource
+        may not correspond to the current request!). */
+     propdb->subreq = ap_sub_req_lookup_uri(propdb->resource->uri, propdb->r,
+                                            NULL);
++    if (propdb->subreq == NULL) {
++        return dav_new_error(propdb->p, HTTP_INTERNAL_SERVER_ERROR, 0,
++                             "Could not create DAV property subrequest.");
++    }
++    return NULL;
+ }
+ 
+ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
+@@ -368,9 +373,14 @@ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
+                 */
+                 value = dav_lock_get_activelock(propdb->r, locks,
+                                                 &propdb->wb_lock);
++                if (value == NULL) {
++                    return dav_new_error(propdb->p,
++                                         HTTP_INTERNAL_SERVER_ERROR, 0,
++                                         "Could not serialize DAV lockdiscovery.");
++                }
+ 
+                 /* make a copy to isolate it from changes to wb_lock */
+-                value = apr_pstrdup(propdb->p, propdb->wb_lock.buf);
++                value = apr_pstrdup(propdb->p, value);
+             }
+         }
+         break;
+@@ -383,9 +393,11 @@ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
+ 
+     case DAV_PROPID_CORE_getcontenttype:
+         if (propdb->subreq == NULL) {
+-            dav_do_prop_subreq(propdb);
++            if ((err = dav_do_prop_subreq(propdb)) != NULL) {
++                return err;
++            }
+         }
+-        if (propdb->subreq->content_type != NULL) {
++        if (propdb->subreq && propdb->subreq->content_type != NULL) {
+             value = propdb->subreq->content_type;
+         }
+         break;
+@@ -395,9 +407,12 @@ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
+         const char *lang;
+ 
+         if (propdb->subreq == NULL) {
+-            dav_do_prop_subreq(propdb);
++            if ((err = dav_do_prop_subreq(propdb)) != NULL) {
++                return err;
++            }
+         }
+-        if ((lang = apr_table_get(propdb->subreq->headers_out,
++        if (propdb->subreq &&
++            (lang = apr_table_get(propdb->subreq->headers_out,
+                                  "Content-Language")) != NULL) {
+             value = lang;
+         }
+diff --git a/modules/dav/main/util_lock.c b/modules/dav/main/util_lock.c
+index f30b7e6..02f3c08 100644
+--- a/modules/dav/main/util_lock.c
++++ b/modules/dav/main/util_lock.c
+@@ -26,6 +26,19 @@
+ #endif
+ 
+ #include "mod_dav.h"
++
++static int dav_lock_append(apr_pool_t *p, dav_buffer *pbuf, const char *str)
++{
++    apr_size_t len = strlen(str);
++
++    if (len >= APR_SIZE_MAX || len + 1 > APR_SIZE_MAX - pbuf->cur_len ||
++        !dav_check_bufsize_safe(p, pbuf, len + 1)) {
++        return 0;
++    }
++    memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
++    pbuf->cur_len += len;
++    return 1;
++}
+ #include "http_log.h"
+ #include "http_config.h"
+ #include "http_protocol.h"
+@@ -46,9 +59,7 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+                                                   dav_lock *lock,
+                                                   dav_buffer *pbuf)
+ {
+-    dav_lock *lock_scan;
+     const dav_hooks_locks *hooks = DAV_GET_HOOKS_LOCKS(r);
+-    int count = 0;
+     dav_buffer work_buf = { 0 };
+     apr_pool_t *p = r->pool;
+ 
+@@ -68,9 +79,6 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+     **       really need to have an exact size. Further, constructing
+     **       locktoken strings could be relatively expensive.
+     */
+-    for (lock_scan = lock; lock_scan != NULL; lock_scan = lock_scan->next)
+-        count++;
+-
+     /* if a buffer was not provided, then use an internal buffer */
+     if (pbuf == NULL)
+         pbuf = &work_buf;
+@@ -78,52 +86,52 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+     /* reset the length before we start appending stuff */
+     pbuf->cur_len = 0;
+ 
+-    /* prep the buffer with a "good" size */
+-    if ((apr_size_t)count > APR_SIZE_MAX / 300 ||
+-        (apr_size_t)count * 300 > APR_SIZE_MAX - pbuf->cur_len) {
+-        return NULL;
+-    }
+-    dav_check_bufsize(p, pbuf, (apr_size_t)count * 300);
+-
+     for (; lock != NULL; lock = lock->next) {
+         char tmp[100];
++        const char *token;
+ 
+ #if DAV_DEBUG
+         if (lock->rectype == DAV_LOCKREC_INDIRECT_PARTIAL) {
+             /* ### crap. design error */
+-            dav_buffer_append(p, pbuf,
++            if (!dav_lock_append(p, pbuf,
+                               "DESIGN ERROR: attempted to product an "
+                               "activelock element from a partial, indirect "
+                               "lock record. Creating an XML parsing error "
+-                              "to ease detection of this situation: <");
++                              "to ease detection of this situation: <"))
++                return NULL;
+         }
+ #endif
+ 
+-        dav_buffer_append(p, pbuf, "<D:activelock>" DEBUG_CR "<D:locktype>");
++        if (!dav_lock_append(p, pbuf,
++                             "<D:activelock>" DEBUG_CR "<D:locktype>"))
++            return NULL;
+         switch (lock->type) {
+         case DAV_LOCKTYPE_WRITE:
+-            dav_buffer_append(p, pbuf, "<D:write/>");
++            if (!dav_lock_append(p, pbuf, "<D:write/>")) return NULL;
+             break;
+         default:
+             /* ### internal error. log something? */
+             break;
+         }
+-        dav_buffer_append(p, pbuf, "</D:locktype>" DEBUG_CR "<D:lockscope>");
++        if (!dav_lock_append(p, pbuf,
++                             "</D:locktype>" DEBUG_CR "<D:lockscope>"))
++            return NULL;
+         switch (lock->scope) {
+         case DAV_LOCKSCOPE_EXCLUSIVE:
+-            dav_buffer_append(p, pbuf, "<D:exclusive/>");
++            if (!dav_lock_append(p, pbuf, "<D:exclusive/>")) return NULL;
+             break;
+         case DAV_LOCKSCOPE_SHARED:
+-            dav_buffer_append(p, pbuf, "<D:shared/>");
++            if (!dav_lock_append(p, pbuf, "<D:shared/>")) return NULL;
+             break;
+         default:
+             /* ### internal error. log something? */
+             break;
+         }
+-        dav_buffer_append(p, pbuf, "</D:lockscope>" DEBUG_CR);
++        if (!dav_lock_append(p, pbuf, "</D:lockscope>" DEBUG_CR))
++            return NULL;
+         sprintf(tmp, "<D:depth>%s</D:depth>" DEBUG_CR,
+                 lock->depth == DAV_INFINITY ? "infinity" : "0");
+-        dav_buffer_append(p, pbuf, tmp);
++        if (!dav_lock_append(p, pbuf, tmp)) return NULL;
+ 
+         if (lock->owner) {
+             /*
+@@ -131,12 +139,12 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+             ** with namespace declarations and xml:lang handling. Just drop
+             ** it in.
+             */
+-            dav_buffer_append(p, pbuf, lock->owner);
++            if (!dav_lock_append(p, pbuf, lock->owner)) return NULL;
+         }
+ 
+-        dav_buffer_append(p, pbuf, "<D:timeout>");
++        if (!dav_lock_append(p, pbuf, "<D:timeout>")) return NULL;
+         if (lock->timeout == DAV_TIMEOUT_INFINITE) {
+-            dav_buffer_append(p, pbuf, "Infinite");
++            if (!dav_lock_append(p, pbuf, "Infinite")) return NULL;
+         }
+         else {
+             time_t now = time(NULL);
+@@ -144,19 +152,19 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
+                                           ? (unsigned long)(lock->timeout - now)
+                                           : 0UL;
+             apr_snprintf(tmp, sizeof(tmp), "Second-%lu", remaining);
+-            dav_buffer_append(p, pbuf, tmp);
++            if (!dav_lock_append(p, pbuf, tmp)) return NULL;
+         }
+ 
+-        dav_buffer_append(p, pbuf,
++        if (!dav_lock_append(p, pbuf,
+                           "</D:timeout>" DEBUG_CR
+                           "<D:locktoken>" DEBUG_CR
+-                          "<D:href>");
+-        dav_buffer_append(p, pbuf,
+-                          (*hooks->format_locktoken)(p, lock->locktoken));
+-        dav_buffer_append(p, pbuf,
++                          "<D:href>")) return NULL;
++        token = (*hooks->format_locktoken)(p, lock->locktoken);
++        if (token == NULL || !dav_lock_append(p, pbuf, token)) return NULL;
++        if (!dav_lock_append(p, pbuf,
+                           "</D:href>" DEBUG_CR
+                           "</D:locktoken>" DEBUG_CR
+-                          "</D:activelock>" DEBUG_CR);
++                          "</D:activelock>" DEBUG_CR)) return NULL;
+     }
+ 
+     return pbuf->buf;
+diff --git a/modules/filters/mod_include.c b/modules/filters/mod_include.c
+index 0f26f76..e9f3026 100644
+--- a/modules/filters/mod_include.c
++++ b/modules/filters/mod_include.c
+@@ -1528,6 +1528,10 @@ static int parse_expr(include_ctx_t *ctx, const char *expr, int *was_error)
+                 return 0;
+             }
+             rr = ap_sub_req_lookup_uri(current->right->token.value, r, NULL);
++            if (rr == NULL) {
++                *was_error = 1;
++                return 0;
++            }
+             /* 400 and higher are considered access denied */
+             if (rr->status < HTTP_BAD_REQUEST) {
+                 current->value = 1;
+@@ -1673,6 +1677,12 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
+             return -1;
+         }
+         rr = ap_sub_req_lookup_uri(tag_val, r, NULL);
++        if (rr == NULL) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
++                          "mod_include: unable to create subrequest for \"%s\"",
++                          tag_val);
++            return -1;
++        }
+ 
+         if (rr->status == HTTP_OK && rr->finfo.filetype != 0) {
+             memcpy((char *) finfo, (const char *) &rr->finfo,
+@@ -1863,6 +1873,11 @@ static apr_status_t handle_include(include_ctx_t *ctx, ap_filter_t *f,
+             rr = ap_sub_req_lookup_uri(parsed_string, r, f->next);
+         }
+ 
++        if (!error_fmt && rr == NULL) {
++            error_fmt = "unable to create subrequest for \"%s\" "
++                        "in parsed file %s";
++        }
++
+         if (!error_fmt && rr->status != HTTP_OK) {
+             error_fmt = "unable to include \"%s\" in parsed file %s";
+         }
+diff --git a/modules/generators/mod_cgi.c b/modules/generators/mod_cgi.c
+index 81fef7a..b490e52 100644
+--- a/modules/generators/mod_cgi.c
++++ b/modules/generators/mod_cgi.c
+@@ -349,12 +349,14 @@ static void add_ssi_vars(request_rec *r)
+ 
+         pa_req = ap_sub_req_lookup_uri(ap_escape_uri(r->pool, r->path_info),
+                                        r, NULL);
+-        if (pa_req->filename) {
++        if (pa_req && pa_req->filename) {
+             apr_table_setn(e, "PATH_TRANSLATED",
+                            apr_pstrcat(r->pool, pa_req->filename,
+                                        pa_req->path_info, NULL));
+         }
+-        ap_destroy_sub_req(pa_req);
++        if (pa_req) {
++            ap_destroy_sub_req(pa_req);
++        }
+     }
+ 
+     if (r->args) {
+@@ -1147,6 +1149,10 @@ static apr_status_t include_cgi(include_ctx_t *ctx, ap_filter_t *f,
+     request_rec *rr = ap_sub_req_lookup_uri(s, r, f->next);
+     int rr_status;
+ 
++    if (rr == NULL) {
++        return APR_ENOMEM;
++    }
++
+     if (rr->status != HTTP_OK) {
+         ap_destroy_sub_req(rr);
+         return APR_EGENERAL;
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 946902f..cdd4bba 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -1877,6 +1877,10 @@ static apr_status_t include_cgi(include_ctx_t *ctx, ap_filter_t *f,
+     request_rec *rr = ap_sub_req_lookup_uri(s, r, f->next);
+     int rr_status;
+ 
++    if (rr == NULL) {
++        return APR_ENOMEM;
++    }
++
+     if (rr->status != HTTP_OK) {
+         ap_destroy_sub_req(rr);
+         return APR_EGENERAL;
+@@ -1937,11 +1941,13 @@ static void add_ssi_vars(request_rec *r)
+         apr_table_setn(e, "PATH_INFO", ap_escape_shell_cmd(r->pool, r->path_info));
+ 
+         pa_req = ap_sub_req_lookup_uri(ap_escape_uri(r->pool, r->path_info), r, NULL);
+-        if (pa_req->filename) {
++        if (pa_req && pa_req->filename) {
+             apr_table_setn(e, "PATH_TRANSLATED",
+                            apr_pstrcat(r->pool, pa_req->filename, pa_req->path_info, NULL));
+         }
+-        ap_destroy_sub_req(pa_req);
++        if (pa_req) {
++            ap_destroy_sub_req(pa_req);
++        }
+     }
+ 
+     if (r->args) {
+diff --git a/modules/mappers/mod_dir.c b/modules/mappers/mod_dir.c
+index d41bb4c..4ecdc45 100644
+--- a/modules/mappers/mod_dir.c
++++ b/modules/mappers/mod_dir.c
+@@ -140,6 +140,9 @@ static int fixup_dflt(request_rec *r)
+         name_ptr = apr_pstrcat(r->pool, name_ptr, "?", r->args, NULL);
+     }
+     rr = ap_sub_req_lookup_uri(name_ptr, r, r->output_filters);
++    if (rr == NULL) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     if (rr->status == HTTP_OK
+         && (   (rr->handler && !strcmp(rr->handler, "proxy-server"))
+             || rr->finfo.filetype == APR_REG)) {
+@@ -254,6 +257,9 @@ static int fixup_dir(request_rec *r)
+         }
+ 
+         rr = ap_sub_req_lookup_uri(name_ptr, r, r->output_filters);
++        if (rr == NULL) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+ 
+         /* The sub request lookup is very liberal, and the core map_to_storage
+          * handler will almost always result in HTTP_OK as /foo/index.html
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index 9761271..0ba0791 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -1203,6 +1203,9 @@ static int read_types_multi(negotiation_state *neg)
+          */
+         sub_req = ap_sub_req_lookup_dirent(&dirent, r, AP_SUBREQ_MERGE_ARGS,
+                                            NULL);
++        if (sub_req == NULL) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+ 
+         /* Double check, we still don't multi-resolve non-ordinary files
+          */
+@@ -2766,6 +2769,9 @@ static int setup_choice_response(request_rec *r, negotiation_state *neg,
+         int status;
+ 
+         sub_req = ap_sub_req_lookup_file(variant->file_name, r, r->output_filters);
++        if (sub_req == NULL) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+         status = sub_req->status;
+ 
+         if (status != HTTP_OK &&
+@@ -3211,6 +3217,10 @@ static int handle_multi(request_rec *r)
+          */
+ 
+         sub_req = ap_sub_req_lookup_file(best->file_name, r, r->output_filters);
++        if (sub_req == NULL) {
++            res = HTTP_INTERNAL_SERVER_ERROR;
++            goto return_from_multi;
++        }
+         if (sub_req->status != HTTP_OK) {
+             res = sub_req->status;
+             ap_destroy_sub_req(sub_req);
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index dac57e4..9a51ac1 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1943,13 +1943,17 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
+                 if (ctx->uri && subreq_ok(r)) {
+                     path = ctx->perdir ? la_u(ctx) : ctx->uri;
+                     rr = ap_sub_req_lookup_uri(path, r, NULL);
+-                    ctx->r = rr;
+-                    result = apr_pstrdup(r->pool, lookup_variable(var+5, ctx));
+-                    ctx->r = r;
+-                    if (ctx->vary_this) {
+-                        ctx->vary_this = apr_pstrdup(r->pool, ctx->vary_this);
++                    if (rr) {
++                        ctx->r = rr;
++                        result = apr_pstrdup(r->pool,
++                                             lookup_variable(var+5, ctx));
++                        ctx->r = r;
++                        if (ctx->vary_this) {
++                            ctx->vary_this = apr_pstrdup(r->pool,
++                                                        ctx->vary_this);
++                        }
++                        ap_destroy_sub_req(rr);
+                     }
+-                    ap_destroy_sub_req(rr);
+ 
+                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
+                                 "-> val=%s", path, var+5, result));
+@@ -1981,13 +1985,17 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
+                         rr = ap_sub_req_lookup_file(path, r, NULL);
+                     }
+ 
+-                    ctx->r = rr;
+-                    result = apr_pstrdup(r->pool, lookup_variable(var+5, ctx));
+-                    ctx->r = r;
+-                    if (ctx->vary_this) {
+-                        ctx->vary_this = apr_pstrdup(r->pool, ctx->vary_this);
++                    if (rr) {
++                        ctx->r = rr;
++                        result = apr_pstrdup(r->pool,
++                                             lookup_variable(var+5, ctx));
++                        ctx->r = r;
++                        if (ctx->vary_this) {
++                            ctx->vary_this = apr_pstrdup(r->pool,
++                                                        ctx->vary_this);
++                        }
++                        ap_destroy_sub_req(rr);
+                     }
+-                    ap_destroy_sub_req(rr);
+ 
+                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
+                                 "-> val=%s", path, var+5, result));
+@@ -3991,28 +3999,32 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
+     case CONDPAT_LU_URL:
+         if (*input && subreq_ok(r)) {
+             rsub = ap_sub_req_lookup_uri(input, r, NULL);
+-            if (rsub->status < 400) {
++            if (rsub && rsub->status < 400) {
+                 rc = 1;
+             }
+-            rewritelog((r, 5, NULL, "RewriteCond URI (-U) check: "
+-                        "path=%s -> status=%d", input, rsub->status));
+-            ap_destroy_sub_req(rsub);
++            if (rsub) {
++                rewritelog((r, 5, NULL, "RewriteCond URI (-U) check: "
++                            "path=%s -> status=%d", input, rsub->status));
++                ap_destroy_sub_req(rsub);
++            }
+         }
+         break;
+ 
+     case CONDPAT_LU_FILE:
+         if (*input && subreq_ok(r)) {
+             rsub = ap_sub_req_lookup_file(input, r, NULL);
+-            if (rsub->status < 300 &&
++            if (rsub && rsub->status < 300 &&
+                 /* double-check that file exists since default result is 200 */
+                 apr_stat(&sb, rsub->filename, APR_FINFO_MIN,
+                          r->pool) == APR_SUCCESS) {
+                 rc = 1;
+             }
+-            rewritelog((r, 5, NULL, "RewriteCond file (-F) check: path=%s "
+-                        "-> file=%s status=%d", input, rsub->filename,
+-                        rsub->status));
+-            ap_destroy_sub_req(rsub);
++            if (rsub) {
++                rewritelog((r, 5, NULL, "RewriteCond file (-F) check: path=%s "
++                            "-> file=%s status=%d", input, rsub->filename,
++                            rsub->status));
++                ap_destroy_sub_req(rsub);
++            }
+         }
+         break;
+ 
+diff --git a/modules/metadata/mod_cern_meta.c b/modules/metadata/mod_cern_meta.c
+index 9881d26..09d5b77 100644
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -353,8 +353,11 @@ static int add_cern_meta_data(request_rec *r)
+      * appropriate directory blocks to allow access to it as a file.
+      */
+     rr = ap_sub_req_lookup_file(metafilename, r, NULL);
++    if (rr == NULL) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     if (rr->status != HTTP_OK) {
+-    ap_destroy_sub_req(rr);
++        ap_destroy_sub_req(rr);
+         return DECLINED;
+     }
+     ap_destroy_sub_req(rr);
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 00052d7..33e7401 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -2401,6 +2401,9 @@ static int revision_suffix(request_rec *r)
+                 MODNAME ": subrequest lookup for %s", sub_filename);
+ #endif /* MIME_MAGIC_DEBUG */
+     sub = ap_sub_req_lookup_file(sub_filename, r, NULL);
++    if (sub == NULL) {
++        return 0;
++    }
+ 
+     /* extract content type/encoding/language from sub-request */
+     if (sub->content_type) {
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index 5649366..14f26fd 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -349,10 +349,29 @@ static proxy_worker *find_worker_once(proxy_balancer *balancer,
+ {
+     proxy_worker *candidate;
+     apr_status_t rv;
++    int manager_locked = 0;
++
++    /* The byrequests and bybusyness schedulers update shared lbstatus as one
++     * selection transaction. Take the process mutex before the balancer's
++     * thread mutex to keep the lock order consistent with manager updates. */
++    if (!strcmp(balancer->lbmethod->name, "byrequests") ||
++        !strcmp(balancer->lbmethod->name, "bybusyness")) {
++        rv = manager_mutex ? apr_global_mutex_lock(manager_mutex) : APR_EGENERAL;
++        if (rv != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rv,
++                         r->server,
++                         "proxy: unable to lock shared scheduler state");
++            return NULL;
++        }
++        manager_locked = 1;
++    }
+ 
+     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+         "proxy: BALANCER: (%s). Lock failed for find_best_worker()", balancer->name);
++        if (manager_locked) {
++            apr_global_mutex_unlock(manager_mutex);
++        }
+         return NULL;
+     }
+ 
+@@ -365,6 +384,12 @@ static proxy_worker *find_worker_once(proxy_balancer *balancer,
+         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
+         "proxy: BALANCER: (%s). Unlock failed for find_best_worker()", balancer->name);
+     }
++    if (manager_locked &&
++        apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++                     "proxy: unable to unlock shared scheduler state");
++        return NULL;
++    }
+ 
+     return candidate;
+ }
+@@ -1187,7 +1212,7 @@ static proxy_worker *find_best_byrequests(proxy_balancer *balancer,
+     int max_lbset = 0;
+     int checking_standby;
+     int checked_standby;
+-    
++
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                  "proxy: Entering byrequests for BALANCER (%s)",
+                  balancer->name);
+@@ -1338,7 +1363,7 @@ static proxy_worker *find_best_bybusyness(proxy_balancer *balancer,
+     int checked_standby;
+ 
+     int total_factor = 0;
+-    
++
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                  "proxy: Entering bybusyness for BALANCER (%s)",
+                  balancer->name);
+diff --git a/modules/proxy/mod_proxy_scgi.c b/modules/proxy/mod_proxy_scgi.c
+index 31fe16e..dd44b99 100644
+--- a/modules/proxy/mod_proxy_scgi.c
++++ b/modules/proxy/mod_proxy_scgi.c
+@@ -524,6 +524,10 @@ static int scgi_request_status(int *status, request_rec *r)
+ 
+                 rr = ap_sub_req_lookup_file(req_conf->location, r,
+                                             r->output_filters);
++                if (rr == NULL) {
++                    *status = HTTP_INTERNAL_SERVER_ERROR;
++                    return *status;
++                }
+                 if (rr->status == HTTP_OK && rr->finfo.filetype != 0) {
+                     /*
+                      * We don't touch Content-Length here. It might be
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index 4a790f9..97b192b 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -1378,7 +1378,10 @@ void ssl_init_Child(apr_pool_t *p, server_rec *s)
+     srand((unsigned int)time(NULL));
+ 
+     /* open the mutex lockfile */
+-    ssl_mutex_reinit(s, p);
++    if (!ssl_mutex_reinit(s, p)) {
++        /* Do not use the inherited parent mutex handle in this child. */
++        mc->bMutexChildInitFailed = TRUE;
++    }
+ }
+ 
+ #define MODSSL_CFG_ITEM_FREE(func, item) \
+diff --git a/modules/ssl/ssl_engine_mutex.c b/modules/ssl/ssl_engine_mutex.c
+index bbcd92a..4001699 100644
+--- a/modules/ssl/ssl_engine_mutex.c
++++ b/modules/ssl/ssl_engine_mutex.c
+@@ -99,6 +99,9 @@ int ssl_mutex_on(server_rec *s)
+ 
+     if (mc->nMutexMode == SSL_MUTEXMODE_NONE)
+         return TRUE;
++    if (mc->bMutexChildInitFailed || mc->pMutex == NULL) {
++        return FALSE;
++    }
+     if ((rv = apr_global_mutex_lock(mc->pMutex)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_WARNING, rv, s,
+                      "Failed to acquire SSL session cache lock");
+@@ -114,6 +117,9 @@ int ssl_mutex_off(server_rec *s)
+ 
+     if (mc->nMutexMode == SSL_MUTEXMODE_NONE)
+         return TRUE;
++    if (mc->bMutexChildInitFailed || mc->pMutex == NULL) {
++        return FALSE;
++    }
+     if ((rv = apr_global_mutex_unlock(mc->pMutex)) != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_WARNING, rv, s,
+                      "Failed to release SSL session cache lock");
+diff --git a/modules/ssl/ssl_private.h b/modules/ssl/ssl_private.h
+index 7e7949b..4435ccf 100644
+--- a/modules/ssl/ssl_private.h
++++ b/modules/ssl/ssl_private.h
+@@ -415,6 +415,7 @@ typedef struct {
+     apr_lockmech_e  nMutexMech;
+     const char     *szMutexFile;
+     apr_global_mutex_t   *pMutex;
++    BOOL            bMutexChildInitFailed;
+     apr_array_header_t   *aRandSeed;
+     apr_hash_t     *tVHostKeys;
+     apr_hash_t     *tPublicCert;
+diff --git a/server/protocol.c b/server/protocol.c
+index 5f5f4a9..c02b601 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -1225,11 +1225,17 @@ request_rec *ap_read_request(conn_rec *conn)
+     apr_pool_t *p;
+     const char *expect;
+     int access_status;
++    apr_status_t rv;
+     apr_bucket_brigade *tmp_bb;
+     apr_socket_t *csd;
+     apr_interval_time_t cur_timeout;
+ 
+-    apr_pool_create(&p, conn->pool);
++    if ((rv = apr_pool_create(&p, conn->pool)) != APR_SUCCESS) {
++        ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, conn,
++                      "Unable to create request pool");
++        conn->keepalive = AP_CONN_CLOSE;
++        return NULL;
++    }
+     apr_pool_tag(p, "request");
+     r = apr_pcalloc(p, sizeof(request_rec));
+     r->pool            = p;
+diff --git a/server/request.c b/server/request.c
+index cc005bd..34da425 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1572,8 +1572,13 @@ static request_rec *make_sub_request(const request_rec *r,
+ {
+     apr_pool_t *rrp;
+     request_rec *rnew;
++    apr_status_t rv;
+ 
+-    apr_pool_create(&rrp, r->pool);
++    if ((rv = apr_pool_create(&rrp, r->pool)) != APR_SUCCESS) {
++        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
++                      "Unable to create subrequest pool");
++        return NULL;
++    }
+     apr_pool_tag(rrp, "subrequest");
+     rnew = apr_pcalloc(rrp, sizeof(request_rec));
+     rnew->pool = rrp;
+@@ -1694,6 +1699,9 @@ AP_DECLARE(request_rec *) ap_sub_req_method_uri(const char *method,
+     char *udir;
+ 
+     rnew = make_sub_request(r, next_filter);
++    if (rnew == NULL) {
++        return NULL;
++    }
+ 
+     /* would be nicer to pass "method" to ap_set_sub_req_protocol */
+     rnew->method = method;
+@@ -1761,6 +1769,9 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_dirent(const apr_finfo_t *dirent,
+     char *udir;
+ 
+     rnew = make_sub_request(r, next_filter);
++    if (rnew == NULL) {
++        return NULL;
++    }
+ 
+     /* Special case: we are looking at a relative lookup in the same directory.
+      * This is 100% safe, since dirent->name just came from the filesystem.
+@@ -1889,6 +1900,9 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_file(const char *new_file,
+     apr_size_t fdirlen;
+ 
+     rnew = make_sub_request(r, next_filter);
++    if (rnew == NULL) {
++        return NULL;
++    }
+ 
+     fdir = ap_make_dirstr_parent(rnew->pool, r->filename);
+     fdirlen = strlen(fdir);
+diff --git a/server/util_script.c b/server/util_script.c
+index 2e92bdf..482f148 100644
+--- a/server/util_script.c
++++ b/server/util_script.c
+@@ -407,7 +407,7 @@ AP_DECLARE(void) ap_add_cgi_vars(request_rec *r)
+         pa_req = ap_sub_req_lookup_uri(ap_escape_uri(r->pool, r->path_info), r,
+                                        NULL);
+ 
+-        if (pa_req->filename) {
++        if (pa_req && pa_req->filename) {
+             char *pt = apr_pstrcat(r->pool, pa_req->filename, pa_req->path_info,
+                                   NULL);
+ #ifdef WIN32
+@@ -416,7 +416,9 @@ AP_DECLARE(void) ap_add_cgi_vars(request_rec *r)
+ #endif
+             apr_table_setn(e, "PATH_TRANSLATED", pt);
+         }
+-        ap_destroy_sub_req(pa_req);
++        if (pa_req) {
++            ap_destroy_sub_req(pa_req);
++        }
+     }
+ }
+ 
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index 5d876db..cd1d63d 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -208,7 +208,7 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
+         unsolicited /= KBYTE;
+         if (unsolicited >= KBYTE) {
+             utype = 'M';
+-            ufrag = ((unsolicited * 10) / KBYTE) % 10;
++            ufrag = ((unsolicited % KBYTE) * 10) / KBYTE;
+             unsolicited /= KBYTE;
+         }
+         if (!unsolicited && !ufrag) {
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index 946ed1e..0fa918c 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -186,7 +186,7 @@ static apr_status_t generate_salt(char *s, size_t size)
+     return APR_SUCCESS;
+ }
+ 
+-static void putline(apr_file_t *f, const char *l)
++static apr_status_t putline(apr_file_t *f, const char *l)
+ {
+     apr_status_t rc;
+     rc = apr_file_puts(l, f);
+@@ -194,8 +194,20 @@ static void putline(apr_file_t *f, const char *l)
+         char errstr[MAX_STRING_LEN];
+         apr_strerror(rc, errstr, MAX_STRING_LEN);
+         apr_file_printf(errfile, "Error writing temp file: %s" NL, errstr);
+-        apr_file_close(f);
+-        exit(ERR_FILEPERM);
++    }
++    return rc;
++}
++
++static char *sensitive_buffers[3];
++
++static void clear_sensitive_buffers(void)
++{
++    int i;
++    for (i = 0; i < sizeof(sensitive_buffers) / sizeof(sensitive_buffers[0]); ++i) {
++        if (sensitive_buffers[i] != NULL) {
++            secure_zero(sensitive_buffers[i], i == 0 ? MAX_STRING_LEN :
++                        (2 * MAX_STRING_LEN));
++        }
+     }
+ }
+ 
+@@ -514,7 +526,7 @@ int main(int argc, const char * const argv[])
+     char *user = NULL;
+     char *temp_path;
+     char *scratch, cp[sizeof(line)];
+-    temp_password_file *temp_cleanup;
++    temp_password_file *temp_cleanup = NULL;
+     apr_finfo_t original;
+     apr_status_t rv;
+     int ends_with_newline = 1;
+@@ -524,12 +536,17 @@ int main(int argc, const char * const argv[])
+     int mask = 0;
+     apr_pool_t *pool;
+     int existing_file = 0;
++    int result = 0;
+ #if APR_CHARSET_EBCDIC
+     apr_xlate_t *to_ascii;
+ #endif
+ 
+     apr_app_initialize(&argc, &argv, NULL);
+     atexit(terminate);
++    sensitive_buffers[0] = record;
++    sensitive_buffers[1] = line;
++    sensitive_buffers[2] = cp;
++    atexit(clear_sensitive_buffers);
+     apr_pool_create(&pool, NULL);
+     apr_file_open_stderr(&errfile, pool);
+ 
+@@ -537,17 +554,20 @@ int main(int argc, const char * const argv[])
+     rv = apr_xlate_open(&to_ascii, "ISO-8859-1", APR_DEFAULT_CHARSET, pool);
+     if (rv) {
+         apr_file_printf(errfile, "apr_xlate_open(to ASCII)->%d" NL, rv);
+-        exit(1);
++        result = 1;
++        goto cleanup;
+     }
+     rv = apr_SHA1InitEBCDIC(to_ascii);
+     if (rv) {
+         apr_file_printf(errfile, "apr_SHA1InitEBCDIC()->%d" NL, rv);
+-        exit(1);
++        result = 1;
++        goto cleanup;
+     }
+     rv = apr_MD5InitEBCDIC(to_ascii);
+     if (rv) {
+         apr_file_printf(errfile, "apr_MD5InitEBCDIC()->%d" NL, rv);
+-        exit(1);
++        result = 1;
++        goto cleanup;
+     }
+ #endif /*APR_CHARSET_EBCDIC*/
+ 
+@@ -577,13 +597,15 @@ int main(int argc, const char * const argv[])
+             if (!accessible(pool, pwfilename, APR_READ | APR_WRITE)) {
+                 apr_file_printf(errfile, "%s: cannot open file %s for read/write access" NL,
+                                 argv[0], pwfilename);
+-                exit(ERR_FILEPERM);
++                result = ERR_FILEPERM;
++                goto cleanup;
+             }
+         }
+         else if (!(mask & APHTP_NEWFILE) || !APR_STATUS_IS_ENOENT(rv)) {
+             apr_file_printf(errfile, "%s: cannot update password file %s" NL,
+                             argv[0], pwfilename);
+-            exit(ERR_FILEPERM);
++            result = ERR_FILEPERM;
++            goto cleanup;
+         }
+     }
+ 
+@@ -599,11 +621,12 @@ int main(int argc, const char * const argv[])
+                      password, alg);
+         if (i != 0) {
+             apr_file_printf(errfile, "%s: %s" NL, argv[0], record);
+-            exit(i);
++            result = i;
++            goto cleanup;
+         }
+         if (mask & APHTP_NOFILE) {
+             printf("%s" NL, record);
+-            exit(0);
++            goto cleanup;
+         }
+     }
+ 
+@@ -616,7 +639,8 @@ int main(int argc, const char * const argv[])
+                         pool) != APR_SUCCESS) {
+         apr_file_printf(errfile, "%s: unable to create temporary file %s" NL,
+                         argv[0], temp_path);
+-        exit(ERR_FILEPERM);
++        result = ERR_FILEPERM;
++        goto cleanup;
+     }
+     temp_cleanup = apr_palloc(pool, sizeof(*temp_cleanup));
+     temp_cleanup->pool = pool;
+@@ -633,7 +657,8 @@ int main(int argc, const char * const argv[])
+                           APR_OS_DEFAULT, pool) != APR_SUCCESS) {
+             apr_file_printf(errfile, "%s: unable to read file %s" NL,
+                             argv[0], pwfilename);
+-            exit(ERR_FILEPERM);
++            result = ERR_FILEPERM;
++            goto cleanup;
+         }
+         while (!interrupted &&
+                (rv = apr_file_gets(line, sizeof(line), fpw)) == APR_SUCCESS) {
+@@ -643,7 +668,8 @@ int main(int argc, const char * const argv[])
+             if (length == sizeof(line) - 1 && line[length - 1] != '\n') {
+                 apr_file_printf(errfile, "%s: overlong password file entry" NL,
+                                 argv[0]);
+-                exit(ERR_INVALID);
++                result = ERR_INVALID;
++                goto cleanup;
+             }
+ 
+             strcpy(cp, line);
+@@ -653,7 +679,10 @@ int main(int argc, const char * const argv[])
+             }
+ 
+             if (!*scratch || (*scratch == '#')) {
+-                putline(ftemp, line);
++                if (putline(ftemp, line) != APR_SUCCESS) {
++                    result = ERR_FILEPERM;
++                    goto cleanup;
++                }
+                 ends_with_newline = length && line[length - 1] == '\n';
+                 continue;
+             }
+@@ -673,11 +702,14 @@ int main(int argc, const char * const argv[])
+                 apr_file_printf(errfile, "%s: The file %s does not appear "
+                                          "to be a valid htpasswd file." NL,
+                                 argv[0], pwfilename);
+-                apr_file_close(fpw);
+-                exit(ERR_INVALID);
++                result = ERR_INVALID;
++                goto cleanup;
+             }
+             if (strcmp(user, scratch) != 0) {
+-                putline(ftemp, line);
++                if (putline(ftemp, line) != APR_SUCCESS) {
++                    result = ERR_FILEPERM;
++                    goto cleanup;
++                }
+                 ends_with_newline = length && line[length - 1] == '\n';
+                 continue;
+             }
+@@ -687,7 +719,10 @@ int main(int argc, const char * const argv[])
+                      * Add him to the file.
+                     */
+                     apr_file_printf(errfile, "Updating ");
+-                    putline(ftemp, record);
++                    if (putline(ftemp, record) != APR_SUCCESS) {
++                        result = ERR_FILEPERM;
++                        goto cleanup;
++                    }
+                     ends_with_newline = 1;
+                     found++;
+                 }
+@@ -700,26 +735,41 @@ int main(int argc, const char * const argv[])
+                 }
+             }
+         }
+-        if (apr_file_close(fpw) != APR_SUCCESS ||
+-            (!interrupted && !APR_STATUS_IS_EOF(rv))) {
++        if (!interrupted && !APR_STATUS_IS_EOF(rv)) {
++            apr_file_printf(errfile, "%s: unable to finish reading %s" NL,
++                            argv[0], pwfilename);
++            result = ERR_FILEPERM;
++            goto cleanup;
++        }
++        if (apr_file_close(fpw) != APR_SUCCESS) {
++            fpw = NULL;
+             apr_file_printf(errfile, "%s: unable to finish reading %s" NL,
+                             argv[0], pwfilename);
+-            exit(ERR_FILEPERM);
++            result = ERR_FILEPERM;
++            goto cleanup;
+         }
++        fpw = NULL;
+     }
+     if (interrupted) {
+-        exit(ERR_INTERRUPTED);
++        result = ERR_INTERRUPTED;
++        goto cleanup;
+     }
+     if (!found && !(mask & APHTP_DELUSER)) {
+         apr_file_printf(errfile, "Adding ");
+         if (!ends_with_newline) {
+-            putline(ftemp, "\n");
++            if (putline(ftemp, "\n") != APR_SUCCESS) {
++                result = ERR_FILEPERM;
++                goto cleanup;
++            }
++        }
++        if (putline(ftemp, record) != APR_SUCCESS) {
++            result = ERR_FILEPERM;
++            goto cleanup;
+         }
+-        putline(ftemp, record);
+     }
+     else if (!found && (mask & APHTP_DELUSER)) {
+         apr_file_printf(errfile, "User %s not found" NL, user);
+-        exit(0);
++        goto cleanup;
+     }
+     apr_file_printf(errfile, "password for user %s" NL, user);
+ 
+@@ -738,7 +788,8 @@ int main(int argc, const char * const argv[])
+         if (rv != APR_SUCCESS) {
+             apr_file_printf(errfile, "%s: unable to preserve file ownership" NL,
+                             argv[0]);
+-            exit(ERR_FILEPERM);
++            result = ERR_FILEPERM;
++            goto cleanup;
+         }
+     }
+ #else
+@@ -746,14 +797,15 @@ int main(int argc, const char * const argv[])
+         apr_file_perms_set(temp_path, original.protection) != APR_SUCCESS) {
+         apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
+                         argv[0]);
+-        apr_file_close(ftemp);
+-        exit(ERR_FILEPERM);
++        result = ERR_FILEPERM;
++        goto cleanup;
+     }
+ #endif
+     if (apr_file_sync(ftemp) != APR_SUCCESS) {
+         apr_file_printf(errfile, "%s: unable to sync temporary password file" NL,
+                         argv[0]);
+-        exit(ERR_FILEPERM);
++        result = ERR_FILEPERM;
++        goto cleanup;
+     }
+ #ifdef __linux__
+     if (existing_file) {
+@@ -765,27 +817,48 @@ int main(int argc, const char * const argv[])
+         if (rv != APR_SUCCESS) {
+             apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
+                             argv[0]);
+-            apr_file_close(ftemp);
+-            exit(ERR_FILEPERM);
++            result = ERR_FILEPERM;
++            goto cleanup;
+         }
+     }
+ #endif
+     if (apr_file_close(ftemp) != APR_SUCCESS) {
++        ftemp = NULL;
+         apr_file_printf(errfile, "%s: unable to finalize temporary file" NL,
+                         argv[0]);
+-        exit(ERR_FILEPERM);
++        result = ERR_FILEPERM;
++        goto cleanup;
+     }
++    ftemp = NULL;
+     if (interrupted) {
+-        exit(ERR_INTERRUPTED);
++        result = ERR_INTERRUPTED;
++        goto cleanup;
+     }
+     if (apr_file_rename(temp_path, pwfilename, pool) != APR_SUCCESS) {
+         apr_file_printf(errfile, "%s: unable to update file %s" NL,
+                         argv[0], pwfilename);
+-        exit(ERR_FILEPERM);
++        result = ERR_FILEPERM;
++        goto cleanup;
+     }
+     apr_pool_cleanup_kill(pool, temp_cleanup, remove_temp_file);
++    temp_cleanup = NULL;
++cleanup:
++    if (fpw != NULL) {
++        apr_file_close(fpw);
++    }
++    if (ftemp != NULL) {
++        apr_file_close(ftemp);
++        ftemp = NULL;
++    }
++    if (temp_cleanup != NULL) {
++        apr_pool_cleanup_kill(pool, temp_cleanup, remove_temp_file);
++        remove_temp_file(temp_cleanup);
++        temp_cleanup = NULL;
++    }
+     secure_zero(record, sizeof(record));
+     secure_zero(line, sizeof(line));
+     secure_zero(cp, sizeof(cp));
+-    return 0;
++    sensitive_buffers[0] = sensitive_buffers[1] = sensitive_buffers[2] = NULL;
++    apr_pool_destroy(pool);
++    return result;
+ }
+-- 
+2.39.5 (Apple Git-154)
+
