@@ -858,8 +858,13 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
         if ((rv = apr_file_close(ctx->proc->in)) != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "apr_file_close(child input)");
+            if (error) {
+                APR_BRIGADE_INSERT_TAIL(bb, error);
+                return AP_FILTER_ERROR;
+            }
             return rv;
         }
+        ctx->proc->in = NULL;
         /* since we've seen eos and closed the child's stdin, set the proper pipe
          * timeout; we don't care if we don't return from apr_file_read() for a while...
          */
@@ -868,6 +873,10 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
         if (rv) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "apr_file_pipe_timeout_set(child output)");
+            if (error) {
+                APR_BRIGADE_INSERT_TAIL(bb, error);
+                return AP_FILTER_ERROR;
+            }
             return rv;
         }
     }
@@ -1045,7 +1054,8 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
     }
 
     rv = ef_unified_filter(f, bb);
-    if (rv != APR_SUCCESS && ctx->dc->onfail == 1) {
+    if (rv != APR_SUCCESS && rv != AP_FILTER_ERROR &&
+        ctx->dc->onfail == 1) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
                       "ef_unified_filter() failed; removing input filter");
         ap_remove_input_filter(f);

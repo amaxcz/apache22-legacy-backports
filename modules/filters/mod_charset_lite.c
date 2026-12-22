@@ -1098,7 +1098,10 @@ retry_input:
              * down below, but I suspect that for long-term we need to
              * do that
              */
-            APR_BRIGADE_CONCAT(ctx->bb, bb);
+            rv = ap_save_brigade(f, &ctx->bb, &bb, f->r->pool);
+            if (rv != APR_SUCCESS) {
+                return rv;
+            }
         }
         if (buffer_size < INPUT_XLATE_BUF_SIZE) { /* do we have output? */
             apr_bucket *e;
@@ -1106,6 +1109,9 @@ retry_input:
             e = apr_bucket_heap_create(ctx->tmp,
                                        INPUT_XLATE_BUF_SIZE - buffer_size,
                                        NULL, f->r->connection->bucket_alloc);
+            if (!e) {
+                return APR_ENOMEM;
+            }
             /* make sure we insert at the head, because there may be
              * an eos bucket already there, and the eos bucket should
              * come after the data

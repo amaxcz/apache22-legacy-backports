@@ -454,6 +454,9 @@ static int flush_libz_buffer(deflate_ctx *ctx, deflate_filter_config *c,
              b = apr_bucket_heap_create((char *)ctx->buffer,
                                         deflate_len, NULL,
                                         bucket_alloc);
+             if (!b) {
+                 return APR_ENOMEM;
+             }
              APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
              ctx->stream.next_out = ctx->buffer;
              ctx->stream.avail_out = c->bufferSize;
@@ -972,6 +975,9 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
 
                 b = apr_bucket_heap_create((char *)ctx->buffer, len,
                                            NULL, f->c->bucket_alloc);
+                if (!b) {
+                    return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
+                }
                 APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
                 ctx->stream.avail_out = c->bufferSize;
                 /* Send what we have right now to the next filter. */
@@ -1250,6 +1256,9 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                     ap_remove_input_filter(f);
                     return APR_EGENERAL;
                 }
+                if (zRC == Z_STREAM_END) {
+                    ctx->input_stream_end = 1;
+                }
 
                 ctx->stream.next_out = ctx->buffer;
                 len = c->bufferSize - ctx->stream.avail_out;
@@ -1283,6 +1292,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
                 tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
                                                  NULL, f->c->bucket_alloc);
+                if (!tmp_heap) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_remove_input_filter(f);
+                    return APR_ENOMEM;
+                }
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
                 ctx->stream.avail_out = c->bufferSize;
 
@@ -1370,6 +1384,12 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                     ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
                     tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
                                                       NULL, f->c->bucket_alloc);
+                    if (!tmp_heap) {
+                        apr_pool_cleanup_run(r->pool, ctx,
+                                             deflate_ctx_cleanup);
+                        ap_remove_input_filter(f);
+                        return APR_ENOMEM;
+                    }
                     APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
                     ctx->stream.avail_out = c->bufferSize;
                 }
@@ -1431,6 +1451,11 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
                 tmp_heap = apr_bucket_heap_create((char *)ctx->buffer, len,
                                                   NULL, f->c->bucket_alloc);
+                if (!tmp_heap) {
+                    apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_remove_input_filter(f);
+                    return APR_ENOMEM;
+                }
                 APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, tmp_heap);
                 ctx->stream.avail_out = c->bufferSize;
 
@@ -1748,6 +1773,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
         /* first bucket contains zlib header */
         if (!ctx->inflate_init++) {
             if (len < 10) {
+                if (!APR_BUCKET_IS_EOS(e)) {
+                    APR_BUCKET_REMOVE(e);
+                    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, e);
+                    continue;
+                }
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "Insufficient data for inflate");
                 return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
@@ -1870,6 +1900,9 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                 ctx->crc = crc32(ctx->crc, (const Bytef *)ctx->buffer, len);
                 b = apr_bucket_heap_create((char *)ctx->buffer, len,
                                            NULL, f->c->bucket_alloc);
+                if (!b) {
+                    return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
+                }
                 APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
                 ctx->stream.avail_out = c->bufferSize;
                 /* Send what we have right now to the next filter. */

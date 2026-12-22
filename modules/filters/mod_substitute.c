@@ -567,8 +567,10 @@ static apr_status_t substitute_filter(ap_filter_t *f, apr_bucket_brigade *bb)
                             apr_brigade_cleanup(ctx->passbb);
                             num = 0;
                             apr_pool_clear(ctx->tpool);
-                            if (rv != APR_SUCCESS)
+                            if (rv != APR_SUCCESS) {
+                                subst_cleanup_on_err(ctx);
                                 return rv;
+                            }
                         }
                         b = tmp_b;
                     }
