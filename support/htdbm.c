@@ -657,6 +657,7 @@ int main(int argc, const char * const argv[])
     if (need_file && (rv = htdbm_open(h)) != APR_SUCCESS) {
         fprintf(stderr, "Error opening database %s: %s\n", h->filename,
                 apr_strerror(rv, errbuf, sizeof(errbuf)));
+        htdbm_terminate(h);
         return ERR_FILEPERM;
     }
 
@@ -684,7 +685,12 @@ int main(int argc, const char * const argv[])
             changed = 1;
             break;
         case HTDBM_LIST:
-            htdbm_list(h);
+            if ((rv = htdbm_list(h)) != APR_SUCCESS) {
+                fprintf(stderr, "Error listing database %s: %s\n", h->filename,
+                        apr_strerror(rv, errbuf, sizeof(errbuf)));
+                htdbm_terminate(h);
+                return ERR_FILEPERM;
+            }
             break;
         default:
             break;

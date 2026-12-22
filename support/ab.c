@@ -1050,7 +1050,7 @@ static void output_results(int sig)
                 if (i == 0)
                     t = ap_double_ms(stats[0].time);
                 else {
-                    idx = (int) (0.5 + done * i / 100.0);
+                    idx = (int) (0.5 + (double)done * i / 100.0);
                     if (done > 0 && idx >= done)
                         idx = done - 1;
                     t = ap_double_ms(stats[idx].time);
@@ -1705,7 +1705,7 @@ static int read_connection(struct connection * c)
 static void test(void)
 {
     apr_time_t stoptime;
-    apr_int16_t rv;
+    apr_status_t rv;
     int i;
     apr_status_t status;
     int snprintf_res = 0;

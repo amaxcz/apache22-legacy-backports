@@ -191,14 +191,21 @@ static void cgethost (struct in_addr ipnum, char *string, int check)
             name = strdup(inet_ntoa(ipnum));
         }
         else {
-            new->noname = 0;
-            name = strdup(hostdata->h_name);
-            if (check) {
-                if (name == NULL) {
-                    perror("strdup");
-                    fprintf(stderr, "Insufficient memory\n");
-                    exit(1);
-                }
+            if (hostdata->h_name) {
+                new->noname = 0;
+                name = strdup(hostdata->h_name);
+            }
+            else {
+                new->noname = UNKNOWN_ERR;
+                errors[UNKNOWN_ERR]++;
+                name = strdup(inet_ntoa(ipnum));
+            }
+            if (name == NULL) {
+                perror("strdup");
+                fprintf(stderr, "Insufficient memory\n");
+                exit(1);
+            }
+            if (check && !new->noname) {
                 hostdata = gethostbyname(name);
                 if (hostdata != NULL) {
                     char **hptr;
