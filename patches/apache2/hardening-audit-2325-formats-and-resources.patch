@@ -1,0 +1,398 @@
+diff --git a/modules/aaa/mod_authn_dbm.c b/modules/aaa/mod_authn_dbm.c
+index 4ae2ec9..a82f80c 100644
+--- a/modules/aaa/mod_authn_dbm.c
++++ b/modules/aaa/mod_authn_dbm.c
+@@ -119,11 +119,16 @@ static void authn_secure_zero(void *buffer, apr_size_t length)
+     }
+ }
+ 
++typedef struct {
++    char *secret;
++    apr_size_t length;
++} authn_secret_cleanup;
++
+ static apr_status_t authn_secure_zero_cleanup(void *data)
+ {
+-    char *secret = data;
++    authn_secret_cleanup *cleanup = data;
+ 
+-    authn_secure_zero(secret, strlen(secret));
++    authn_secure_zero(cleanup->secret, cleanup->length);
+     return APR_SUCCESS;
+ }
+ 
+@@ -181,6 +186,7 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
+     apr_status_t rv;
+     char *dbm_hash;
+     char *colon_hash;
++    authn_secret_cleanup *cleanup;
+ 
+     if (!conf->pwfile) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+@@ -203,13 +209,21 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
+         return AUTH_USER_NOT_FOUND;
+     }
+ 
++    cleanup = apr_palloc(r->pool, sizeof(*cleanup));
++    if (!cleanup) {
++        authn_secure_zero(dbm_hash, strlen(dbm_hash));
++        return AUTH_GENERAL_ERROR;
++    }
++    cleanup->secret = dbm_hash;
++    cleanup->length = strlen(dbm_hash);
++
+     colon_hash = ap_strchr(dbm_hash, ':');
+     if (colon_hash) {
+         *colon_hash = '\0';
+     }
+ 
+     *rethash = dbm_hash;
+-    apr_pool_cleanup_register(r->pool, dbm_hash,
++    apr_pool_cleanup_register(r->pool, cleanup,
+                               authn_secure_zero_cleanup,
+                               apr_pool_cleanup_null);
+ 
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 73a70e8..79cdc4e 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -767,7 +767,7 @@ static int cgid_server(void *data)
+         request_rec *r;
+         apr_procattr_t *procattr = NULL;
+         apr_proc_t *procnew = NULL;
+-        apr_file_t *inout;
++        apr_file_t *inout = NULL;
+         cgid_req_t cgid_req;
+         apr_status_t stat;
+ 
+@@ -846,8 +846,20 @@ static int cgid_server(void *data)
+             continue;
+         }
+ 
+-        apr_os_file_put(&r->server->error_log, &errfileno, 0, r->pool);
+-        apr_os_file_put(&inout, &sd2, 0, r->pool);
++        rc = apr_os_file_put(&r->server->error_log, &errfileno, 0, r->pool);
++        if (rc != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rc, main_server,
++                         "cgid: could not wrap the error log descriptor");
++            close(sd2);
++            continue;
++        }
++        rc = apr_os_file_put(&inout, &sd2, 0, r->pool);
++        if (rc != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rc, main_server,
++                         "cgid: could not wrap the request socket");
++            close(sd2);
++            continue;
++        }
+ 
+         if (cgid_req.req_type == SSI_REQ) {
+             in_pipe  = APR_NO_PIPE;
+diff --git a/modules/metadata/mod_ident.c b/modules/metadata/mod_ident.c
+index ad59474..ccaaafa 100644
+--- a/modules/metadata/mod_ident.c
++++ b/modules/metadata/mod_ident.c
+@@ -171,6 +171,7 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
+     char buffer[RFC1413_MAXDATA + 1];
+     char user[RFC1413_USERLEN + 1];     /* XXX */
+     apr_size_t buflen;
++    int saw_newline = 0;
+ 
+     sav_our_port = conn->local_addr->port;
+     sav_rmt_port = conn->remote_addr->port;
+@@ -207,11 +208,9 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
+ 
+     i = 0;
+     memset(buffer, '\0', sizeof(buffer));
+-    /*
+-     * Note that the strchr function below checks for \012 instead of '\n'
+-     * this allows it to work on both ASCII and EBCDIC machines.
+-     */
+-    while((cp = strchr(buffer, '\012')) == NULL && i < sizeof(buffer) - 1) {
++    /* Check only received bytes.  A NUL before the line ending must not
++     * hide the remainder of an ident response from the string parser. */
++    while (!saw_newline && i < sizeof(buffer) - 1) {
+         apr_size_t j = sizeof(buffer) - 1 - i;
+         apr_status_t status;
+         status = apr_socket_recv(sock, buffer+i, &j);
+@@ -221,13 +220,21 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
+             return status;
+         }
+         else if (j > 0) {
++            if (memchr(buffer + i, '\0', j)) {
++                return APR_EINVAL;
++            }
++            saw_newline = memchr(buffer + i, '\012', j) != NULL;
+             i+=j;
++            buffer[i] = '\0';
+         }
+         else if (status == APR_SUCCESS && j == 0) {
+             /* Oops... we ran out of data before finding newline */
+             return APR_EINVAL;
+         }
+     }
++    if (!saw_newline) {
++        return APR_EINVAL;
++    }
+ 
+ /* RFC1413_USERLEN = 512 */
+     ap_xlate_proto_from_ascii(buffer, i);
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 8f23763..3c90573 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -168,8 +168,79 @@ struct magic {
+ 
+     /* NOTE: this string is suspected of overrunning - find it! */
+     char desc[MAXDESC];        /* description */
++    int desc_arg;              /* type of the sole optional conversion */
+ };
+ 
++#define MAGIC_DESC_NONE   0
++#define MAGIC_DESC_STRING 1
++#define MAGIC_DESC_INT    2
++#define MAGIC_DESC_UINT   3
++#define MAGIC_DESC_LONG   4
++#define MAGIC_DESC_ULONG  5
++
++/* A magic-file description may consume at most one argument.  Record its
++ * exact promoted type so the value passed to apr_vsnprintf matches the
++ * conversion supplied by the rule. */
++static int magic_desc_arg(const char *desc, int type)
++{
++    int arg = MAGIC_DESC_NONE;
++    int length;
++    char conversion;
++
++    while (*desc) {
++        if (*desc++ != '%') {
++            continue;
++        }
++        if (*desc == '%') {
++            ++desc;
++            continue;
++        }
++        if (arg != MAGIC_DESC_NONE) {
++            return -1;
++        }
++        while (*desc == '-' || *desc == '+' || *desc == ' '
++               || *desc == '#' || *desc == '0') {
++            ++desc;
++        }
++        while (*desc >= '0' && *desc <= '9') {
++            ++desc;
++        }
++        if (*desc == '.') {
++            ++desc;
++            while (*desc >= '0' && *desc <= '9') {
++                ++desc;
++            }
++        }
++        length = 0;
++        if (*desc == 'h' || *desc == 'l') {
++            length = *desc++;
++        }
++        conversion = *desc;
++        if (!conversion) {
++            return -1;
++        }
++        ++desc;
++        if (type == STRING || type == DATE || type == BEDATE
++            || type == LEDATE) {
++            if (length || conversion != 's') {
++                return -1;
++            }
++            arg = MAGIC_DESC_STRING;
++        }
++        else if (conversion == 'd' || conversion == 'i') {
++            arg = length == 'l' ? MAGIC_DESC_LONG : MAGIC_DESC_INT;
++        }
++        else if (conversion == 'u' || conversion == 'o'
++                 || conversion == 'x' || conversion == 'X') {
++            arg = length == 'l' ? MAGIC_DESC_ULONG : MAGIC_DESC_UINT;
++        }
++        else {
++            return -1;
++        }
++    }
++    return arg;
++}
++
+ /*
+  * data structures for tar file recognition
+  * --------------------------------------------------------------------------
+@@ -629,7 +700,7 @@ static char *rsl_strdup(request_rec *r, int start_frag, int start_pos, int len)
+     /* loop through and collect the string */
+     res_pos = 0;
+     for (frag = req_dat->head, cur_frag = 0;
+-         frag->next;
++         frag && frag->next;
+          frag = frag->next, cur_frag++) {
+         /* loop to the first fragment */
+         if (cur_frag < start_frag)
+@@ -1295,6 +1366,13 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
+         m->nospflag = 0;
+     strncpy(m->desc, l, sizeof(m->desc) - 1);
+     m->desc[sizeof(m->desc) - 1] = '\0';
++    m->desc_arg = magic_desc_arg(m->desc, m->type);
++    if (m->desc_arg < 0) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
++                     MODNAME ": invalid description format on line %d",
++                     lineno);
++        return -1;
++    }
+ 
+ #if MIME_MAGIC_DEBUG
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, serv,
+@@ -1745,11 +1823,15 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
+ 
+     case STRING:
+         if (m->reln == '=') {
+-            (void) magic_rsl_printf(r, m->desc, m->value.s);
++            pp = m->value.s;
+         }
+         else {
+-            (void) magic_rsl_printf(r, m->desc, p->s);
++            pp = p->s;
+         }
++        if (m->desc_arg == MAGIC_DESC_STRING)
++            (void) magic_rsl_printf(r, m->desc, pp);
++        else
++            (void) magic_rsl_printf(r, m->desc);
+         return;
+ 
+     case DATE:
+@@ -1757,7 +1839,10 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
+     case LEDATE:
+         apr_ctime(time_str, apr_time_from_sec((time_t)p->l));
+         pp = time_str;
+-        (void) magic_rsl_printf(r, m->desc, pp);
++        if (m->desc_arg == MAGIC_DESC_STRING)
++            (void) magic_rsl_printf(r, m->desc, pp);
++        else
++            (void) magic_rsl_printf(r, m->desc);
+         return;
+     default:
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+@@ -1767,7 +1852,23 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
+     }
+ 
+     v = signextend(r->server, m, v) & m->mask;
+-    (void) magic_rsl_printf(r, m->desc, (unsigned long) v);
++    switch (m->desc_arg) {
++    case MAGIC_DESC_INT:
++        (void) magic_rsl_printf(r, m->desc, (int) v);
++        break;
++    case MAGIC_DESC_UINT:
++        (void) magic_rsl_printf(r, m->desc, (unsigned int) v);
++        break;
++    case MAGIC_DESC_LONG:
++        (void) magic_rsl_printf(r, m->desc, (long) v);
++        break;
++    case MAGIC_DESC_ULONG:
++        (void) magic_rsl_printf(r, m->desc, v);
++        break;
++    default:
++        (void) magic_rsl_printf(r, m->desc);
++        break;
++    }
+ }
+ 
+ /*
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index a49db96..d294ebe 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -614,6 +614,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+         if (status != APR_SUCCESS) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                          "proxy: failed to determine request body length");
++            if (tmpfile) apr_file_close(tmpfile);
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+ 
+@@ -621,6 +622,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+             bytes > APR_INT64_MAX - bytes_spooled) {
+             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                          "proxy: request body length overflow");
++            if (tmpfile) apr_file_close(tmpfile);
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
+ 
+@@ -635,6 +637,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                 if (status != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                  "proxy: search for temporary directory failed");
++                    if (tmpfile) apr_file_close(tmpfile);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+                 status = apr_filepath_merge(&template, temp_dir,
+@@ -643,6 +646,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                 if (status != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                  "proxy: failed to create temporary file path");
++                    if (tmpfile) apr_file_close(tmpfile);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+                 status = apr_file_mktemp(&tmpfile, template, 0, p);
+@@ -650,6 +654,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                  "proxy: creation of temporary file in directory %s failed",
+                                  temp_dir);
++                    if (tmpfile) apr_file_close(tmpfile);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+             }
+@@ -663,6 +668,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                 if (status != APR_SUCCESS) {
+                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                  "proxy: read of request body failed");
++                    apr_file_close(tmpfile);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+                 status = apr_file_write_full(tmpfile, data, bytes_read, &bytes_written);
+@@ -675,6 +681,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
+                                  "proxy: write to temporary file %s failed",
+                                  tmpfile_name);
++                    apr_file_close(tmpfile);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+                 AP_DEBUG_ASSERT(bytes_read == bytes_written);
+@@ -682,6 +689,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                     (apr_uint64_t)APR_INT64_MAX - (apr_uint64_t)fsize) {
+                     ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                                  "proxy: spooled request body length overflow");
++                    apr_file_close(tmpfile);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
+                 fsize += bytes_written;
+@@ -701,6 +709,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+              */
+             status = ap_save_brigade(NULL, &body_brigade, &input_brigade, p);
+             if (status != APR_SUCCESS) {
++                if (tmpfile) apr_file_close(tmpfile);
+                 return HTTP_INTERNAL_SERVER_ERROR;
+             }
+ 
+@@ -717,6 +726,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
+                                 HUGE_STRING_LEN);
+ 
+         if (status != APR_SUCCESS) {
++            if (tmpfile) apr_file_close(tmpfile);
+             return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
+         }
+     }
+diff --git a/support/logresolve.c b/support/logresolve.c
+index 3627d3d..7db353f 100644
+--- a/support/logresolve.c
++++ b/support/logresolve.c
+@@ -422,7 +422,7 @@ int main (int argc, char *argv[])
+         }
+     }
+     free(line);
+-    if (ferror(stdin) || fflush(stdout) == EOF) {
++    if (ferror(stdin) || fflush(stdout) == EOF || ferror(stdout)) {
+         return 1;
+     }
+     return 0;
