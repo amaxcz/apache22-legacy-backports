@@ -224,6 +224,10 @@ util_url_node_t *util_ald_create_caches(util_ldap_state_t *st, const char *url)
     util_ald_cache_t *compare_cache;
     util_ald_cache_t *dn_compare_cache;
 
+    if (!st || !st->util_ldap_cache || !st->cache_rmm) {
+        return NULL;
+    }
+
     /* create the three caches */
     search_cache = util_ald_create_cache(st,
                       st->search_cache_size,

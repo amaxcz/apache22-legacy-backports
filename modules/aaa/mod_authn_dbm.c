@@ -137,6 +137,12 @@ static authn_status check_dbm_pw(request_rec *r, const char *user,
     char *colon_pw;
     apr_size_t dbm_password_len;
 
+    if (!conf->pwfile) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "AuthDBMUserFile is not configured");
+        return AUTH_GENERAL_ERROR;
+    }
+
     rv = fetch_dbm_value(conf->dbmtype, conf->pwfile, user, &dbm_password,
                          r->pool);
 
@@ -175,6 +181,12 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
     apr_status_t rv;
     char *dbm_hash;
     char *colon_hash;
+
+    if (!conf->pwfile) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "AuthDBMUserFile is not configured");
+        return AUTH_GENERAL_ERROR;
+    }
 
     rv = fetch_dbm_value(conf->dbmtype, conf->pwfile,
                          apr_pstrcat(r->pool, user, ":", realm, NULL),

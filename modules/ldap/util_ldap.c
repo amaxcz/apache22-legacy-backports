@@ -262,9 +262,8 @@ static apr_status_t uldap_connection_cleanup(void *param)
 
         free((void *)ldc->binddn);
         util_ldap_free_password(ldc->bindpw);
-
-        /* unlock this entry */
-        uldap_connection_close(ldc);
+        ldc->binddn = NULL;
+        ldc->bindpw = NULL;
 
     }
 
@@ -816,26 +815,25 @@ start_over:
             curl = util_ald_cache_fetch(st->util_ldap_cache, &curnode);
             if (curl == NULL) {
                 LDAP_CACHE_UNLOCK();
-                ldap_memfree(searchdn);
-                goto comparedn_cached;
             }
-            newnode.reqdn = (char *)reqdn;
-            newnode.dn = (char *)dn;
+            else {
+                newnode.reqdn = (char *)reqdn;
+                newnode.dn = (char *)dn;
 
-            node = util_ald_cache_fetch(curl->dn_compare_cache, &newnode);
-            if (   (node == NULL)
-                || (strcmp(reqdn, node->reqdn) != 0)
-                || (strcmp(dn, node->dn) != 0))
-            {
-                util_ald_cache_insert(curl->dn_compare_cache, &newnode);
+                node = util_ald_cache_fetch(curl->dn_compare_cache, &newnode);
+                if (   (node == NULL)
+                    || (strcmp(reqdn, node->reqdn) != 0)
+                    || (strcmp(dn, node->dn) != 0))
+                {
+                    util_ald_cache_insert(curl->dn_compare_cache, &newnode);
+                }
+                LDAP_CACHE_UNLOCK();
             }
-            LDAP_CACHE_UNLOCK();
         }
         ldc->reason = "DN Comparison TRUE (checked on server)";
         result = LDAP_COMPARE_TRUE;
     }
     ldap_memfree(searchdn);
-comparedn_cached:
     return result;
 
 }
@@ -2357,11 +2355,13 @@ static void util_ldap_child_init(apr_pool_t *p, server_rec *s)
          * child-process mutex.  Each server config is process-local. */
         st->util_ldap_cache_lock = NULL;
         st->util_ldap_cache = NULL;
+        st->cache_rmm = NULL;
         for (s_vhost = s->next; s_vhost; s_vhost = s_vhost->next) {
             st_vhost = ap_get_module_config(s_vhost->module_config,
                                             &ldap_module);
             st_vhost->util_ldap_cache_lock = NULL;
             st_vhost->util_ldap_cache = NULL;
+            st_vhost->cache_rmm = NULL;
         }
         return;
     }
