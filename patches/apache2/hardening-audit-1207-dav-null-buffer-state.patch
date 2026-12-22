@@ -1,0 +1,19 @@
+From 25e02b9686d3a43bfb08c913e58f78f2d793eae5 Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 16:43:49 +0100
+Subject: [PATCH] fix: reject DAV buffer without backing storage
+
+
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index 6b7368e..de710b9 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -91,7 +91,7 @@ static int dav_check_bufsize_checked(apr_pool_t *p, dav_buffer *pbuf,
+     if (pbuf->buf != NULL && needed <= pbuf->alloc_len) {
+         return 1;
+     }
+-    if (pbuf->buf == NULL && pbuf->alloc_len != 0) {
++    if (pbuf->buf == NULL && (pbuf->cur_len != 0 || pbuf->alloc_len != 0)) {
+         return 0;
+     }
+     if (extra_needed > APR_SIZE_MAX - DAV_BUFFER_PAD
