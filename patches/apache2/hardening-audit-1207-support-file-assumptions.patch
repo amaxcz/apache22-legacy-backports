@@ -1,0 +1,37 @@
+From e55f9d8cfedc6bf62820d5457fe4009fa6bfd5dd Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 18:08:37 +0100
+Subject: [PATCH] docs: state support-tool file assumptions
+
+
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index 0fa918c..5376d23 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -588,6 +588,11 @@ int main(int argc, const char * const argv[])
+     }
+ #endif
+ 
++    /*
++     * This administrative tool assumes a trusted parent directory and
++     * serialized updates. The temporary-file replacement avoids publishing
++     * partially written contents, but does not lock concurrent writers.
++     */
+     if (!(mask & APHTP_NOFILE)) {
+         apr_signal(SIGINT, interrupt_handler);
+         rv = apr_stat(&original, pwfilename, APR_FINFO_TYPE | APR_FINFO_OWNER |
+diff --git a/support/suexec.c b/support/suexec.c
+index a139250..56f08be 100644
+--- a/support/suexec.c
++++ b/support/suexec.c
+@@ -574,7 +574,9 @@ int main(int argc, char *argv[])
+     }
+ 
+     /*
+-     * Error out if cwd is writable by others.
++     * The CGI directory must not be writable by group or other users; the
++     * ownership check below also requires it to belong to the target account.
++     * A replacement made by that account still runs with the same identity.
+      */
+     if ((dir_info.st_mode & S_IWOTH) || (dir_info.st_mode & S_IWGRP)) {
+         log_err("directory is writable by others: (%s)\n", cwd);
