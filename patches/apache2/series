@@ -211,3 +211,4 @@ hardening-audit-1207-dav-null-buffer-state.patch
 hardening-audit-1207-dav-live-rollback.patch
 hardening-audit-1207-dav-rollback-comment.patch
 hardening-audit-1207-support-file-assumptions.patch
+hardening-audit-2325-core-guards.patch

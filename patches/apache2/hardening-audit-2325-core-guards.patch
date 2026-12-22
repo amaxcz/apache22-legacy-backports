@@ -1,0 +1,362 @@
+diff --git a/modules/aaa/mod_authn_anon.c b/modules/aaa/mod_authn_anon.c
+index 07f48b3..4593301 100644
+--- a/modules/aaa/mod_authn_anon.c
++++ b/modules/aaa/mod_authn_anon.c
+@@ -143,6 +143,9 @@ static authn_status check_anonymous(request_rec *r, const char *user,
+     if (!conf->users && !conf->anyuserid) {
+         return AUTH_USER_NOT_FOUND;
+     }
++    if (!user) {
++        return AUTH_USER_NOT_FOUND;
++    }
+ 
+     /* Do we allow an empty userID and/or is it the magic one
+      */
+@@ -174,9 +177,10 @@ static authn_status check_anonymous(request_rec *r, const char *user,
+      *     looks like an email address
+      */
+     if (   (res == AUTH_USER_FOUND)
+-        && (!conf->mustemail || *sent_pw)
++        && (!conf->mustemail || (sent_pw && *sent_pw))
+         && (   !conf->verifyemail
+-            || (ap_strchr_c(sent_pw, '@') && ap_strchr_c(sent_pw, '.'))))
++            || (sent_pw && ap_strchr_c(sent_pw, '@')
++                && ap_strchr_c(sent_pw, '.'))))
+     {
+         if (conf->logemail && ap_is_initial_req(r)) {
+             ap_log_rerror(APLOG_MARK, APLOG_INFO, APR_SUCCESS, r,
+diff --git a/modules/aaa/mod_authn_dbd.c b/modules/aaa/mod_authn_dbd.c
+index bc2c36f..1180615 100644
+--- a/modules/aaa/mod_authn_dbd.c
++++ b/modules/aaa/mod_authn_dbd.c
+@@ -67,7 +67,7 @@ static const char *authn_dbd_prepare(cmd_parms *cmd, void *cfg, const char *quer
+         }
+         authn_dbd_acquire_fn = APR_RETRIEVE_OPTIONAL_FN(ap_dbd_acquire);
+     }
+-    label = apr_psprintf(cmd->pool, "authn_dbd_%d", ++label_num);
++    label = apr_psprintf(cmd->pool, "authn_dbd_%u", ++label_num);
+ 
+     authn_dbd_prepare_fn(cmd->server, query, label);
+ 
+diff --git a/modules/cache/cache_pqueue.c b/modules/cache/cache_pqueue.c
+index c4813da..956e1c0 100644
+--- a/modules/cache/cache_pqueue.c
++++ b/modules/cache/cache_pqueue.c
+@@ -290,8 +290,10 @@ void cache_pq_print(cache_pqueue_t *q,
+ {
+     cache_pqueue_t *dup;
+     dup = cache_pq_init(q->size, q->pri, q->get, cache_pq_set_null);
++    if (!dup) {
++        return;
++    }
+     dup->size = q->size;
+-    dup->avail = q->avail;
+     dup->step = q->step;
+ 
+     memcpy(dup->d, q->d, q->size*sizeof(void*));
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index 08fb1ca..48aa823 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -787,7 +787,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+ 
+         group->cfg = cfg;
+ 
+-        dbd_construct((void*) &rec, group, pool);
++        if (dbd_construct((void*) &rec, group, pool) != APR_SUCCESS) {
++            return NULL;
++        }
+         return rec;
+     }
+ 
+@@ -833,7 +835,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+         if (group->pool == NULL) {
+             return NULL;
+         }
+-        dbd_construct((void*) &rec, group, group->pool);
++        if (dbd_construct((void*) &rec, group, group->pool) != APR_SUCCESS) {
++            return NULL;
++        }
+         group->rec = rec;
+     }
+ #endif
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index fa01e19..1bb4ec7 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -2349,6 +2349,9 @@ static int handle_autoindex(request_rec *r)
+          * and would probably break virtual includes...
+          */
+ 
++        if (!r->filename || !*r->filename) {
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+         if (r->filename[strlen(r->filename) - 1] != '/') {
+             r->filename = apr_pstrcat(r->pool, r->filename, "/", NULL);
+         }
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 7f2ae93..756edca 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -318,7 +318,7 @@ static int uldap_connection_init(request_rec *r,
+         else {
+             ldc->reason = result->reason;
+         }
+-        return(result->rc);
++        return(result->rc ? result->rc : LDAP_OTHER);
+     }
+ 
+     /* always default to LDAP V3 */
+diff --git a/modules/ldap/util_ldap_cache_mgr.c b/modules/ldap/util_ldap_cache_mgr.c
+index 0e17f95..3e3506b 100644
+--- a/modules/ldap/util_ldap_cache_mgr.c
++++ b/modules/ldap/util_ldap_cache_mgr.c
+@@ -931,7 +931,7 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+                              "<td><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Last Bind</b></font></td>"
+                              "</tr>\n", r
+                             );
+-                    if (n) {
++                    if (n && n->search_cache) {
+                         for (i=0; i < n->search_cache->size; ++i) {
+                             for (p = n->search_cache->nodes[i]; p != NULL; p = p->next) {
+ 
+@@ -952,7 +952,7 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+                              "<td><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Result</b></font></td>"
+                              "</tr>\n", r
+                             );
+-                    if (n) {
++                    if (n && n->compare_cache) {
+                         for (i=0; i < n->compare_cache->size; ++i) {
+                             for (p = n->compare_cache->nodes[i]; p != NULL; p = p->next) {
+ 
+@@ -970,7 +970,7 @@ char *util_ald_cache_display(request_rec *r, util_ldap_state_t *st)
+                              "<td><font size='-1' face='Arial,Helvetica' color='#ffffff'><b>Actual DN</b></font></td>"
+                              "</tr>\n", r
+                             );
+-                    if (n) {
++                    if (n && n->dn_compare_cache) {
+                         for (i=0; i < n->dn_compare_cache->size; ++i) {
+                             for (p = n->dn_compare_cache->nodes[i]; p != NULL; p = p->next) {
+ 
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 33e7401..8f23763 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -1755,7 +1755,7 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
+     case DATE:
+     case BEDATE:
+     case LEDATE:
+-        apr_ctime(time_str, apr_time_from_sec(*(time_t *)&p->l));
++        apr_ctime(time_str, apr_time_from_sec((time_t)p->l));
+         pp = time_str;
+         (void) magic_rsl_printf(r, m->desc, pp);
+         return;
+diff --git a/modules/metadata/mod_setenvif.c b/modules/metadata/mod_setenvif.c
+index 3f06ddf..00b2fc3 100644
+--- a/modules/metadata/mod_setenvif.c
++++ b/modules/metadata/mod_setenvif.c
+@@ -232,6 +232,9 @@ static const char *non_regex_pattern(apr_pool_t *p, const char *s)
+         }
+         src++;
+     }
++    if (in_escape) {
++        return NULL;
++    }
+     if (!escapes_found) {
+         return s;
+     }
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index a11810c..f210d99 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -2039,13 +2039,15 @@ PROXY_DECLARE(void) ap_proxy_initialize_worker_share(proxy_server_conf *conf,
+         return;
+     }
+     if (worker->route) {
+-        strcpy(worker->s->route, worker->route);
++        apr_cpystrn(worker->s->route, worker->route,
++                    sizeof(worker->s->route));
+     }
+     else {
+         *worker->s->route = '\0';
+     }
+     if (worker->redirect) {
+-        strcpy(worker->s->redirect, worker->redirect);
++        apr_cpystrn(worker->s->redirect, worker->redirect,
++                    sizeof(worker->s->redirect));
+     }
+     else {
+         *worker->s->redirect = '\0';
+@@ -2144,6 +2146,9 @@ PROXY_DECLARE(int) ap_proxy_retry_worker(const char *proxy_function,
+                                          proxy_worker *worker,
+                                          server_rec *s)
+ {
++    if (!worker || !worker->s) {
++        return DECLINED;
++    }
+     if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR) {
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                     "proxy: %s: retrying the worker for (%s)",
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 19a2a35..58666f4 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -1161,11 +1161,12 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+             if (!get_worker(&have_idle_worker)) {
+                 rc = apr_thread_mutex_lock(timeout_mutex);
+                 if (rc != APR_SUCCESS) {
++                    apr_pool_t *pool = cs->p;
+                     ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
+                                  "event_loop: could not relock timeout list");
+                     ap_lingering_close(cs->c);
+-                    apr_pool_clear(cs->p);
+-                    ap_push_pool(worker_queue_info, cs->p);
++                    apr_pool_clear(pool);
++                    ap_push_pool(worker_queue_info, pool);
+                     signal_threads(ST_GRACEFUL);
+                     goto listener_shutdown;
+                 }
+diff --git a/server/mpm/experimental/event/pod.c b/server/mpm/experimental/event/pod.c
+index 5a9999f..86abc83 100644
+--- a/server/mpm/experimental/event/pod.c
++++ b/server/mpm/experimental/event/pod.c
+@@ -50,7 +50,10 @@ AP_DECLARE(int) ap_mpm_pod_check(ap_pod_t * pod)
+     /* we need to surface EINTR so we'll have to grab the
+      * native file descriptor and do the OS read() ourselves
+      */
+-    apr_os_file_get(&fd, pod->pod_in);
++    if (!pod || !pod->pod_in ||
++        apr_os_file_get(&fd, pod->pod_in) != APR_SUCCESS) {
++        return AP_NORESTART;
++    }
+     rc = read(fd, &c, 1);
+     if (rc == 1) {
+         switch (c) {
+diff --git a/server/mpm/worker/pod.c b/server/mpm/worker/pod.c
+index 77ad1c9..1e690fc 100644
+--- a/server/mpm/worker/pod.c
++++ b/server/mpm/worker/pod.c
+@@ -50,7 +50,10 @@ AP_DECLARE(int) ap_mpm_pod_check(ap_pod_t *pod)
+     /* we need to surface EINTR so we'll have to grab the
+      * native file descriptor and do the OS read() ourselves
+      */
+-    apr_os_file_get(&fd, pod->pod_in);
++    if (!pod || !pod->pod_in ||
++        apr_os_file_get(&fd, pod->pod_in) != APR_SUCCESS) {
++        return AP_NORESTART;
++    }
+     rc = read(fd, &c, 1);
+     if (rc == 1) {
+         switch(c) {
+diff --git a/server/util_filter.c b/server/util_filter.c
+index 68e11f9..accdab3 100644
+--- a/server/util_filter.c
++++ b/server/util_filter.c
+@@ -455,6 +455,10 @@ static void remove_any_filter(ap_filter_t *f, ap_filter_t **r_filt, ap_filter_t
+     if (p_filt && *p_filt == f)
+         *p_filt = (*p_filt)->next;
+ 
++    if (!*curr) {
++        return;
++    }
++
+     if (*curr == f) {
+         *curr = (*curr)->next;
+         return;
+@@ -471,6 +475,9 @@ static void remove_any_filter(ap_filter_t *f, ap_filter_t **r_filt, ap_filter_t
+ 
+ AP_DECLARE(void) ap_remove_input_filter(ap_filter_t *f)
+ {
++    if (!f) {
++        return;
++    }
+     remove_any_filter(f, f->r ? &f->r->input_filters : NULL,
+                       f->r ? &f->r->proto_input_filters : NULL,
+                       &f->c->input_filters);
+@@ -478,6 +485,9 @@ AP_DECLARE(void) ap_remove_input_filter(ap_filter_t *f)
+ 
+ AP_DECLARE(void) ap_remove_output_filter(ap_filter_t *f)
+ {
++    if (!f) {
++        return;
++    }
+     remove_any_filter(f, f->r ? &f->r->output_filters : NULL,
+                       f->r ? &f->r->proto_output_filters : NULL,
+                       &f->c->output_filters);
+diff --git a/support/ab.c b/support/ab.c
+index 4bfac19..ceb7e49 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -1161,19 +1161,19 @@ static void output_html_results(void)
+     if (timetaken) {
+         printf("<tr %s><th colspan=2 %s>Requests per second:</th>"
+            "<td colspan=2 %s>%.2f</td></tr>\n",
+-           trstring, tdstring, tdstring, (double) done * 1000 / timetaken);
++           trstring, tdstring, tdstring, (double) done / timetaken);
+         printf("<tr %s><th colspan=2 %s>Transfer rate:</th>"
+            "<td colspan=2 %s>%.2f kb/s received</td></tr>\n",
+-           trstring, tdstring, tdstring, (double) totalread / timetaken);
++           trstring, tdstring, tdstring, (double) totalread / 1024 / timetaken);
+         if (posting > 0) {
+             printf("<tr %s><td colspan=2 %s>&nbsp;</td>"
+                "<td colspan=2 %s>%.2f kb/s sent</td></tr>\n",
+                trstring, tdstring, tdstring,
+-               (double) totalposted / timetaken);
++               (double) totalposted / 1024 / timetaken);
+             printf("<tr %s><td colspan=2 %s>&nbsp;</td>"
+                "<td colspan=2 %s>%.2f kb/s total</td></tr>\n",
+                trstring, tdstring, tdstring,
+-               (double) (totalread + totalposted) / timetaken);
++               (double) (totalread + totalposted) / 1024 / timetaken);
+         }
+     }
+     {
+@@ -2440,10 +2440,11 @@ int main(int argc, const char * const argv[])
+             case 'X':
+                 {
+                     char *p;
++                    char *proxy_arg = apr_pstrdup(cntxt, optarg);
+                     /*
+                      * assume proxy-name[:port]
+                      */
+-                    if ((p = strchr(optarg, ':'))) {
++                    if ((p = strchr(proxy_arg, ':'))) {
+                         char *end;
+                         long port;
+ 
+@@ -2457,7 +2458,7 @@ int main(int argc, const char * const argv[])
+                         }
+                         proxyport = (apr_port_t)port;
+                     }
+-                    apr_cpystrn(proxyhost, optarg, sizeof(proxyhost));
++                    apr_cpystrn(proxyhost, proxy_arg, sizeof(proxyhost));
+                     isproxy = 1;
+                 }
+                 break;
+diff --git a/support/htdbm.c b/support/htdbm.c
+index a1eed01..139946e 100644
+--- a/support/htdbm.c
++++ b/support/htdbm.c
+@@ -226,6 +226,7 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
+ {
+     apr_datum_t key, val;
+     char *rec, *cmnt;
++    apr_size_t rec_len;
+     apr_status_t rv = APR_ENOENT;
+ 
+     key.dptr = htdbm->username;
+@@ -236,12 +237,13 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
+         goto cleanup;
+     rec = apr_pstrndup(htdbm->pool, val.dptr, val.dsize);
+     apr_dbm_freedatum(htdbm->dbm, val);
++    rec_len = strlen(rec);
+     cmnt = strchr(rec, ':');
+     if (cmnt) {
+         *cmnt = '\0';
+     }
+     rv = apr_password_validate(htdbm->userpass, rec);
+-    secure_zero(rec, strlen(rec));
++    secure_zero(rec, rec_len);
+ 
+ cleanup:
+     if (htdbm->userpass) {
