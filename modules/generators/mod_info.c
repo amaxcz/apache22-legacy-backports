@@ -115,9 +115,8 @@ static void mod_info_indent(request_rec * r, int nest,
     if (thisfn == NULL)
         thisfn = "*UNKNOWN*";
     if (prevfn == NULL || 0 != strcmp(prevfn, thisfn)) {
-        thisfn = ap_escape_html(r->pool, thisfn);
         ap_rprintf(r, "<dd><tt><strong>In file: %s</strong></tt></dd>\n",
-                   thisfn);
+                   ap_escape_html(r->pool, thisfn));
         ap_set_module_config(r->request_config, &info_module,
                              (void *) thisfn);
     }
