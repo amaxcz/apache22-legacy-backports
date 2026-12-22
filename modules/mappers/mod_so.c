@@ -285,8 +285,6 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
     }
     modp = (module*) modsym;
     modp->dynamic_load_handle = (apr_dso_handle_t *)modhandle;
-    modi->modp = modp;
-
     /*
      * Make sure the found module structure is really a module structure
      *

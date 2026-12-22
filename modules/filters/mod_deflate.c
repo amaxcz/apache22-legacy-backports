@@ -1935,7 +1935,7 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
                 if (header_bucket == NULL) {
                     return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
                 }
-                APR_BRIGADE_INSERT_BEFORE(e, header_bucket);
+                APR_BUCKET_INSERT_BEFORE(e, header_bucket);
                 if (current_header_bytes < len &&
                     apr_bucket_split(e, current_header_bytes) != APR_SUCCESS) {
                     return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
