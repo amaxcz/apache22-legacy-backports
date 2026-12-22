@@ -214,3 +214,4 @@ hardening-audit-1207-support-file-assumptions.patch
 hardening-audit-2325-core-guards.patch
 hardening-audit-2325-ldap-alias-ssl.patch
 hardening-audit-2325-status-and-asis.patch
+hardening-audit-2325-null-handlers.patch
