@@ -1072,6 +1072,12 @@ DAV_DECLARE_NONSTD(void) dav_prop_exec(dav_prop_ctx *ctx)
     }
 
   error:
+    /* A failed live-property update may not have produced rollback state. */
+    if (err != NULL && ctx->is_liveprop &&
+        ctx->rollback->liveprop == NULL) {
+        ctx->rollback = NULL;
+    }
+
     /* push a more specific error here */
     if (err != NULL) {
         /*
