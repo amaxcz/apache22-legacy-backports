@@ -764,7 +764,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                 apr_bucket_file *a = e->data;
                 fd++;
                 file = a->fd;
-                if (a->start != 0 || a->length != (apr_off_t)mobj->m_len) {
+                if (e->start != 0 || e->length != mobj->m_len) {
                     file_supported = 0;
                 }
             }
