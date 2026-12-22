@@ -883,6 +883,9 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
         }
     }
 
+    if (ptrans) {
+        apr_pool_destroy(ptrans);
+    }
     ap_close_listeners();
     ap_queue_term(worker_queue);
     apr_atomic_xchg32(&dying, 1);
@@ -991,6 +994,10 @@ worker_pop:
 
     ap_update_child_status_from_indexes(process_slot, thread_slot,
         (apr_atomic_cas32(&dying, 0, 0)) ? SERVER_DEAD : SERVER_GRACEFUL, (request_rec *) NULL);
+
+    if (last_ptrans) {
+        apr_pool_destroy(last_ptrans);
+    }
 
     apr_thread_exit(thd, APR_SUCCESS);
     return NULL;

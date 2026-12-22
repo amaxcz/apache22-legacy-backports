@@ -301,7 +301,7 @@ apr_status_t ap_reopen_scoreboard(apr_pool_t *p, apr_shm_t **shm, int detached)
         return APR_EINVAL;
     }
     /* everything will be cleared shortly */
-    if (*shm) {
+    if (shm && *shm) {
         *shm = ap_scoreboard_shm;
     }
 #endif
@@ -350,7 +350,11 @@ int ap_create_scoreboard(apr_pool_t *p, ap_scoreboard_e sb_type)
         return OK;
     }
 
-    ap_calc_scoreboard_size();
+    if (ap_calc_scoreboard_size() <= 0) {
+        ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
+                     "scoreboard size exceeds supported limits");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 #if APR_HAS_SHARED_MEMORY
     if (sb_type == SB_SHARED) {
         void *sb_shared;
