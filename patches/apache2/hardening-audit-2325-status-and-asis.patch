@@ -1,0 +1,77 @@
+diff --git a/modules/generators/mod_asis.c b/modules/generators/mod_asis.c
+index 1ed2f67..d3df4ab 100644
+--- a/modules/generators/mod_asis.c
++++ b/modules/generators/mod_asis.c
+@@ -33,6 +33,7 @@ static int asis_handler(request_rec *r)
+     conn_rec *c = r->connection;
+     apr_file_t *f = NULL;
+     apr_status_t rv;
++    int header_status;
+     const char *location;
+ 
+     if(strcmp(r->handler,ASIS_MAGIC_TYPE) && strcmp(r->handler,"send-as-is"))
+@@ -54,7 +55,11 @@ static int asis_handler(request_rec *r)
+         return HTTP_FORBIDDEN;
+     }
+ 
+-    ap_scan_script_header_err(r, f, NULL);
++    header_status = ap_scan_script_header_err(r, f, NULL);
++    if (header_status != OK) {
++        apr_file_close(f);
++        return header_status;
++    }
+     location = apr_table_get(r->headers_out, "Location");
+ 
+     if (location && location[0] == '/' &&
+@@ -88,6 +93,10 @@ static int asis_handler(request_rec *r)
+             apr_file_close(f);
+             return HTTP_INTERNAL_SERVER_ERROR;
+         }
++        if (pos < 0 || pos > r->finfo.size) {
++            apr_file_close(f);
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
+ 
+         bb = apr_brigade_create(r->pool, c->bucket_alloc);
+ #if APR_HAS_LARGE_FILES
+@@ -101,7 +110,11 @@ static int asis_handler(request_rec *r)
+                                        r->pool, c->bucket_alloc);
+             while (fsize > AP_MAX_SENDFILE) {
+                 APR_BRIGADE_INSERT_TAIL(bb, b);
+-                apr_bucket_copy(b, &b);
++                if (apr_bucket_copy(b, &b) != APR_SUCCESS) {
++                    apr_brigade_destroy(bb);
++                    apr_file_close(f);
++                    return HTTP_INTERNAL_SERVER_ERROR;
++                }
+                 b->start += AP_MAX_SENDFILE;
+                 fsize -= AP_MAX_SENDFILE;
+             }
+diff --git a/modules/metadata/mod_cern_meta.c b/modules/metadata/mod_cern_meta.c
+index 09d5b77..1366f41 100644
+--- a/modules/metadata/mod_cern_meta.c
++++ b/modules/metadata/mod_cern_meta.c
+@@ -261,7 +261,8 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
+         else if (!strcasecmp(w, "Status")) {
+             char *end;
+             apr_int64_t status;
+-            if (strpbrk(l, "\r\n") != NULL) {
++            if (strpbrk(l, "\r\n") != NULL ||
++                *ap_scan_http_field_content(l) != '\0') {
+                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                               "invalid Status value in meta file: %s", r->filename);
+                 return HTTP_INTERNAL_SERVER_ERROR;
+diff --git a/server/util_script.c b/server/util_script.c
+index 482f148..9711f75 100644
+--- a/server/util_script.c
++++ b/server/util_script.c
+@@ -612,7 +612,8 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
+         else if (!strcasecmp(w, "Status")) {
+             char *end;
+             apr_int64_t parsed_status;
+-            if (strpbrk(l, "\r\n") != NULL) {
++            if (strpbrk(l, "\r\n") != NULL ||
++                *ap_scan_http_field_content(l) != '\0') {
+                 return HTTP_INTERNAL_SERVER_ERROR;
+             }
+             errno = 0;
