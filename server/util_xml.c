@@ -70,6 +70,7 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
         {
             const char *data;
             apr_size_t len;
+            apr_size_t chunk;
 
             if (APR_BUCKET_IS_EOS(bucket)) {
                 seen_eos = 1;
@@ -101,9 +102,17 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
                 goto read_error;
             }
 
-            status = apr_xml_parser_feed(parser, data, len);
-            if (status) {
-                goto parser_error;
+            /* APR-util passes its size_t length to Expat as an int.  Feed
+             * bounded pieces even if an input filter returns a bucket larger
+             * than the requested READ_BLOCKSIZE. */
+            while (len) {
+                chunk = len > READ_BLOCKSIZE ? READ_BLOCKSIZE : len;
+                status = apr_xml_parser_feed(parser, data, chunk);
+                if (status) {
+                    goto parser_error;
+                }
+                data += chunk;
+                len -= chunk;
             }
         }
 

@@ -946,7 +946,9 @@ static int balancer_handler(request_rec *r)
         balancer = (proxy_balancer *)conf->balancers->elts;
         for (i = 0; i < conf->balancers->nelts; i++) {
             ap_rputs("    <httpd:balancer>\n", r);
-            ap_rvputs(r, "      <httpd:name>", balancer->name, "</httpd:name>\n", NULL);
+            ap_rvputs(r, "      <httpd:name>",
+                      ap_escape_html(r->pool, balancer->name),
+                      "</httpd:name>\n", NULL);
             ap_rputs("      <httpd:workers>\n", r);
             worker = (proxy_worker *)balancer->workers->elts;
             for (n = 0; n < balancer->workers->nelts; n++) {
@@ -959,9 +961,11 @@ static int balancer_handler(request_rec *r)
                     return HTTP_SERVICE_UNAVAILABLE;
                 }
                 ap_rputs("        <httpd:worker>\n", r);
-                ap_rvputs(r, "          <httpd:scheme>", worker->scheme,
+                ap_rvputs(r, "          <httpd:scheme>",
+                          ap_escape_html(r->pool, worker->scheme),
                           "</httpd:scheme>\n", NULL);
-                ap_rvputs(r, "          <httpd:hostname>", worker->hostname,
+                ap_rvputs(r, "          <httpd:hostname>",
+                          ap_escape_html(r->pool, worker->hostname),
                           "</httpd:hostname>\n", NULL);
                ap_rprintf(r, "          <httpd:loadfactor>%d</httpd:loadfactor>\n",
                           factor);
@@ -990,12 +994,14 @@ static int balancer_handler(request_rec *r)
         for (i = 0; i < conf->balancers->nelts; i++) {
 
             ap_rputs("<hr />\n<h3>LoadBalancer Status for ", r);
-            ap_rvputs(r, balancer->name, "</h3>\n\n", NULL);
+            ap_rvputs(r, ap_escape_html(r->pool, balancer->name),
+                      "</h3>\n\n", NULL);
             ap_rputs("\n\n<table border=\"0\" style=\"text-align: left;\"><tr>"
                 "<th>StickySession</th><th>Timeout</th><th>FailoverAttempts</th><th>Method</th>"
                 "</tr>\n<tr>", r);
             if (balancer->sticky) {
-                ap_rvputs(r, "<td>", balancer->sticky, NULL);
+                ap_rvputs(r, "<td>",
+                          ap_escape_html(r->pool, balancer->sticky), NULL);
             }
             else {
                 ap_rputs("<td> - ", r);
@@ -1004,7 +1010,7 @@ static int balancer_handler(request_rec *r)
                 apr_time_sec(balancer->timeout));
             ap_rprintf(r, "<td>%d</td>\n", balancer->max_attempts);
             ap_rprintf(r, "<td>%s</td>\n",
-                       balancer->lbmethod->name);
+                       ap_escape_html(r->pool, balancer->lbmethod->name));
             ap_rputs("</table>\n<br />", r);
             ap_rputs("\n\n<table border=\"0\" style=\"text-align: left;\"><tr>"
                 "<th>Worker URL</th>"
@@ -1033,12 +1039,18 @@ static int balancer_handler(request_rec *r)
                     return HTTP_SERVICE_UNAVAILABLE;
                 }
                 ap_rvputs(r, "<tr>\n<td><a href=\"",
-                          ap_escape_uri(r->pool, r->uri), "?b=",
-                          balancer->name + sizeof("balancer://") - 1, "&w=",
-                          ap_escape_uri(r->pool, worker->name),
-                          "&nonce=", balancer_nonce, 
+                          ap_escape_html(r->pool,
+                                         ap_escape_uri(r->pool, r->uri)), "?b=",
+                          ap_escape_html(r->pool,
+                                         ap_escape_uri(r->pool,
+                                                       balancer->name + sizeof("balancer://") - 1)),
+                          "&amp;w=",
+                          ap_escape_html(r->pool,
+                                         ap_escape_uri(r->pool, worker->name)),
+                          "&amp;nonce=", balancer_nonce,
                           "\">", NULL);
-                ap_rvputs(r, worker->name, "</a></td>", NULL);
+                ap_rvputs(r, ap_escape_html(r->pool, worker->name),
+                          "</a></td>", NULL);
                 ap_rvputs(r, "<td>", ap_escape_html(r->pool, route),
                           NULL);
                 ap_rvputs(r, "</td><td>",
@@ -1087,9 +1099,12 @@ static int balancer_handler(request_rec *r)
                 return HTTP_SERVICE_UNAVAILABLE;
             }
             ap_rputs("<h3>Edit worker settings for ", r);
-            ap_rvputs(r, wsel->name, "</h3>\n", NULL);
+            ap_rvputs(r, ap_escape_html(r->pool, wsel->name),
+                      "</h3>\n", NULL);
             ap_rvputs(r, "<form method=\"GET\" action=\"", NULL);
-            ap_rvputs(r, ap_escape_uri(r->pool, r->uri), "\">\n<dl>", NULL);
+            ap_rvputs(r, ap_escape_html(r->pool,
+                                       ap_escape_uri(r->pool, r->uri)),
+                      "\">\n<dl>", NULL);
             ap_rputs("<table><tr><td>Load factor:</td><td><input name=\"lf\" type=text ", r);
             ap_rprintf(r, "value=\"%d\"></td></tr>\n", factor);
             ap_rputs("<tr><td>LB Set:</td><td><input name=\"ls\" type=text ", r);
@@ -1111,9 +1126,14 @@ static int balancer_handler(request_rec *r)
             ap_rputs("></td></tr>\n", r);
             ap_rputs("<tr><td colspan=2><input type=submit value=\"Submit\"></td></tr>\n", r);
             ap_rvputs(r, "</table>\n<input type=hidden name=\"w\" ",  NULL);
-            ap_rvputs(r, "value=\"", ap_escape_uri(r->pool, wsel->name), "\">\n", NULL);
+            ap_rvputs(r, "value=\"",
+                      ap_escape_html(r->pool,
+                                     ap_escape_uri(r->pool, wsel->name)),
+                      "\">\n", NULL);
             ap_rvputs(r, "<input type=hidden name=\"b\" ", NULL);
-            ap_rvputs(r, "value=\"", bsel->name + sizeof("balancer://") - 1,
+            ap_rvputs(r, "value=\"",
+                      ap_escape_html(r->pool,
+                                     bsel->name + sizeof("balancer://") - 1),
                       "\">\n", NULL);
             ap_rvputs(r, "<input type=hidden name=\"nonce\" value=\"", 
                       balancer_nonce, "\">\n", NULL);

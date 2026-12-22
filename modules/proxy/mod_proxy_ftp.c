@@ -306,6 +306,7 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
 
 typedef struct {
     apr_bucket_brigade *in;
+    apr_bucket_brigade *out;
     ap_regex_t *ls_regex;
     char buffer[MAX_STRING_LEN];
     int firstfile;
@@ -325,7 +326,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
     request_rec *r = f->r;
     conn_rec *c = r->connection;
     apr_pool_t *p = r->pool;
-    apr_bucket_brigade *out = apr_brigade_create(p, c->bucket_alloc);
+    apr_bucket_brigade *out;
     apr_status_t rv;
     apr_size_t line_len;
 
@@ -340,6 +341,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
     if (!ctx) {
         f->ctx = ctx = apr_pcalloc(p, sizeof(*ctx));
         ctx->in = apr_brigade_create(p, c->bucket_alloc);
+        ctx->out = apr_brigade_create(p, c->bucket_alloc);
         ctx->firstfile = 1;
         ctx->searchidx = 0;
         ctx->buffer[0] = 0;
@@ -349,6 +351,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
             return APR_ENOMEM;
         }
     }
+    out = ctx->out;
 
     /* combine the stored and the new */
     APR_BRIGADE_CONCAT(ctx->in, in);
@@ -641,7 +644,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
             return rv;
         }
-        apr_brigade_destroy(out);
+        apr_brigade_cleanup(out);
     }
 
     return APR_SUCCESS;
