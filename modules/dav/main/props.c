@@ -1053,12 +1053,8 @@ DAV_DECLARE_NONSTD(void) dav_prop_exec(dav_prop_ctx *ctx)
             err = (*propdb->db_hooks->store)(propdb->db, &name, ctx->prop,
                                              propdb->mapping);
 
-            /*
-            ** If an error occurred, then assume that we didn't change the
-            ** value. Remove the rollback item so that we don't try to set
-            ** its value during the rollback.
-            */
-            /* ### euh... where is the removal? */
+            /* Keep the old value snapshot on error: store() may have
+             * changed the database before reporting failure. */
         }
         else if (ctx->operation == DAV_PROP_OP_DELETE) {
 
