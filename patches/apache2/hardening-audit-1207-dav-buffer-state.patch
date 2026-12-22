@@ -1,0 +1,30 @@
+From 5ad35b74b1b08053a4c887767dd8a55d94d1680d Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 16:37:33 +0100
+Subject: [PATCH] fix: reject invalid DAV buffer state
+
+---
+ modules/dav/main/util.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index 1c3d5a7..6b7368e 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -88,9 +88,12 @@ static int dav_check_bufsize_checked(apr_pool_t *p, dav_buffer *pbuf,
+         return 0;
+     }
+     needed = pbuf->cur_len + extra_needed;
+-    if (needed <= pbuf->alloc_len) {
++    if (pbuf->buf != NULL && needed <= pbuf->alloc_len) {
+         return 1;
+     }
++    if (pbuf->buf == NULL && pbuf->alloc_len != 0) {
++        return 0;
++    }
+     if (extra_needed > APR_SIZE_MAX - DAV_BUFFER_PAD
+         || pbuf->alloc_len > APR_SIZE_MAX - extra_needed - DAV_BUFFER_PAD) {
+         return 0;
+-- 
+2.39.5 (Apple Git-154)
+

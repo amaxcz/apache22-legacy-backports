@@ -206,3 +206,4 @@ hardening-audit-1207-follow-up.patch
 hardening-audit-1207-build-compat.patch
 hardening-audit-1207-cache-lock-serialization.patch
 hardening-audit-1207-residual-fixes.patch
+hardening-audit-1207-dav-buffer-state.patch
