@@ -278,7 +278,7 @@ static apr_status_t cleanup_cache_mem(void *sconfv)
         return APR_SUCCESS;
     }
 
-    if (sconf->lock && apr_thread_mutex_lock(sconf->lock) != APR_SUCCESS) {
+    if (co->lock && apr_thread_mutex_lock(co->lock) != APR_SUCCESS) {
         return APR_EGENERAL;
     }
     obj = cache_pop(co->cache_cache);
@@ -292,9 +292,10 @@ static apr_status_t cleanup_cache_mem(void *sconfv)
 
     /* Cache is empty, free the cache table */
     cache_free(co->cache_cache);
+    co->cache_cache = NULL;
 
-    if (sconf->lock) {
-        apr_thread_mutex_unlock(sconf->lock);
+    if (co->lock) {
+        apr_thread_mutex_unlock(co->lock);
     }
     return APR_SUCCESS;
 }
@@ -745,6 +746,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
         apr_file_t *file = NULL;
         int fd = 0;
         int other = 0;
+        int file_supported = 1;
 
         /* We can cache an open file descriptor if:
          * - the brigade contains one and only one file_bucket &&
@@ -762,12 +764,15 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r, apr_bucket_bri
                 apr_bucket_file *a = e->data;
                 fd++;
                 file = a->fd;
+                if (a->start != 0 || a->length != (apr_off_t)mobj->m_len) {
+                    file_supported = 0;
+                }
             }
             else {
                 other++;
             }
         }
-        if (fd == 1 && !other && eos) {
+        if (fd == 1 && !other && eos && file_supported) {
             apr_file_t *tmpfile;
             const char *name;
             /* Open a new XTHREAD handle to the file */

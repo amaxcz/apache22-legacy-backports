@@ -477,6 +477,7 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
             return DECLINED;
         }
         apr_file_close(dobj->hfd);
+        dobj->hfd = NULL;
 
         nkey = regen_key(r->pool, r->headers_in, varray, key);
 

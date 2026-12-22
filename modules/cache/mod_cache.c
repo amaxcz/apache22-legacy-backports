@@ -817,7 +817,10 @@ static int cache_save_filter(ap_filter_t *f, apr_bucket_brigade *in)
      */
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "cache: Removing CACHE_REMOVE_URL filter.");
-    ap_remove_output_filter(cache->remove_url_filter);
+    if (cache->remove_url_filter) {
+        ap_remove_output_filter(cache->remove_url_filter);
+        cache->remove_url_filter = NULL;
+    }
 
     /*
      * We now want to update the cache file header information with

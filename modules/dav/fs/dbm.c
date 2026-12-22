@@ -336,8 +336,17 @@ static apr_datum_t dav_build_key(dav_db *db, const dav_prop_name *name)
         l_ns = apr_snprintf(nsbuf, sizeof(nsbuf), "%ld", ns_id - 1);
     }
 
+    if (l_name > APR_SIZE_MAX - 2 ||
+        l_ns > APR_SIZE_MAX - l_name - 2) {
+        return key;
+    }
+
     /* assemble: #:name */
     dav_set_bufsize(db->pool, &db->wb_key, l_ns + 1 + l_name + 1);
+    if (!db->wb_key.buf ||
+        db->wb_key.cur_len != l_ns + 1 + l_name + 1) {
+        return key;
+    }
     memcpy(db->wb_key.buf, nsbuf, l_ns);
     db->wb_key.buf[l_ns] = ':';
     memcpy(&db->wb_key.buf[l_ns + 1], name->name, l_name + 1);
@@ -447,6 +456,12 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
 
         /* initialize a new metadata structure */
         dav_set_bufsize(pool, &db->ns_table, sizeof(m));
+        if (!db->ns_table.buf || db->ns_table.cur_len != sizeof(m)) {
+            dav_dbm_close(db);
+            return dav_new_error(pool, HTTP_INTERNAL_SERVER_ERROR,
+                                 DAV_ERR_PROP_OPENING,
+                                 "Could not allocate property namespace table.");
+        }
         memcpy(db->ns_table.buf, &m, sizeof(m));
     }
     else {
@@ -458,7 +473,14 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
             goto invalid_namespaces;
         }
 
+        if (value.dsize < sizeof(m)) {
+            dav_dbm_freedatum(db, value);
+            goto invalid_namespaces;
+        }
         dav_set_bufsize(pool, &db->ns_table, value.dsize);
+        if (!db->ns_table.buf || db->ns_table.cur_len != value.dsize) {
+            goto invalid_namespaces;
+        }
         memcpy(db->ns_table.buf, value.dptr, value.dsize);
 
         memcpy(&m, value.dptr, sizeof(m));
@@ -581,6 +603,12 @@ static dav_error * dav_propdb_output_value(dav_db *db,
     apr_datum_t value;
     dav_error *err;
 
+    if (!key.dptr) {
+        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
+                             DAV_ERR_PROP_OPENING,
+                             "Could not create property database key.");
+    }
+
     if ((err = dav_dbm_fetch(db, key, &value)) != NULL)
         return err;
     if (value.dptr == NULL) {
@@ -673,6 +701,12 @@ static dav_error * dav_propdb_store(dav_db *db, const dav_prop_name *name,
     apr_datum_t key = dav_build_key(db, name);
     apr_datum_t value;
 
+    if (!key.dptr) {
+        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
+                             DAV_ERR_PROP_OPENING,
+                             "Could not create property database key.");
+    }
+
     /* Note: mapping->ns_map was set up in dav_propdb_map_namespaces() */
 
     /* ### use a db- subpool for these values? clear on exit? */
@@ -693,12 +727,20 @@ static dav_error * dav_propdb_store(dav_db *db, const dav_prop_name *name,
 static dav_error * dav_propdb_remove(dav_db *db, const dav_prop_name *name)
 {
     apr_datum_t key = dav_build_key(db, name);
+    if (!key.dptr) {
+        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
+                             DAV_ERR_PROP_OPENING,
+                             "Could not create property database key.");
+    }
     return dav_dbm_delete(db, key);
 }
 
 static int dav_propdb_exists(dav_db *db, const dav_prop_name *name)
 {
     apr_datum_t key = dav_build_key(db, name);
+    if (!key.dptr) {
+        return 0;
+    }
     return dav_dbm_exists(db, key);
 }
 
@@ -817,6 +859,11 @@ static dav_error * dav_propdb_get_rollback(dav_db *db,
     dav_error *err;
 
     key = dav_build_key(db, name);
+    if (!key.dptr) {
+        return dav_new_error(db->pool, HTTP_INTERNAL_SERVER_ERROR,
+                             DAV_ERR_PROP_OPENING,
+                             "Could not create property database key.");
+    }
     rb->key.dptr = apr_pstrdup(db->pool, key.dptr);
     rb->key.dsize = key.dsize;
 

@@ -217,6 +217,7 @@ DAV_DECLARE(dav_lookup_result) dav_lookup_uri(const char *uri,
 {
     dav_lookup_result result = { 0 };
     const char *scheme;
+    const char *dest_scheme;
     apr_port_t port;
     apr_uri_t comp;
     char *new_file;
@@ -260,15 +261,19 @@ DAV_DECLARE(dav_lookup_result) dav_lookup_uri(const char *uri,
         if (scheme == NULL)
             scheme = ap_http_scheme(r);
 
+        /* A network-path reference may include a port without a scheme.
+         * Interpret it with the current request scheme before comparing. */
+        dest_scheme = comp.scheme ? comp.scheme : scheme;
+
         /* insert a port if the URI did not contain one */
         if (comp.port == 0)
-            comp.port = apr_uri_port_of_scheme(comp.scheme);
+            comp.port = apr_uri_port_of_scheme(dest_scheme);
 
         /* now, verify that the URI uses the same scheme as the current.
            request. the port must match our port.
         */
         port = r->connection->local_addr->port;
-        if (strcasecmp(comp.scheme, scheme) != 0
+        if (strcasecmp(dest_scheme, scheme) != 0
 #ifdef APACHE_PORT_HANDLING_IS_BUSTED
             || comp.port != port
 #endif
@@ -279,7 +284,7 @@ DAV_DECLARE(dav_lookup_result) dav_lookup_uri(const char *uri,
                                            "different scheme or port "
                                            "(%s://hostname:%d)" APR_EOL_STR
                                            "(want: %s://hostname:%d)",
-                                           comp.scheme ? comp.scheme : scheme,
+                                           dest_scheme,
                                            comp.port ? comp.port : port,
                                            scheme, port);
             return result;
