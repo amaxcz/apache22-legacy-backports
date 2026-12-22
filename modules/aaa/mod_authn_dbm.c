@@ -119,11 +119,16 @@ static void authn_secure_zero(void *buffer, apr_size_t length)
     }
 }
 
+typedef struct {
+    char *secret;
+    apr_size_t length;
+} authn_secret_cleanup;
+
 static apr_status_t authn_secure_zero_cleanup(void *data)
 {
-    char *secret = data;
+    authn_secret_cleanup *cleanup = data;
 
-    authn_secure_zero(secret, strlen(secret));
+    authn_secure_zero(cleanup->secret, cleanup->length);
     return APR_SUCCESS;
 }
 
@@ -181,6 +186,7 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
     apr_status_t rv;
     char *dbm_hash;
     char *colon_hash;
+    authn_secret_cleanup *cleanup;
 
     if (!conf->pwfile) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -203,13 +209,21 @@ static authn_status get_dbm_realm_hash(request_rec *r, const char *user,
         return AUTH_USER_NOT_FOUND;
     }
 
+    cleanup = apr_palloc(r->pool, sizeof(*cleanup));
+    if (!cleanup) {
+        authn_secure_zero(dbm_hash, strlen(dbm_hash));
+        return AUTH_GENERAL_ERROR;
+    }
+    cleanup->secret = dbm_hash;
+    cleanup->length = strlen(dbm_hash);
+
     colon_hash = ap_strchr(dbm_hash, ':');
     if (colon_hash) {
         *colon_hash = '\0';
     }
 
     *rethash = dbm_hash;
-    apr_pool_cleanup_register(r->pool, dbm_hash,
+    apr_pool_cleanup_register(r->pool, cleanup,
                               authn_secure_zero_cleanup,
                               apr_pool_cleanup_null);
 

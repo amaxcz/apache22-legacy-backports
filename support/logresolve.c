@@ -422,7 +422,7 @@ int main (int argc, char *argv[])
         }
     }
     free(line);
-    if (ferror(stdin) || fflush(stdout) == EOF) {
+    if (ferror(stdin) || fflush(stdout) == EOF || ferror(stdout)) {
         return 1;
     }
     return 0;

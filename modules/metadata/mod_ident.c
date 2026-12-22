@@ -171,6 +171,7 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
     char buffer[RFC1413_MAXDATA + 1];
     char user[RFC1413_USERLEN + 1];     /* XXX */
     apr_size_t buflen;
+    int saw_newline = 0;
 
     sav_our_port = conn->local_addr->port;
     sav_rmt_port = conn->remote_addr->port;
@@ -207,11 +208,9 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
 
     i = 0;
     memset(buffer, '\0', sizeof(buffer));
-    /*
-     * Note that the strchr function below checks for \012 instead of '\n'
-     * this allows it to work on both ASCII and EBCDIC machines.
-     */
-    while((cp = strchr(buffer, '\012')) == NULL && i < sizeof(buffer) - 1) {
+    /* Check only received bytes.  A NUL before the line ending must not
+     * hide the remainder of an ident response from the string parser. */
+    while (!saw_newline && i < sizeof(buffer) - 1) {
         apr_size_t j = sizeof(buffer) - 1 - i;
         apr_status_t status;
         status = apr_socket_recv(sock, buffer+i, &j);
@@ -221,12 +220,20 @@ static apr_status_t rfc1413_query(apr_socket_t *sock, conn_rec *conn,
             return status;
         }
         else if (j > 0) {
+            if (memchr(buffer + i, '\0', j)) {
+                return APR_EINVAL;
+            }
+            saw_newline = memchr(buffer + i, '\012', j) != NULL;
             i+=j;
+            buffer[i] = '\0';
         }
         else if (status == APR_SUCCESS && j == 0) {
             /* Oops... we ran out of data before finding newline */
             return APR_EINVAL;
         }
+    }
+    if (!saw_newline) {
+        return APR_EINVAL;
     }
 
 /* RFC1413_USERLEN = 512 */

@@ -168,7 +168,78 @@ struct magic {
 
     /* NOTE: this string is suspected of overrunning - find it! */
     char desc[MAXDESC];        /* description */
+    int desc_arg;              /* type of the sole optional conversion */
 };
+
+#define MAGIC_DESC_NONE   0
+#define MAGIC_DESC_STRING 1
+#define MAGIC_DESC_INT    2
+#define MAGIC_DESC_UINT   3
+#define MAGIC_DESC_LONG   4
+#define MAGIC_DESC_ULONG  5
+
+/* A magic-file description may consume at most one argument.  Record its
+ * exact promoted type so the value passed to apr_vsnprintf matches the
+ * conversion supplied by the rule. */
+static int magic_desc_arg(const char *desc, int type)
+{
+    int arg = MAGIC_DESC_NONE;
+    int length;
+    char conversion;
+
+    while (*desc) {
+        if (*desc++ != '%') {
+            continue;
+        }
+        if (*desc == '%') {
+            ++desc;
+            continue;
+        }
+        if (arg != MAGIC_DESC_NONE) {
+            return -1;
+        }
+        while (*desc == '-' || *desc == '+' || *desc == ' '
+               || *desc == '#' || *desc == '0') {
+            ++desc;
+        }
+        while (*desc >= '0' && *desc <= '9') {
+            ++desc;
+        }
+        if (*desc == '.') {
+            ++desc;
+            while (*desc >= '0' && *desc <= '9') {
+                ++desc;
+            }
+        }
+        length = 0;
+        if (*desc == 'h' || *desc == 'l') {
+            length = *desc++;
+        }
+        conversion = *desc;
+        if (!conversion) {
+            return -1;
+        }
+        ++desc;
+        if (type == STRING || type == DATE || type == BEDATE
+            || type == LEDATE) {
+            if (length || conversion != 's') {
+                return -1;
+            }
+            arg = MAGIC_DESC_STRING;
+        }
+        else if (conversion == 'd' || conversion == 'i') {
+            arg = length == 'l' ? MAGIC_DESC_LONG : MAGIC_DESC_INT;
+        }
+        else if (conversion == 'u' || conversion == 'o'
+                 || conversion == 'x' || conversion == 'X') {
+            arg = length == 'l' ? MAGIC_DESC_ULONG : MAGIC_DESC_UINT;
+        }
+        else {
+            return -1;
+        }
+    }
+    return arg;
+}
 
 /*
  * data structures for tar file recognition
@@ -629,7 +700,7 @@ static char *rsl_strdup(request_rec *r, int start_frag, int start_pos, int len)
     /* loop through and collect the string */
     res_pos = 0;
     for (frag = req_dat->head, cur_frag = 0;
-         frag->next;
+         frag && frag->next;
          frag = frag->next, cur_frag++) {
         /* loop to the first fragment */
         if (cur_frag < start_frag)
@@ -1295,6 +1366,13 @@ static int parse(server_rec *serv, apr_pool_t *p, char *l, int lineno)
         m->nospflag = 0;
     strncpy(m->desc, l, sizeof(m->desc) - 1);
     m->desc[sizeof(m->desc) - 1] = '\0';
+    m->desc_arg = magic_desc_arg(m->desc, m->type);
+    if (m->desc_arg < 0) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, serv,
+                     MODNAME ": invalid description format on line %d",
+                     lineno);
+        return -1;
+    }
 
 #if MIME_MAGIC_DEBUG
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, serv,
@@ -1745,11 +1823,15 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
 
     case STRING:
         if (m->reln == '=') {
-            (void) magic_rsl_printf(r, m->desc, m->value.s);
+            pp = m->value.s;
         }
         else {
-            (void) magic_rsl_printf(r, m->desc, p->s);
+            pp = p->s;
         }
+        if (m->desc_arg == MAGIC_DESC_STRING)
+            (void) magic_rsl_printf(r, m->desc, pp);
+        else
+            (void) magic_rsl_printf(r, m->desc);
         return;
 
     case DATE:
@@ -1757,7 +1839,10 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
     case LEDATE:
         apr_ctime(time_str, apr_time_from_sec((time_t)p->l));
         pp = time_str;
-        (void) magic_rsl_printf(r, m->desc, pp);
+        if (m->desc_arg == MAGIC_DESC_STRING)
+            (void) magic_rsl_printf(r, m->desc, pp);
+        else
+            (void) magic_rsl_printf(r, m->desc);
         return;
     default:
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
@@ -1767,7 +1852,23 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
     }
 
     v = signextend(r->server, m, v) & m->mask;
-    (void) magic_rsl_printf(r, m->desc, (unsigned long) v);
+    switch (m->desc_arg) {
+    case MAGIC_DESC_INT:
+        (void) magic_rsl_printf(r, m->desc, (int) v);
+        break;
+    case MAGIC_DESC_UINT:
+        (void) magic_rsl_printf(r, m->desc, (unsigned int) v);
+        break;
+    case MAGIC_DESC_LONG:
+        (void) magic_rsl_printf(r, m->desc, (long) v);
+        break;
+    case MAGIC_DESC_ULONG:
+        (void) magic_rsl_printf(r, m->desc, v);
+        break;
+    default:
+        (void) magic_rsl_printf(r, m->desc);
+        break;
+    }
 }
 
 /*

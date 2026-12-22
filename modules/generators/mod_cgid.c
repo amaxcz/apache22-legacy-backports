@@ -767,7 +767,7 @@ static int cgid_server(void *data)
         request_rec *r;
         apr_procattr_t *procattr = NULL;
         apr_proc_t *procnew = NULL;
-        apr_file_t *inout;
+        apr_file_t *inout = NULL;
         cgid_req_t cgid_req;
         apr_status_t stat;
 
@@ -846,8 +846,20 @@ static int cgid_server(void *data)
             continue;
         }
 
-        apr_os_file_put(&r->server->error_log, &errfileno, 0, r->pool);
-        apr_os_file_put(&inout, &sd2, 0, r->pool);
+        rc = apr_os_file_put(&r->server->error_log, &errfileno, 0, r->pool);
+        if (rc != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, rc, main_server,
+                         "cgid: could not wrap the error log descriptor");
+            close(sd2);
+            continue;
+        }
+        rc = apr_os_file_put(&inout, &sd2, 0, r->pool);
+        if (rc != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, rc, main_server,
+                         "cgid: could not wrap the request socket");
+            close(sd2);
+            continue;
+        }
 
         if (cgid_req.req_type == SSI_REQ) {
             in_pipe  = APR_NO_PIPE;

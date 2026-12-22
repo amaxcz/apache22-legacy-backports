@@ -614,6 +614,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
         if (status != APR_SUCCESS) {
             ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                          "proxy: failed to determine request body length");
+            if (tmpfile) apr_file_close(tmpfile);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 
@@ -621,6 +622,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
             bytes > APR_INT64_MAX - bytes_spooled) {
             ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                          "proxy: request body length overflow");
+            if (tmpfile) apr_file_close(tmpfile);
             return HTTP_INTERNAL_SERVER_ERROR;
         }
 
@@ -635,6 +637,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                 if (status != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                                  "proxy: search for temporary directory failed");
+                    if (tmpfile) apr_file_close(tmpfile);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
                 status = apr_filepath_merge(&template, temp_dir,
@@ -643,6 +646,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                 if (status != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                                  "proxy: failed to create temporary file path");
+                    if (tmpfile) apr_file_close(tmpfile);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
                 status = apr_file_mktemp(&tmpfile, template, 0, p);
@@ -650,6 +654,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                                  "proxy: creation of temporary file in directory %s failed",
                                  temp_dir);
+                    if (tmpfile) apr_file_close(tmpfile);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
             }
@@ -663,6 +668,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                 if (status != APR_SUCCESS) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                                  "proxy: read of request body failed");
+                    apr_file_close(tmpfile);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
                 status = apr_file_write_full(tmpfile, data, bytes_read, &bytes_written);
@@ -675,6 +681,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                     ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                                  "proxy: write to temporary file %s failed",
                                  tmpfile_name);
+                    apr_file_close(tmpfile);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
                 AP_DEBUG_ASSERT(bytes_read == bytes_written);
@@ -682,6 +689,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                     (apr_uint64_t)APR_INT64_MAX - (apr_uint64_t)fsize) {
                     ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                                  "proxy: spooled request body length overflow");
+                    apr_file_close(tmpfile);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
                 fsize += bytes_written;
@@ -701,6 +709,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
              */
             status = ap_save_brigade(NULL, &body_brigade, &input_brigade, p);
             if (status != APR_SUCCESS) {
+                if (tmpfile) apr_file_close(tmpfile);
                 return HTTP_INTERNAL_SERVER_ERROR;
             }
 
@@ -717,6 +726,7 @@ static int spool_reqbody_cl(apr_pool_t *p,
                                 HUGE_STRING_LEN);
 
         if (status != APR_SUCCESS) {
+            if (tmpfile) apr_file_close(tmpfile);
             return status == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_BAD_REQUEST;
         }
     }
