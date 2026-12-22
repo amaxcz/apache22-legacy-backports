@@ -227,7 +227,7 @@ static int fixup_dir(request_rec *r)
         return HTTP_MOVED_PERMANENTLY;
     }
 
-    if (strcmp(r->handler, DIR_MAGIC_TYPE)) {
+    if (!r->handler || strcmp(r->handler, DIR_MAGIC_TYPE)) {
         return DECLINED;
     }
 

@@ -2321,7 +2321,7 @@ static int handle_autoindex(request_rec *r)
     autoindex_config_rec *d;
     int allow_opts;
 
-    if(strcmp(r->handler,DIR_MAGIC_TYPE)) {
+    if (!r->handler || strcmp(r->handler,DIR_MAGIC_TYPE)) {
         return DECLINED;
     }
 

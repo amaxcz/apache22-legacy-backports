@@ -807,7 +807,8 @@ static int cgi_handler(request_rec *r)
     cgi_exec_info_t e_info;
     conn_rec *c = r->connection;
 
-    if(strcmp(r->handler, CGI_MAGIC_TYPE) && strcmp(r->handler, "cgi-script"))
+    if (!r->handler ||
+        (strcmp(r->handler, CGI_MAGIC_TYPE) && strcmp(r->handler, "cgi-script")))
         return DECLINED;
 
     is_included = !strcmp(r->protocol, "INCLUDED");

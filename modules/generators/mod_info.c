@@ -615,7 +615,7 @@ static int display_info(request_rec * r)
     const command_rec *cmd = NULL;
     int comma = 0;
 
-    if (strcmp(r->handler, "server-info"))
+    if (!r->handler || strcmp(r->handler, "server-info"))
         return DECLINED;
 
     r->allowed |= (AP_METHOD_BIT << M_GET);

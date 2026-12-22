@@ -822,7 +822,7 @@ static int balancer_handler(request_rec *r)
     const char *name;
 
     /* is this for us? */
-    if (strcmp(r->handler, "balancer-manager"))
+    if (!r->handler || strcmp(r->handler, "balancer-manager"))
         return DECLINED;
     r->allowed = (AP_METHOD_BIT << M_GET);
     if (r->method_number != M_GET)

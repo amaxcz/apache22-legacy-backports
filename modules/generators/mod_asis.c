@@ -36,7 +36,8 @@ static int asis_handler(request_rec *r)
     int header_status;
     const char *location;
 
-    if(strcmp(r->handler,ASIS_MAGIC_TYPE) && strcmp(r->handler,"send-as-is"))
+    if (!r->handler ||
+        (strcmp(r->handler,ASIS_MAGIC_TYPE) && strcmp(r->handler,"send-as-is")))
         return DECLINED;
 
     r->allowed |= (AP_METHOD_BIT << M_GET);

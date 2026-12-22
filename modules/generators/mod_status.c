@@ -284,8 +284,8 @@ static int status_handler(request_rec *r)
     clock_t tu, ts, tcu, tcs;
     ap_generation_t worker_generation;
 
-    if (strcmp(r->handler, STATUS_MAGIC_TYPE) &&
-        strcmp(r->handler, "server-status")) {
+    if (!r->handler || (strcmp(r->handler, STATUS_MAGIC_TYPE) &&
+        strcmp(r->handler, "server-status"))) {
         return DECLINED;
     }
 

@@ -930,7 +930,8 @@ static int imap_handler(request_rec *r)
      * stack (in imap_handler_internal()) on requests that aren't using
      * imagemaps
      */
-    if (r->method_number != M_GET || (strcmp(r->handler,IMAP_MAGIC_TYPE)
+    if (r->method_number != M_GET || !r->handler ||
+        (strcmp(r->handler,IMAP_MAGIC_TYPE)
                                       && strcmp(r->handler, "imap-file"))) {
         return DECLINED;
     }

@@ -5296,7 +5296,7 @@ static int hook_mimetype(request_rec *r)
  */
 static int handler_redirect(request_rec *r)
 {
-    if (strcmp(r->handler, "redirect-handler")) {
+    if (!r->handler || strcmp(r->handler, "redirect-handler")) {
         return DECLINED;
     }
 

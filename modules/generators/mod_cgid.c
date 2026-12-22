@@ -1517,7 +1517,8 @@ static int cgid_handler(request_rec *r)
     apr_status_t body_read_error = APR_SUCCESS;
     cgid_dirconf *dc;
 
-    if (strcmp(r->handler,CGI_MAGIC_TYPE) && strcmp(r->handler,"cgi-script"))
+    if (!r->handler ||
+        (strcmp(r->handler,CGI_MAGIC_TYPE) && strcmp(r->handler,"cgi-script")))
         return DECLINED;
 
     conf = ap_get_module_config(r->server->module_config, &cgid_module);
