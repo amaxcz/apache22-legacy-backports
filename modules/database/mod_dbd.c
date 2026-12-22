@@ -787,7 +787,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
 
         group->cfg = cfg;
 
-        dbd_construct((void*) &rec, group, pool);
+        if (dbd_construct((void*) &rec, group, pool) != APR_SUCCESS) {
+            return NULL;
+        }
         return rec;
     }
 
@@ -833,7 +835,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
         if (group->pool == NULL) {
             return NULL;
         }
-        dbd_construct((void*) &rec, group, group->pool);
+        if (dbd_construct((void*) &rec, group, group->pool) != APR_SUCCESS) {
+            return NULL;
+        }
         group->rec = rec;
     }
 #endif

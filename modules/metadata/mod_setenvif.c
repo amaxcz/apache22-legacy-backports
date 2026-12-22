@@ -232,6 +232,9 @@ static const char *non_regex_pattern(apr_pool_t *p, const char *s)
         }
         src++;
     }
+    if (in_escape) {
+        return NULL;
+    }
     if (!escapes_found) {
         return s;
     }

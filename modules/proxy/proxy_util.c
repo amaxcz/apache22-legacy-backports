@@ -2039,13 +2039,15 @@ PROXY_DECLARE(void) ap_proxy_initialize_worker_share(proxy_server_conf *conf,
         return;
     }
     if (worker->route) {
-        strcpy(worker->s->route, worker->route);
+        apr_cpystrn(worker->s->route, worker->route,
+                    sizeof(worker->s->route));
     }
     else {
         *worker->s->route = '\0';
     }
     if (worker->redirect) {
-        strcpy(worker->s->redirect, worker->redirect);
+        apr_cpystrn(worker->s->redirect, worker->redirect,
+                    sizeof(worker->s->redirect));
     }
     else {
         *worker->s->redirect = '\0';
@@ -2144,6 +2146,9 @@ PROXY_DECLARE(int) ap_proxy_retry_worker(const char *proxy_function,
                                          proxy_worker *worker,
                                          server_rec *s)
 {
+    if (!worker || !worker->s) {
+        return DECLINED;
+    }
     if (PROXY_SHARED_READ(worker->s->status) & PROXY_WORKER_IN_ERROR) {
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                     "proxy: %s: retrying the worker for (%s)",

@@ -455,6 +455,10 @@ static void remove_any_filter(ap_filter_t *f, ap_filter_t **r_filt, ap_filter_t 
     if (p_filt && *p_filt == f)
         *p_filt = (*p_filt)->next;
 
+    if (!*curr) {
+        return;
+    }
+
     if (*curr == f) {
         *curr = (*curr)->next;
         return;
@@ -471,6 +475,9 @@ static void remove_any_filter(ap_filter_t *f, ap_filter_t **r_filt, ap_filter_t 
 
 AP_DECLARE(void) ap_remove_input_filter(ap_filter_t *f)
 {
+    if (!f) {
+        return;
+    }
     remove_any_filter(f, f->r ? &f->r->input_filters : NULL,
                       f->r ? &f->r->proto_input_filters : NULL,
                       &f->c->input_filters);
@@ -478,6 +485,9 @@ AP_DECLARE(void) ap_remove_input_filter(ap_filter_t *f)
 
 AP_DECLARE(void) ap_remove_output_filter(ap_filter_t *f)
 {
+    if (!f) {
+        return;
+    }
     remove_any_filter(f, f->r ? &f->r->output_filters : NULL,
                       f->r ? &f->r->proto_output_filters : NULL,
                       &f->c->output_filters);

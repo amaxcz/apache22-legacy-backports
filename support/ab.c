@@ -1161,19 +1161,19 @@ static void output_html_results(void)
     if (timetaken) {
         printf("<tr %s><th colspan=2 %s>Requests per second:</th>"
            "<td colspan=2 %s>%.2f</td></tr>\n",
-           trstring, tdstring, tdstring, (double) done * 1000 / timetaken);
+           trstring, tdstring, tdstring, (double) done / timetaken);
         printf("<tr %s><th colspan=2 %s>Transfer rate:</th>"
            "<td colspan=2 %s>%.2f kb/s received</td></tr>\n",
-           trstring, tdstring, tdstring, (double) totalread / timetaken);
+           trstring, tdstring, tdstring, (double) totalread / 1024 / timetaken);
         if (posting > 0) {
             printf("<tr %s><td colspan=2 %s>&nbsp;</td>"
                "<td colspan=2 %s>%.2f kb/s sent</td></tr>\n",
                trstring, tdstring, tdstring,
-               (double) totalposted / timetaken);
+               (double) totalposted / 1024 / timetaken);
             printf("<tr %s><td colspan=2 %s>&nbsp;</td>"
                "<td colspan=2 %s>%.2f kb/s total</td></tr>\n",
                trstring, tdstring, tdstring,
-               (double) (totalread + totalposted) / timetaken);
+               (double) (totalread + totalposted) / 1024 / timetaken);
         }
     }
     {
@@ -2440,10 +2440,11 @@ int main(int argc, const char * const argv[])
             case 'X':
                 {
                     char *p;
+                    char *proxy_arg = apr_pstrdup(cntxt, optarg);
                     /*
                      * assume proxy-name[:port]
                      */
-                    if ((p = strchr(optarg, ':'))) {
+                    if ((p = strchr(proxy_arg, ':'))) {
                         char *end;
                         long port;
 
@@ -2457,7 +2458,7 @@ int main(int argc, const char * const argv[])
                         }
                         proxyport = (apr_port_t)port;
                     }
-                    apr_cpystrn(proxyhost, optarg, sizeof(proxyhost));
+                    apr_cpystrn(proxyhost, proxy_arg, sizeof(proxyhost));
                     isproxy = 1;
                 }
                 break;

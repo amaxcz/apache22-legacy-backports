@@ -2349,6 +2349,9 @@ static int handle_autoindex(request_rec *r)
          * and would probably break virtual includes...
          */
 
+        if (!r->filename || !*r->filename) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         if (r->filename[strlen(r->filename) - 1] != '/') {
             r->filename = apr_pstrcat(r->pool, r->filename, "/", NULL);
         }

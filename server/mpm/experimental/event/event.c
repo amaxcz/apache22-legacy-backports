@@ -1161,11 +1161,12 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
             if (!get_worker(&have_idle_worker)) {
                 rc = apr_thread_mutex_lock(timeout_mutex);
                 if (rc != APR_SUCCESS) {
+                    apr_pool_t *pool = cs->p;
                     ap_log_error(APLOG_MARK, APLOG_CRIT, rc, ap_server_conf,
                                  "event_loop: could not relock timeout list");
                     ap_lingering_close(cs->c);
-                    apr_pool_clear(cs->p);
-                    ap_push_pool(worker_queue_info, cs->p);
+                    apr_pool_clear(pool);
+                    ap_push_pool(worker_queue_info, pool);
                     signal_threads(ST_GRACEFUL);
                     goto listener_shutdown;
                 }

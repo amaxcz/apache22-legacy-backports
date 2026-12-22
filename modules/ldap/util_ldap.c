@@ -318,7 +318,7 @@ static int uldap_connection_init(request_rec *r,
         else {
             ldc->reason = result->reason;
         }
-        return(result->rc);
+        return(result->rc ? result->rc : LDAP_OTHER);
     }
 
     /* always default to LDAP V3 */

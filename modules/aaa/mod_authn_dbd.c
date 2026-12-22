@@ -67,7 +67,7 @@ static const char *authn_dbd_prepare(cmd_parms *cmd, void *cfg, const char *quer
         }
         authn_dbd_acquire_fn = APR_RETRIEVE_OPTIONAL_FN(ap_dbd_acquire);
     }
-    label = apr_psprintf(cmd->pool, "authn_dbd_%d", ++label_num);
+    label = apr_psprintf(cmd->pool, "authn_dbd_%u", ++label_num);
 
     authn_dbd_prepare_fn(cmd->server, query, label);
 

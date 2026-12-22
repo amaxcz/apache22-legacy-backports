@@ -290,8 +290,10 @@ void cache_pq_print(cache_pqueue_t *q,
 {
     cache_pqueue_t *dup;
     dup = cache_pq_init(q->size, q->pri, q->get, cache_pq_set_null);
+    if (!dup) {
+        return;
+    }
     dup->size = q->size;
-    dup->avail = q->avail;
     dup->step = q->step;
 
     memcpy(dup->d, q->d, q->size*sizeof(void*));

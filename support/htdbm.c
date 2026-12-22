@@ -226,6 +226,7 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
 {
     apr_datum_t key, val;
     char *rec, *cmnt;
+    apr_size_t rec_len;
     apr_status_t rv = APR_ENOENT;
 
     key.dptr = htdbm->username;
@@ -236,12 +237,13 @@ static apr_status_t htdbm_verify(htdbm_t *htdbm)
         goto cleanup;
     rec = apr_pstrndup(htdbm->pool, val.dptr, val.dsize);
     apr_dbm_freedatum(htdbm->dbm, val);
+    rec_len = strlen(rec);
     cmnt = strchr(rec, ':');
     if (cmnt) {
         *cmnt = '\0';
     }
     rv = apr_password_validate(htdbm->userpass, rec);
-    secure_zero(rec, strlen(rec));
+    secure_zero(rec, rec_len);
 
 cleanup:
     if (htdbm->userpass) {

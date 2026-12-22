@@ -50,7 +50,10 @@ AP_DECLARE(int) ap_mpm_pod_check(ap_pod_t * pod)
     /* we need to surface EINTR so we'll have to grab the
      * native file descriptor and do the OS read() ourselves
      */
-    apr_os_file_get(&fd, pod->pod_in);
+    if (!pod || !pod->pod_in ||
+        apr_os_file_get(&fd, pod->pod_in) != APR_SUCCESS) {
+        return AP_NORESTART;
+    }
     rc = read(fd, &c, 1);
     if (rc == 1) {
         switch (c) {
