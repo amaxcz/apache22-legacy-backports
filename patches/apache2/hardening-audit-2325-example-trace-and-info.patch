@@ -1,0 +1,139 @@
+diff --git a/modules/experimental/mod_example.c b/modules/experimental/mod_example.c
+index db1401e..da4cfd0 100644
+--- a/modules/experimental/mod_example.c
++++ b/modules/experimental/mod_example.c
+@@ -46,6 +46,9 @@
+ #include "http_connection.h"
+ 
+ #include "apr_strings.h"
++#if APR_HAS_THREADS
++#include "apr_thread_mutex.h"
++#endif
+ 
+ #include <stdio.h>
+ 
+@@ -108,6 +111,9 @@ static apr_table_t *static_calls_made = NULL;
+  */
+ static apr_pool_t *x_pool = NULL;
+ static apr_pool_t *x_subpool = NULL;
++#if APR_HAS_THREADS
++static apr_thread_mutex_t *trace_mutex = NULL;
++#endif
+ 
+ /*
+  * Declare ourselves so the configuration routines can find and know us.
+@@ -346,6 +352,12 @@ static void trace_add(server_rec *s, request_rec *r, x_cfg *mconfig,
+      * Make sure our pools and tables are set up - we need 'em.
+      */
+     setup_module_cells();
++#if APR_HAS_THREADS
++    if (r == NULL && trace_mutex &&
++        apr_thread_mutex_lock(trace_mutex) != APR_SUCCESS) {
++        return;
++    }
++#endif
+     /*
+      * Now, if we're in request-context, we use the request pool.
+      */
+@@ -402,6 +414,11 @@ static void trace_add(server_rec *s, request_rec *r, x_cfg *mconfig,
+             /*
+              * Been here, done this.
+              */
++#if APR_HAS_THREADS
++            if (trace_mutex) {
++                apr_thread_mutex_unlock(trace_mutex);
++            }
++#endif
+             return;
+         }
+         else {
+@@ -428,6 +445,11 @@ static void trace_add(server_rec *s, request_rec *r, x_cfg *mconfig,
+     else {
+         trace = trace_copy;
+     }
++#if APR_HAS_THREADS
++    if (r == NULL && trace_mutex) {
++        apr_thread_mutex_unlock(trace_mutex);
++    }
++#endif
+     /*
+      * You *could* change the following if you wanted to see the calling
+      * sequence reported in the server's error_log, but beware - almost all of
+@@ -502,6 +524,7 @@ static const char *cmd_example(cmd_parms *cmd, void *mconfig)
+ static int x_handler(request_rec *r)
+ {
+     x_cfg *dcfg;
++    const char *static_trace;
+ 
+     if (!r->handler || strcmp(r->handler, "example-handler")) {
+         return DECLINED;
+@@ -509,6 +532,20 @@ static int x_handler(request_rec *r)
+ 
+     dcfg = our_dconfig(r);
+     trace_add(r->server, r, dcfg, "x_handler()");
++#if APR_HAS_THREADS
++    if (trace_mutex && apr_thread_mutex_lock(trace_mutex) != APR_SUCCESS) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
++#endif
++    static_trace = trace ? apr_pstrdup(r->pool, trace) : "";
++#if APR_HAS_THREADS
++    if (trace_mutex) {
++        apr_thread_mutex_unlock(trace_mutex);
++    }
++#endif
++    if (!static_trace) {
++        return HTTP_INTERNAL_SERVER_ERROR;
++    }
+     /*
+      * We're about to start sending content, so we need to force the HTTP
+      * headers to be sent at this point.  Otherwise, no headers will be sent
+@@ -572,7 +609,7 @@ static int x_handler(request_rec *r)
+     ap_rputs("  namespace.\n", r);
+     ap_rputs("  </P>\n", r);
+     ap_rprintf(r, "  <H2>Static callbacks so far:</H2>\n  <OL>\n%s  </OL>\n",
+-            trace);
++            static_trace);
+     ap_rputs("  <H2>Request-specific callbacks so far:</H2>\n", r);
+     ap_rprintf(r, "  <OL>\n%s  </OL>\n", apr_table_get(r->notes, TRACE_NOTE));
+     ap_rputs("  <H2>Environment for <EM>this</EM> call:</H2>\n", r);
+@@ -839,10 +876,24 @@ static int x_pre_config(apr_pool_t *pconf, apr_pool_t *plog,
+ static int x_post_config(apr_pool_t *pconf, apr_pool_t *plog,
+                           apr_pool_t *ptemp, server_rec *s)
+ {
++#if APR_HAS_THREADS
++    apr_status_t rv;
++#endif
+     /*
+      * Log the call and exit.
+      */
+     trace_add(NULL, NULL, NULL, "x_post_config()");
++#if APR_HAS_THREADS
++    if (!trace_mutex) {
++        rv = apr_thread_mutex_create(&trace_mutex, APR_THREAD_MUTEX_DEFAULT,
++                                     x_pool);
++        if (rv != APR_SUCCESS) {
++            ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
++                         "mod_example: could not create trace mutex");
++            return HTTP_INTERNAL_SERVER_ERROR;
++        }
++    }
++#endif
+     return OK;
+ }
+ 
+diff --git a/modules/generators/mod_info.c b/modules/generators/mod_info.c
+index aed93af..42a997f 100644
+--- a/modules/generators/mod_info.c
++++ b/modules/generators/mod_info.c
+@@ -115,9 +115,8 @@ static void mod_info_indent(request_rec * r, int nest,
+     if (thisfn == NULL)
+         thisfn = "*UNKNOWN*";
+     if (prevfn == NULL || 0 != strcmp(prevfn, thisfn)) {
+-        thisfn = ap_escape_html(r->pool, thisfn);
+         ap_rprintf(r, "<dd><tt><strong>In file: %s</strong></tt></dd>\n",
+-                   thisfn);
++                   ap_escape_html(r->pool, thisfn));
+         ap_set_module_config(r->request_config, &info_module,
+                              (void *) thisfn);
+     }
