@@ -353,8 +353,11 @@ static int add_cern_meta_data(request_rec *r)
      * appropriate directory blocks to allow access to it as a file.
      */
     rr = ap_sub_req_lookup_file(metafilename, r, NULL);
+    if (rr == NULL) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     if (rr->status != HTTP_OK) {
-    ap_destroy_sub_req(rr);
+        ap_destroy_sub_req(rr);
         return DECLINED;
     }
     ap_destroy_sub_req(rr);

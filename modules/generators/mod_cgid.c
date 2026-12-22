@@ -1877,6 +1877,10 @@ static apr_status_t include_cgi(include_ctx_t *ctx, ap_filter_t *f,
     request_rec *rr = ap_sub_req_lookup_uri(s, r, f->next);
     int rr_status;
 
+    if (rr == NULL) {
+        return APR_ENOMEM;
+    }
+
     if (rr->status != HTTP_OK) {
         ap_destroy_sub_req(rr);
         return APR_EGENERAL;
@@ -1937,11 +1941,13 @@ static void add_ssi_vars(request_rec *r)
         apr_table_setn(e, "PATH_INFO", ap_escape_shell_cmd(r->pool, r->path_info));
 
         pa_req = ap_sub_req_lookup_uri(ap_escape_uri(r->pool, r->path_info), r, NULL);
-        if (pa_req->filename) {
+        if (pa_req && pa_req->filename) {
             apr_table_setn(e, "PATH_TRANSLATED",
                            apr_pstrcat(r->pool, pa_req->filename, pa_req->path_info, NULL));
         }
-        ap_destroy_sub_req(pa_req);
+        if (pa_req) {
+            ap_destroy_sub_req(pa_req);
+        }
     }
 
     if (r->args) {

@@ -349,10 +349,29 @@ static proxy_worker *find_worker_once(proxy_balancer *balancer,
 {
     proxy_worker *candidate;
     apr_status_t rv;
+    int manager_locked = 0;
+
+    /* The byrequests and bybusyness schedulers update shared lbstatus as one
+     * selection transaction. Take the process mutex before the balancer's
+     * thread mutex to keep the lock order consistent with manager updates. */
+    if (!strcmp(balancer->lbmethod->name, "byrequests") ||
+        !strcmp(balancer->lbmethod->name, "bybusyness")) {
+        rv = manager_mutex ? apr_global_mutex_lock(manager_mutex) : APR_EGENERAL;
+        if (rv != APR_SUCCESS) {
+            ap_log_error(APLOG_MARK, APLOG_ERR, rv,
+                         r->server,
+                         "proxy: unable to lock shared scheduler state");
+            return NULL;
+        }
+        manager_locked = 1;
+    }
 
     if ((rv = PROXY_THREAD_LOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
         "proxy: BALANCER: (%s). Lock failed for find_best_worker()", balancer->name);
+        if (manager_locked) {
+            apr_global_mutex_unlock(manager_mutex);
+        }
         return NULL;
     }
 
@@ -364,6 +383,12 @@ static proxy_worker *find_worker_once(proxy_balancer *balancer,
     if ((rv = PROXY_THREAD_UNLOCK(balancer)) != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, rv, r->server,
         "proxy: BALANCER: (%s). Unlock failed for find_best_worker()", balancer->name);
+    }
+    if (manager_locked &&
+        apr_global_mutex_unlock(manager_mutex) != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                     "proxy: unable to unlock shared scheduler state");
+        return NULL;
     }
 
     return candidate;
@@ -1187,7 +1212,7 @@ static proxy_worker *find_best_byrequests(proxy_balancer *balancer,
     int max_lbset = 0;
     int checking_standby;
     int checked_standby;
-    
+
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "proxy: Entering byrequests for BALANCER (%s)",
                  balancer->name);
@@ -1338,7 +1363,7 @@ static proxy_worker *find_best_bybusyness(proxy_balancer *balancer,
     int checked_standby;
 
     int total_factor = 0;
-    
+
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                  "proxy: Entering bybusyness for BALANCER (%s)",
                  balancer->name);

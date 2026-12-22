@@ -1378,7 +1378,10 @@ void ssl_init_Child(apr_pool_t *p, server_rec *s)
     srand((unsigned int)time(NULL));
 
     /* open the mutex lockfile */
-    ssl_mutex_reinit(s, p);
+    if (!ssl_mutex_reinit(s, p)) {
+        /* Do not use the inherited parent mutex handle in this child. */
+        mc->bMutexChildInitFailed = TRUE;
+    }
 }
 
 #define MODSSL_CFG_ITEM_FREE(func, item) \

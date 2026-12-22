@@ -971,8 +971,10 @@ int APR_THREAD_FUNC ServerSupportFunction(isapi_cid    *cid,
         subreq = ap_sub_req_lookup_uri(
                      apr_pstrndup(cid->r->pool, file, *buf_size), r, NULL);
 
-        if (!subreq->filename) {
-            ap_destroy_sub_req(subreq);
+        if (!subreq || !subreq->filename) {
+            if (subreq) {
+                ap_destroy_sub_req(subreq);
+            }
             return 0;
         }
 
@@ -1241,6 +1243,10 @@ int APR_THREAD_FUNC ServerSupportFunction(isapi_cid    *cid,
         char* test_uri = apr_pstrndup(r->pool, (char *)buf_data, *buf_size);
 
         subreq = ap_sub_req_lookup_uri(test_uri, r, NULL);
+        if (!subreq) {
+            apr_set_os_error(APR_FROM_OS_ERROR(ERROR_NOT_ENOUGH_MEMORY));
+            return 0;
+        }
         info->cchMatchingURL = strlen(test_uri);
         info->cchMatchingPath = apr_cpystrn(info->lpszPath, subreq->filename,
                                       sizeof(info->lpszPath)) - info->lpszPath;

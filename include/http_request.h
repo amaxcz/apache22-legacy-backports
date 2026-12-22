@@ -66,7 +66,7 @@ AP_DECLARE(int) ap_process_request_internal(request_rec *r);
  * @param r The current request
  * @param next_filter The first filter the sub_request should use.  If this is
  *                    NULL, it defaults to the first filter for the main request
- * @return The new request record
+ * @return The new request record, or NULL if its request pool could not be created
  */
 AP_DECLARE(request_rec *) ap_sub_req_lookup_uri(const char *new_uri,
                                                 const request_rec *r,
@@ -79,7 +79,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_uri(const char *new_uri,
  * @param r The current request
  * @param next_filter The first filter the sub_request should use.  If this is
  *                    NULL, it defaults to the first filter for the main request
- * @return The new request record
+ * @return The new request record, or NULL if its request pool could not be created
  */
 AP_DECLARE(request_rec *) ap_sub_req_lookup_file(const char *new_file,
                                               const request_rec *r,
@@ -96,7 +96,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_file(const char *new_file,
  * </PRE>
  * @param next_filter The first filter the sub_request should use.  If this is
  *                    NULL, it defaults to the first filter for the main request
- * @return The new request record
+ * @return The new request record, or NULL if its request pool could not be created
  * @note The apr_dir_read flags value APR_FINFO_MIN|APR_FINFO_NAME flag is the 
  * minimum recommended query if the results will be passed to apr_dir_read.
  * The file info passed must include the name, and must have the same relative
@@ -114,7 +114,7 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_dirent(const apr_finfo_t *finfo,
  * @param r The current request
  * @param next_filter The first filter the sub_request should use.  If this is
  *                    NULL, it defaults to the first filter for the main request
- * @return The new request record
+ * @return The new request record, or NULL if its request pool could not be created
  */
 AP_DECLARE(request_rec *) ap_sub_req_method_uri(const char *method,
                                                 const char *new_uri,

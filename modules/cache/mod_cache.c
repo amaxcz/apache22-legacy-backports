@@ -1639,6 +1639,7 @@ static void register_hooks(apr_pool_t *p)
                                   cache_out_filter,
                                   NULL,
                                   AP_FTYPE_CONTENT_SET-1);
+    ap_hook_child_init(ap_cache_child_init, NULL, NULL, APR_HOOK_MIDDLE);
     /* CACHE_REMOVE_URL has to be a protocol filter to ensure that is
      * run even if the response is a canned error message, which
      * removes the content filters.

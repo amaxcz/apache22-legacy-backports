@@ -415,6 +415,7 @@ typedef struct {
     apr_lockmech_e  nMutexMech;
     const char     *szMutexFile;
     apr_global_mutex_t   *pMutex;
+    BOOL            bMutexChildInitFailed;
     apr_array_header_t   *aRandSeed;
     apr_hash_t     *tVHostKeys;
     apr_hash_t     *tPublicCert;

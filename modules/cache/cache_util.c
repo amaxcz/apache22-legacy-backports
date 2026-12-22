@@ -27,6 +27,140 @@ extern APR_OPTIONAL_FN_TYPE(ap_cache_generate_key) *cache_generate_key;
 
 extern module AP_MODULE_DECLARE_DATA cache_module;
 
+static apr_pool_t *cache_lock_pool;
+static apr_thread_mutex_t *cache_lock_mutex;
+
+typedef struct {
+    apr_pool_t *pool;
+    apr_file_t *file;
+} cache_lock_guard;
+
+typedef struct {
+    apr_file_t *file;
+    const char *path;
+    cache_server_conf *conf;
+    server_rec *server;
+} cache_owned_lock;
+
+void ap_cache_child_init(apr_pool_t *p, server_rec *s)
+{
+    apr_status_t rv;
+
+    rv = apr_pool_create(&cache_lock_pool, p);
+    if (rv == APR_SUCCESS) {
+        rv = apr_thread_mutex_create(&cache_lock_mutex,
+                                     APR_THREAD_MUTEX_DEFAULT,
+                                     cache_lock_pool);
+    }
+    if (rv != APR_SUCCESS) {
+        cache_lock_pool = NULL;
+        cache_lock_mutex = NULL;
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, s,
+                     "Could not initialize cache lock synchronization");
+    }
+}
+
+static apr_status_t cache_lock_guard_acquire(cache_server_conf *conf,
+                                             cache_lock_guard *guard)
+{
+    apr_status_t rv;
+    const char *path;
+
+    if (cache_lock_mutex == NULL || cache_lock_pool == NULL) {
+        return APR_EGENERAL;
+    }
+    rv = apr_thread_mutex_lock(cache_lock_mutex);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    rv = apr_pool_create(&guard->pool, cache_lock_pool);
+    if (rv != APR_SUCCESS) {
+        apr_thread_mutex_unlock(cache_lock_mutex);
+        return rv;
+    }
+    path = apr_pstrcat(guard->pool, conf->lockpath,
+                       "/.cache-lock-cleanup", NULL);
+    rv = apr_file_open(&guard->file, path,
+                       APR_READ | APR_WRITE | APR_CREATE,
+                       APR_UREAD | APR_UWRITE, guard->pool);
+    if (rv == APR_SUCCESS) {
+        rv = apr_file_lock(guard->file, APR_FLOCK_EXCLUSIVE);
+    }
+    if (rv != APR_SUCCESS) {
+        if (guard->file != NULL) {
+            apr_file_close(guard->file);
+            guard->file = NULL;
+        }
+        apr_pool_destroy(guard->pool);
+        guard->pool = NULL;
+        apr_thread_mutex_unlock(cache_lock_mutex);
+    }
+    return rv;
+}
+
+static apr_status_t cache_lock_guard_release(cache_lock_guard *guard)
+{
+    apr_status_t rv = APR_SUCCESS;
+
+    if (guard->file != NULL) {
+        rv = apr_file_unlock(guard->file);
+        apr_file_close(guard->file);
+        guard->file = NULL;
+    }
+    if (guard->pool != NULL) {
+        apr_pool_destroy(guard->pool);
+        guard->pool = NULL;
+    }
+    apr_thread_mutex_unlock(cache_lock_mutex);
+    return rv;
+}
+
+static apr_status_t cache_lock_owner_release(cache_owned_lock *owner)
+{
+    apr_status_t rv = APR_SUCCESS;
+    cache_lock_guard guard;
+    apr_finfo_t held, current;
+
+    if (owner == NULL || owner->file == NULL) {
+        return APR_SUCCESS;
+    }
+    memset(&guard, 0, sizeof(guard));
+    rv = cache_lock_guard_acquire(owner->conf, &guard);
+    if (rv == APR_SUCCESS) {
+        rv = apr_file_info_get(&held, APR_FINFO_IDENT, owner->file);
+        if (rv == APR_SUCCESS) {
+            rv = apr_stat(&current, owner->path, APR_FINFO_IDENT,
+                          guard.pool);
+            if (APR_STATUS_IS_ENOENT(rv)) {
+                rv = APR_SUCCESS;
+            }
+            else if (rv == APR_SUCCESS && held.device == current.device &&
+                     held.inode == current.inode) {
+                rv = apr_file_remove(owner->path, guard.pool);
+                if (APR_STATUS_IS_ENOENT(rv)) {
+                    rv = APR_SUCCESS;
+                }
+            }
+        }
+        cache_lock_guard_release(&guard);
+    }
+    if (rv != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_WARNING, rv, owner->server,
+                     "Could not safely remove owned cache lock: %s",
+                     owner->path);
+    }
+    if (owner->file != NULL) {
+        apr_file_close(owner->file);
+        owner->file = NULL;
+    }
+    return rv;
+}
+
+static apr_status_t cache_lock_owner_cleanup(void *data)
+{
+    return cache_lock_owner_release((cache_owned_lock *)data);
+}
+
 static apr_int64_t cache_parse_delta(const char *value)
 {
     char *end;
@@ -297,8 +431,11 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
     apr_time_t now = apr_time_now();
     apr_finfo_t finfo;
     apr_file_t *lockfile;
-    apr_file_t *cleanup_lock = NULL;
+    cache_lock_guard cleanup_guard;
+    cache_owned_lock *owner;
     void *dummy;
+
+    memset(&cleanup_guard, 0, sizeof(cleanup_guard));
 
     finfo.mtime = 0;
 
@@ -358,22 +495,10 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
     }
     if ((status == APR_SUCCESS) && (((now - finfo.mtime) > conf->lockmaxage)
                                   || (now < finfo.mtime))) {
-        const char *cleanup_name;
-
-        /* Serialize stale-lock removal across workers.  A pathname recheck
-         * alone is insufficient: another worker could replace the stale file
-         * after that check and before remove(). */
-        cleanup_name = apr_pstrcat(r->pool, conf->lockpath,
-                                   "/.cache-lock-cleanup", NULL);
-        status = apr_file_open(&cleanup_lock, cleanup_name,
-                               APR_READ | APR_WRITE | APR_CREATE,
-                               APR_UREAD | APR_UWRITE, r->pool);
+        /* Serialize stale-lock removal and replacement across both threads
+         * in this child and workers in other processes. */
+        status = cache_lock_guard_acquire(conf, &cleanup_guard);
         if (status != APR_SUCCESS) {
-            return status;
-        }
-        status = apr_file_lock(cleanup_lock, APR_FLOCK_EXCLUSIVE);
-        if (status != APR_SUCCESS) {
-            apr_file_close(cleanup_lock);
             return status;
         }
 
@@ -401,8 +526,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
             status = APR_SUCCESS;
         }
         if (status != APR_SUCCESS) {
-            apr_file_unlock(cleanup_lock);
-            apr_file_close(cleanup_lock);
+            cache_lock_guard_release(&cleanup_guard);
             return status;
         }
     }
@@ -412,14 +536,21 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
 
     /* try obtain a lock on the file */
     if (APR_SUCCESS == (status = apr_file_open(&lockfile, lockname,
-            APR_WRITE | APR_CREATE | APR_EXCL | APR_DELONCLOSE,
+            APR_WRITE | APR_CREATE | APR_EXCL,
             APR_UREAD | APR_UWRITE, r->pool))) {
-        apr_pool_userdata_set(lockfile, CACHE_LOCKFILE_KEY, NULL, r->pool);
-        apr_pool_userdata_set(lockname, CACHE_LOCKNAME_KEY, NULL, r->pool);
+        owner = apr_pcalloc(r->pool, sizeof(*owner));
+        owner->file = lockfile;
+        owner->path = lockname;
+        owner->conf = conf;
+        owner->server = r->server;
+        status = apr_pool_userdata_setn(owner, CACHE_LOCKFILE_KEY,
+                                        cache_lock_owner_cleanup, r->pool);
+        if (status != APR_SUCCESS) {
+            cache_lock_owner_release(owner);
+        }
     }
-    if (cleanup_lock != NULL) {
-        apr_file_unlock(cleanup_lock);
-        apr_file_close(cleanup_lock);
+    if (cleanup_guard.pool != NULL) {
+        cache_lock_guard_release(&cleanup_guard);
     }
     return status;
 
@@ -428,11 +559,8 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
 /**
  * Remove the cache lock, if present.
  *
- * First, try to close the file handle, whose delete-on-close should
- * kill the file. Otherwise, just delete the file by name.
- *
- * If no lock name has yet been calculated, do the calculation of the
- * lock name first before trying to delete the file.
+ * Only remove a lock created by this request. A request without an owned
+ * handle must not remove a lock which another worker may currently own.
  *
  * If an optional bucket brigade is passed, the lock will only be
  * removed if the bucket brigade contains an EOS bucket.
@@ -440,7 +568,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
 CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
         request_rec *r, char *key, apr_bucket_brigade *bb) {
     void *dummy;
-    const char *lockname;
+    cache_owned_lock *owner;
 
     if (!conf || !conf->lock || !conf->lockpath) {
         /* no locks configured, leave */
@@ -466,41 +594,14 @@ CACHE_DECLARE(apr_status_t) ap_cache_remove_lock(cache_server_conf *conf,
         }
     }
     apr_pool_userdata_get(&dummy, CACHE_LOCKFILE_KEY, r->pool);
-    if (dummy) {
-        apr_pool_userdata_setn(NULL, CACHE_LOCKFILE_KEY, NULL, r->pool);
-        return apr_file_close((apr_file_t *)dummy);
+    owner = (cache_owned_lock *)dummy;
+    if (owner == NULL) {
+        return APR_SUCCESS;
     }
-    apr_pool_userdata_get(&dummy, CACHE_LOCKNAME_KEY, r->pool);
-    lockname = (const char *)dummy;
-    if (!lockname) {
-        char dir[5];
-
-        /* create the key if it doesn't exist */
-        if (!key) {
-            apr_status_t rv = cache_generate_key(r, r->pool, &key);
-            if (rv != APR_SUCCESS || !key) {
-                return rv != APR_SUCCESS ? rv : APR_EGENERAL;
-            }
-        }
-
-        /* create a hashed filename from the key, and save it for later */
-        lockname = ap_cache_generate_name(r->pool, 0, 0, key);
-        if (!lockname || strlen(lockname) < 2) {
-            return APR_EINVAL;
-        }
-
-        /* lock files represent discrete just-went-stale URLs "in flight", so
-         * we support a simple two level directory structure, more is overkill.
-         */
-        dir[0] = '/';
-        dir[1] = lockname[0];
-        dir[2] = '/';
-        dir[3] = lockname[1];
-        dir[4] = 0;
-
-        lockname = apr_pstrcat(r->pool, conf->lockpath, dir, "/", lockname, NULL);
-    }
-    return apr_file_remove(lockname, r->pool);
+    apr_pool_cleanup_kill(r->pool, owner, cache_lock_owner_cleanup);
+    apr_pool_userdata_setn(NULL, CACHE_LOCKFILE_KEY, NULL, r->pool);
+    (void)key;
+    return cache_lock_owner_release(owner);
 }
 
 CACHE_DECLARE(int) ap_cache_check_allowed(request_rec *r) {

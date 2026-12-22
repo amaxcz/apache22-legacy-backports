@@ -53,6 +53,7 @@
 #include "util_filter.h"
 #include "apr_date.h"
 #include "apr_uri.h"
+#include "apr_thread_mutex.h"
 
 #ifdef HAVE_NETDB_H
 #include <netdb.h>
@@ -88,8 +89,9 @@
 #define DEFAULT_CACHE_LMFACTOR  (0.1)
 #define DEFAULT_CACHE_MAXAGE    5
 #define DEFAULT_CACHE_LOCKPATH "/mod_cache-lock"
-#define CACHE_LOCKNAME_KEY "mod_cache-lockname"
 #define CACHE_LOCKFILE_KEY "mod_cache-lockfile"
+
+void ap_cache_child_init(apr_pool_t *p, server_rec *s);
 
 /* Create a set of CACHE_DECLARE(type), CACHE_DECLARE_NONSTD(type) and
  * CACHE_DECLARE_DATA with appropriate export and import tags for the platform

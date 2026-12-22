@@ -140,6 +140,9 @@ static int fixup_dflt(request_rec *r)
         name_ptr = apr_pstrcat(r->pool, name_ptr, "?", r->args, NULL);
     }
     rr = ap_sub_req_lookup_uri(name_ptr, r, r->output_filters);
+    if (rr == NULL) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     if (rr->status == HTTP_OK
         && (   (rr->handler && !strcmp(rr->handler, "proxy-server"))
             || rr->finfo.filetype == APR_REG)) {
@@ -254,6 +257,9 @@ static int fixup_dir(request_rec *r)
         }
 
         rr = ap_sub_req_lookup_uri(name_ptr, r, r->output_filters);
+        if (rr == NULL) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         /* The sub request lookup is very liberal, and the core map_to_storage
          * handler will almost always result in HTTP_OK as /foo/index.html

@@ -1225,11 +1225,17 @@ request_rec *ap_read_request(conn_rec *conn)
     apr_pool_t *p;
     const char *expect;
     int access_status;
+    apr_status_t rv;
     apr_bucket_brigade *tmp_bb;
     apr_socket_t *csd;
     apr_interval_time_t cur_timeout;
 
-    apr_pool_create(&p, conn->pool);
+    if ((rv = apr_pool_create(&p, conn->pool)) != APR_SUCCESS) {
+        ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, conn,
+                      "Unable to create request pool");
+        conn->keepalive = AP_CONN_CLOSE;
+        return NULL;
+    }
     apr_pool_tag(p, "request");
     r = apr_pcalloc(p, sizeof(request_rec));
     r->pool            = p;

@@ -208,7 +208,7 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
         unsolicited /= KBYTE;
         if (unsolicited >= KBYTE) {
             utype = 'M';
-            ufrag = ((unsolicited * 10) / KBYTE) % 10;
+            ufrag = ((unsolicited % KBYTE) * 10) / KBYTE;
             unsolicited /= KBYTE;
         }
         if (!unsolicited && !ufrag) {

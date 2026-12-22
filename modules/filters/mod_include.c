@@ -1528,6 +1528,10 @@ static int parse_expr(include_ctx_t *ctx, const char *expr, int *was_error)
                 return 0;
             }
             rr = ap_sub_req_lookup_uri(current->right->token.value, r, NULL);
+            if (rr == NULL) {
+                *was_error = 1;
+                return 0;
+            }
             /* 400 and higher are considered access denied */
             if (rr->status < HTTP_BAD_REQUEST) {
                 current->value = 1;
@@ -1673,6 +1677,12 @@ static int find_file(request_rec *r, const char *directive, const char *tag,
             return -1;
         }
         rr = ap_sub_req_lookup_uri(tag_val, r, NULL);
+        if (rr == NULL) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_ENOMEM, r,
+                          "mod_include: unable to create subrequest for \"%s\"",
+                          tag_val);
+            return -1;
+        }
 
         if (rr->status == HTTP_OK && rr->finfo.filetype != 0) {
             memcpy((char *) finfo, (const char *) &rr->finfo,
@@ -1861,6 +1871,11 @@ static apr_status_t handle_include(include_ctx_t *ctx, ap_filter_t *f,
         }
         else if (!error_fmt) {
             rr = ap_sub_req_lookup_uri(parsed_string, r, f->next);
+        }
+
+        if (!error_fmt && rr == NULL) {
+            error_fmt = "unable to create subrequest for \"%s\" "
+                        "in parsed file %s";
         }
 
         if (!error_fmt && rr->status != HTTP_OK) {

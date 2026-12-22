@@ -186,7 +186,7 @@ static apr_status_t generate_salt(char *s, size_t size)
     return APR_SUCCESS;
 }
 
-static void putline(apr_file_t *f, const char *l)
+static apr_status_t putline(apr_file_t *f, const char *l)
 {
     apr_status_t rc;
     rc = apr_file_puts(l, f);
@@ -194,8 +194,20 @@ static void putline(apr_file_t *f, const char *l)
         char errstr[MAX_STRING_LEN];
         apr_strerror(rc, errstr, MAX_STRING_LEN);
         apr_file_printf(errfile, "Error writing temp file: %s" NL, errstr);
-        apr_file_close(f);
-        exit(ERR_FILEPERM);
+    }
+    return rc;
+}
+
+static char *sensitive_buffers[3];
+
+static void clear_sensitive_buffers(void)
+{
+    int i;
+    for (i = 0; i < sizeof(sensitive_buffers) / sizeof(sensitive_buffers[0]); ++i) {
+        if (sensitive_buffers[i] != NULL) {
+            secure_zero(sensitive_buffers[i], i == 0 ? MAX_STRING_LEN :
+                        (2 * MAX_STRING_LEN));
+        }
     }
 }
 
@@ -514,7 +526,7 @@ int main(int argc, const char * const argv[])
     char *user = NULL;
     char *temp_path;
     char *scratch, cp[sizeof(line)];
-    temp_password_file *temp_cleanup;
+    temp_password_file *temp_cleanup = NULL;
     apr_finfo_t original;
     apr_status_t rv;
     int ends_with_newline = 1;
@@ -524,12 +536,17 @@ int main(int argc, const char * const argv[])
     int mask = 0;
     apr_pool_t *pool;
     int existing_file = 0;
+    int result = 0;
 #if APR_CHARSET_EBCDIC
     apr_xlate_t *to_ascii;
 #endif
 
     apr_app_initialize(&argc, &argv, NULL);
     atexit(terminate);
+    sensitive_buffers[0] = record;
+    sensitive_buffers[1] = line;
+    sensitive_buffers[2] = cp;
+    atexit(clear_sensitive_buffers);
     apr_pool_create(&pool, NULL);
     apr_file_open_stderr(&errfile, pool);
 
@@ -537,17 +554,20 @@ int main(int argc, const char * const argv[])
     rv = apr_xlate_open(&to_ascii, "ISO-8859-1", APR_DEFAULT_CHARSET, pool);
     if (rv) {
         apr_file_printf(errfile, "apr_xlate_open(to ASCII)->%d" NL, rv);
-        exit(1);
+        result = 1;
+        goto cleanup;
     }
     rv = apr_SHA1InitEBCDIC(to_ascii);
     if (rv) {
         apr_file_printf(errfile, "apr_SHA1InitEBCDIC()->%d" NL, rv);
-        exit(1);
+        result = 1;
+        goto cleanup;
     }
     rv = apr_MD5InitEBCDIC(to_ascii);
     if (rv) {
         apr_file_printf(errfile, "apr_MD5InitEBCDIC()->%d" NL, rv);
-        exit(1);
+        result = 1;
+        goto cleanup;
     }
 #endif /*APR_CHARSET_EBCDIC*/
 
@@ -577,13 +597,15 @@ int main(int argc, const char * const argv[])
             if (!accessible(pool, pwfilename, APR_READ | APR_WRITE)) {
                 apr_file_printf(errfile, "%s: cannot open file %s for read/write access" NL,
                                 argv[0], pwfilename);
-                exit(ERR_FILEPERM);
+                result = ERR_FILEPERM;
+                goto cleanup;
             }
         }
         else if (!(mask & APHTP_NEWFILE) || !APR_STATUS_IS_ENOENT(rv)) {
             apr_file_printf(errfile, "%s: cannot update password file %s" NL,
                             argv[0], pwfilename);
-            exit(ERR_FILEPERM);
+            result = ERR_FILEPERM;
+            goto cleanup;
         }
     }
 
@@ -599,11 +621,12 @@ int main(int argc, const char * const argv[])
                      password, alg);
         if (i != 0) {
             apr_file_printf(errfile, "%s: %s" NL, argv[0], record);
-            exit(i);
+            result = i;
+            goto cleanup;
         }
         if (mask & APHTP_NOFILE) {
             printf("%s" NL, record);
-            exit(0);
+            goto cleanup;
         }
     }
 
@@ -616,7 +639,8 @@ int main(int argc, const char * const argv[])
                         pool) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to create temporary file %s" NL,
                         argv[0], temp_path);
-        exit(ERR_FILEPERM);
+        result = ERR_FILEPERM;
+        goto cleanup;
     }
     temp_cleanup = apr_palloc(pool, sizeof(*temp_cleanup));
     temp_cleanup->pool = pool;
@@ -633,7 +657,8 @@ int main(int argc, const char * const argv[])
                           APR_OS_DEFAULT, pool) != APR_SUCCESS) {
             apr_file_printf(errfile, "%s: unable to read file %s" NL,
                             argv[0], pwfilename);
-            exit(ERR_FILEPERM);
+            result = ERR_FILEPERM;
+            goto cleanup;
         }
         while (!interrupted &&
                (rv = apr_file_gets(line, sizeof(line), fpw)) == APR_SUCCESS) {
@@ -643,7 +668,8 @@ int main(int argc, const char * const argv[])
             if (length == sizeof(line) - 1 && line[length - 1] != '\n') {
                 apr_file_printf(errfile, "%s: overlong password file entry" NL,
                                 argv[0]);
-                exit(ERR_INVALID);
+                result = ERR_INVALID;
+                goto cleanup;
             }
 
             strcpy(cp, line);
@@ -653,7 +679,10 @@ int main(int argc, const char * const argv[])
             }
 
             if (!*scratch || (*scratch == '#')) {
-                putline(ftemp, line);
+                if (putline(ftemp, line) != APR_SUCCESS) {
+                    result = ERR_FILEPERM;
+                    goto cleanup;
+                }
                 ends_with_newline = length && line[length - 1] == '\n';
                 continue;
             }
@@ -673,11 +702,14 @@ int main(int argc, const char * const argv[])
                 apr_file_printf(errfile, "%s: The file %s does not appear "
                                          "to be a valid htpasswd file." NL,
                                 argv[0], pwfilename);
-                apr_file_close(fpw);
-                exit(ERR_INVALID);
+                result = ERR_INVALID;
+                goto cleanup;
             }
             if (strcmp(user, scratch) != 0) {
-                putline(ftemp, line);
+                if (putline(ftemp, line) != APR_SUCCESS) {
+                    result = ERR_FILEPERM;
+                    goto cleanup;
+                }
                 ends_with_newline = length && line[length - 1] == '\n';
                 continue;
             }
@@ -687,7 +719,10 @@ int main(int argc, const char * const argv[])
                      * Add him to the file.
                     */
                     apr_file_printf(errfile, "Updating ");
-                    putline(ftemp, record);
+                    if (putline(ftemp, record) != APR_SUCCESS) {
+                        result = ERR_FILEPERM;
+                        goto cleanup;
+                    }
                     ends_with_newline = 1;
                     found++;
                 }
@@ -700,26 +735,41 @@ int main(int argc, const char * const argv[])
                 }
             }
         }
-        if (apr_file_close(fpw) != APR_SUCCESS ||
-            (!interrupted && !APR_STATUS_IS_EOF(rv))) {
+        if (!interrupted && !APR_STATUS_IS_EOF(rv)) {
             apr_file_printf(errfile, "%s: unable to finish reading %s" NL,
                             argv[0], pwfilename);
-            exit(ERR_FILEPERM);
+            result = ERR_FILEPERM;
+            goto cleanup;
         }
+        if (apr_file_close(fpw) != APR_SUCCESS) {
+            fpw = NULL;
+            apr_file_printf(errfile, "%s: unable to finish reading %s" NL,
+                            argv[0], pwfilename);
+            result = ERR_FILEPERM;
+            goto cleanup;
+        }
+        fpw = NULL;
     }
     if (interrupted) {
-        exit(ERR_INTERRUPTED);
+        result = ERR_INTERRUPTED;
+        goto cleanup;
     }
     if (!found && !(mask & APHTP_DELUSER)) {
         apr_file_printf(errfile, "Adding ");
         if (!ends_with_newline) {
-            putline(ftemp, "\n");
+            if (putline(ftemp, "\n") != APR_SUCCESS) {
+                result = ERR_FILEPERM;
+                goto cleanup;
+            }
         }
-        putline(ftemp, record);
+        if (putline(ftemp, record) != APR_SUCCESS) {
+            result = ERR_FILEPERM;
+            goto cleanup;
+        }
     }
     else if (!found && (mask & APHTP_DELUSER)) {
         apr_file_printf(errfile, "User %s not found" NL, user);
-        exit(0);
+        goto cleanup;
     }
     apr_file_printf(errfile, "password for user %s" NL, user);
 
@@ -738,7 +788,8 @@ int main(int argc, const char * const argv[])
         if (rv != APR_SUCCESS) {
             apr_file_printf(errfile, "%s: unable to preserve file ownership" NL,
                             argv[0]);
-            exit(ERR_FILEPERM);
+            result = ERR_FILEPERM;
+            goto cleanup;
         }
     }
 #else
@@ -746,14 +797,15 @@ int main(int argc, const char * const argv[])
         apr_file_perms_set(temp_path, original.protection) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
                         argv[0]);
-        apr_file_close(ftemp);
-        exit(ERR_FILEPERM);
+        result = ERR_FILEPERM;
+        goto cleanup;
     }
 #endif
     if (apr_file_sync(ftemp) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to sync temporary password file" NL,
                         argv[0]);
-        exit(ERR_FILEPERM);
+        result = ERR_FILEPERM;
+        goto cleanup;
     }
 #ifdef __linux__
     if (existing_file) {
@@ -765,27 +817,48 @@ int main(int argc, const char * const argv[])
         if (rv != APR_SUCCESS) {
             apr_file_printf(errfile, "%s: unable to preserve file permissions" NL,
                             argv[0]);
-            apr_file_close(ftemp);
-            exit(ERR_FILEPERM);
+            result = ERR_FILEPERM;
+            goto cleanup;
         }
     }
 #endif
     if (apr_file_close(ftemp) != APR_SUCCESS) {
+        ftemp = NULL;
         apr_file_printf(errfile, "%s: unable to finalize temporary file" NL,
                         argv[0]);
-        exit(ERR_FILEPERM);
+        result = ERR_FILEPERM;
+        goto cleanup;
     }
+    ftemp = NULL;
     if (interrupted) {
-        exit(ERR_INTERRUPTED);
+        result = ERR_INTERRUPTED;
+        goto cleanup;
     }
     if (apr_file_rename(temp_path, pwfilename, pool) != APR_SUCCESS) {
         apr_file_printf(errfile, "%s: unable to update file %s" NL,
                         argv[0], pwfilename);
-        exit(ERR_FILEPERM);
+        result = ERR_FILEPERM;
+        goto cleanup;
     }
     apr_pool_cleanup_kill(pool, temp_cleanup, remove_temp_file);
+    temp_cleanup = NULL;
+cleanup:
+    if (fpw != NULL) {
+        apr_file_close(fpw);
+    }
+    if (ftemp != NULL) {
+        apr_file_close(ftemp);
+        ftemp = NULL;
+    }
+    if (temp_cleanup != NULL) {
+        apr_pool_cleanup_kill(pool, temp_cleanup, remove_temp_file);
+        remove_temp_file(temp_cleanup);
+        temp_cleanup = NULL;
+    }
     secure_zero(record, sizeof(record));
     secure_zero(line, sizeof(line));
     secure_zero(cp, sizeof(cp));
-    return 0;
+    sensitive_buffers[0] = sensitive_buffers[1] = sensitive_buffers[2] = NULL;
+    apr_pool_destroy(pool);
+    return result;
 }

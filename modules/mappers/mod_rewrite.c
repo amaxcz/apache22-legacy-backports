@@ -1943,13 +1943,17 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
                 if (ctx->uri && subreq_ok(r)) {
                     path = ctx->perdir ? la_u(ctx) : ctx->uri;
                     rr = ap_sub_req_lookup_uri(path, r, NULL);
-                    ctx->r = rr;
-                    result = apr_pstrdup(r->pool, lookup_variable(var+5, ctx));
-                    ctx->r = r;
-                    if (ctx->vary_this) {
-                        ctx->vary_this = apr_pstrdup(r->pool, ctx->vary_this);
+                    if (rr) {
+                        ctx->r = rr;
+                        result = apr_pstrdup(r->pool,
+                                             lookup_variable(var+5, ctx));
+                        ctx->r = r;
+                        if (ctx->vary_this) {
+                            ctx->vary_this = apr_pstrdup(r->pool,
+                                                        ctx->vary_this);
+                        }
+                        ap_destroy_sub_req(rr);
                     }
-                    ap_destroy_sub_req(rr);
 
                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
                                 "-> val=%s", path, var+5, result));
@@ -1981,13 +1985,17 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
                         rr = ap_sub_req_lookup_file(path, r, NULL);
                     }
 
-                    ctx->r = rr;
-                    result = apr_pstrdup(r->pool, lookup_variable(var+5, ctx));
-                    ctx->r = r;
-                    if (ctx->vary_this) {
-                        ctx->vary_this = apr_pstrdup(r->pool, ctx->vary_this);
+                    if (rr) {
+                        ctx->r = rr;
+                        result = apr_pstrdup(r->pool,
+                                             lookup_variable(var+5, ctx));
+                        ctx->r = r;
+                        if (ctx->vary_this) {
+                            ctx->vary_this = apr_pstrdup(r->pool,
+                                                        ctx->vary_this);
+                        }
+                        ap_destroy_sub_req(rr);
                     }
-                    ap_destroy_sub_req(rr);
 
                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
                                 "-> val=%s", path, var+5, result));
@@ -3991,28 +3999,32 @@ static int apply_rewrite_cond(rewritecond_entry *p, rewrite_ctx *ctx)
     case CONDPAT_LU_URL:
         if (*input && subreq_ok(r)) {
             rsub = ap_sub_req_lookup_uri(input, r, NULL);
-            if (rsub->status < 400) {
+            if (rsub && rsub->status < 400) {
                 rc = 1;
             }
-            rewritelog((r, 5, NULL, "RewriteCond URI (-U) check: "
-                        "path=%s -> status=%d", input, rsub->status));
-            ap_destroy_sub_req(rsub);
+            if (rsub) {
+                rewritelog((r, 5, NULL, "RewriteCond URI (-U) check: "
+                            "path=%s -> status=%d", input, rsub->status));
+                ap_destroy_sub_req(rsub);
+            }
         }
         break;
 
     case CONDPAT_LU_FILE:
         if (*input && subreq_ok(r)) {
             rsub = ap_sub_req_lookup_file(input, r, NULL);
-            if (rsub->status < 300 &&
+            if (rsub && rsub->status < 300 &&
                 /* double-check that file exists since default result is 200 */
                 apr_stat(&sb, rsub->filename, APR_FINFO_MIN,
                          r->pool) == APR_SUCCESS) {
                 rc = 1;
             }
-            rewritelog((r, 5, NULL, "RewriteCond file (-F) check: path=%s "
-                        "-> file=%s status=%d", input, rsub->filename,
-                        rsub->status));
-            ap_destroy_sub_req(rsub);
+            if (rsub) {
+                rewritelog((r, 5, NULL, "RewriteCond file (-F) check: path=%s "
+                            "-> file=%s status=%d", input, rsub->filename,
+                            rsub->status));
+                ap_destroy_sub_req(rsub);
+            }
         }
         break;
 

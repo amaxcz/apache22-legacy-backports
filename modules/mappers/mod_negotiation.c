@@ -1203,6 +1203,9 @@ static int read_types_multi(negotiation_state *neg)
          */
         sub_req = ap_sub_req_lookup_dirent(&dirent, r, AP_SUBREQ_MERGE_ARGS,
                                            NULL);
+        if (sub_req == NULL) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
 
         /* Double check, we still don't multi-resolve non-ordinary files
          */
@@ -2766,6 +2769,9 @@ static int setup_choice_response(request_rec *r, negotiation_state *neg,
         int status;
 
         sub_req = ap_sub_req_lookup_file(variant->file_name, r, r->output_filters);
+        if (sub_req == NULL) {
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         status = sub_req->status;
 
         if (status != HTTP_OK &&
@@ -3211,6 +3217,10 @@ static int handle_multi(request_rec *r)
          */
 
         sub_req = ap_sub_req_lookup_file(best->file_name, r, r->output_filters);
+        if (sub_req == NULL) {
+            res = HTTP_INTERNAL_SERVER_ERROR;
+            goto return_from_multi;
+        }
         if (sub_req->status != HTTP_OK) {
             res = sub_req->status;
             ap_destroy_sub_req(sub_req);

@@ -319,12 +319,17 @@ static int dav_rw_liveprop(dav_propdb *propdb, dav_elem_private *priv)
 }
 
 /* do a sub-request to fetch properties for the target resource's URI. */
-static void dav_do_prop_subreq(dav_propdb *propdb)
+static dav_error *dav_do_prop_subreq(dav_propdb *propdb)
 {
     /* perform a "GET" on the resource's URI (note that the resource
        may not correspond to the current request!). */
     propdb->subreq = ap_sub_req_lookup_uri(propdb->resource->uri, propdb->r,
                                            NULL);
+    if (propdb->subreq == NULL) {
+        return dav_new_error(propdb->p, HTTP_INTERNAL_SERVER_ERROR, 0,
+                             "Could not create DAV property subrequest.");
+    }
+    return NULL;
 }
 
 static dav_error * dav_insert_coreprop(dav_propdb *propdb,
@@ -368,9 +373,14 @@ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
                 */
                 value = dav_lock_get_activelock(propdb->r, locks,
                                                 &propdb->wb_lock);
+                if (value == NULL) {
+                    return dav_new_error(propdb->p,
+                                         HTTP_INTERNAL_SERVER_ERROR, 0,
+                                         "Could not serialize DAV lockdiscovery.");
+                }
 
                 /* make a copy to isolate it from changes to wb_lock */
-                value = apr_pstrdup(propdb->p, propdb->wb_lock.buf);
+                value = apr_pstrdup(propdb->p, value);
             }
         }
         break;
@@ -383,9 +393,11 @@ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
 
     case DAV_PROPID_CORE_getcontenttype:
         if (propdb->subreq == NULL) {
-            dav_do_prop_subreq(propdb);
+            if ((err = dav_do_prop_subreq(propdb)) != NULL) {
+                return err;
+            }
         }
-        if (propdb->subreq->content_type != NULL) {
+        if (propdb->subreq && propdb->subreq->content_type != NULL) {
             value = propdb->subreq->content_type;
         }
         break;
@@ -395,9 +407,12 @@ static dav_error * dav_insert_coreprop(dav_propdb *propdb,
         const char *lang;
 
         if (propdb->subreq == NULL) {
-            dav_do_prop_subreq(propdb);
+            if ((err = dav_do_prop_subreq(propdb)) != NULL) {
+                return err;
+            }
         }
-        if ((lang = apr_table_get(propdb->subreq->headers_out,
+        if (propdb->subreq &&
+            (lang = apr_table_get(propdb->subreq->headers_out,
                                  "Content-Language")) != NULL) {
             value = lang;
         }

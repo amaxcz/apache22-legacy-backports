@@ -26,6 +26,19 @@
 #endif
 
 #include "mod_dav.h"
+
+static int dav_lock_append(apr_pool_t *p, dav_buffer *pbuf, const char *str)
+{
+    apr_size_t len = strlen(str);
+
+    if (len >= APR_SIZE_MAX || len + 1 > APR_SIZE_MAX - pbuf->cur_len ||
+        !dav_check_bufsize_safe(p, pbuf, len + 1)) {
+        return 0;
+    }
+    memcpy(pbuf->buf + pbuf->cur_len, str, len + 1);
+    pbuf->cur_len += len;
+    return 1;
+}
 #include "http_log.h"
 #include "http_config.h"
 #include "http_protocol.h"
@@ -46,9 +59,7 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
                                                   dav_lock *lock,
                                                   dav_buffer *pbuf)
 {
-    dav_lock *lock_scan;
     const dav_hooks_locks *hooks = DAV_GET_HOOKS_LOCKS(r);
-    int count = 0;
     dav_buffer work_buf = { 0 };
     apr_pool_t *p = r->pool;
 
@@ -68,9 +79,6 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
     **       really need to have an exact size. Further, constructing
     **       locktoken strings could be relatively expensive.
     */
-    for (lock_scan = lock; lock_scan != NULL; lock_scan = lock_scan->next)
-        count++;
-
     /* if a buffer was not provided, then use an internal buffer */
     if (pbuf == NULL)
         pbuf = &work_buf;
@@ -78,52 +86,52 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
     /* reset the length before we start appending stuff */
     pbuf->cur_len = 0;
 
-    /* prep the buffer with a "good" size */
-    if ((apr_size_t)count > APR_SIZE_MAX / 300 ||
-        (apr_size_t)count * 300 > APR_SIZE_MAX - pbuf->cur_len) {
-        return NULL;
-    }
-    dav_check_bufsize(p, pbuf, (apr_size_t)count * 300);
-
     for (; lock != NULL; lock = lock->next) {
         char tmp[100];
+        const char *token;
 
 #if DAV_DEBUG
         if (lock->rectype == DAV_LOCKREC_INDIRECT_PARTIAL) {
             /* ### crap. design error */
-            dav_buffer_append(p, pbuf,
+            if (!dav_lock_append(p, pbuf,
                               "DESIGN ERROR: attempted to product an "
                               "activelock element from a partial, indirect "
                               "lock record. Creating an XML parsing error "
-                              "to ease detection of this situation: <");
+                              "to ease detection of this situation: <"))
+                return NULL;
         }
 #endif
 
-        dav_buffer_append(p, pbuf, "<D:activelock>" DEBUG_CR "<D:locktype>");
+        if (!dav_lock_append(p, pbuf,
+                             "<D:activelock>" DEBUG_CR "<D:locktype>"))
+            return NULL;
         switch (lock->type) {
         case DAV_LOCKTYPE_WRITE:
-            dav_buffer_append(p, pbuf, "<D:write/>");
+            if (!dav_lock_append(p, pbuf, "<D:write/>")) return NULL;
             break;
         default:
             /* ### internal error. log something? */
             break;
         }
-        dav_buffer_append(p, pbuf, "</D:locktype>" DEBUG_CR "<D:lockscope>");
+        if (!dav_lock_append(p, pbuf,
+                             "</D:locktype>" DEBUG_CR "<D:lockscope>"))
+            return NULL;
         switch (lock->scope) {
         case DAV_LOCKSCOPE_EXCLUSIVE:
-            dav_buffer_append(p, pbuf, "<D:exclusive/>");
+            if (!dav_lock_append(p, pbuf, "<D:exclusive/>")) return NULL;
             break;
         case DAV_LOCKSCOPE_SHARED:
-            dav_buffer_append(p, pbuf, "<D:shared/>");
+            if (!dav_lock_append(p, pbuf, "<D:shared/>")) return NULL;
             break;
         default:
             /* ### internal error. log something? */
             break;
         }
-        dav_buffer_append(p, pbuf, "</D:lockscope>" DEBUG_CR);
+        if (!dav_lock_append(p, pbuf, "</D:lockscope>" DEBUG_CR))
+            return NULL;
         sprintf(tmp, "<D:depth>%s</D:depth>" DEBUG_CR,
                 lock->depth == DAV_INFINITY ? "infinity" : "0");
-        dav_buffer_append(p, pbuf, tmp);
+        if (!dav_lock_append(p, pbuf, tmp)) return NULL;
 
         if (lock->owner) {
             /*
@@ -131,12 +139,12 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
             ** with namespace declarations and xml:lang handling. Just drop
             ** it in.
             */
-            dav_buffer_append(p, pbuf, lock->owner);
+            if (!dav_lock_append(p, pbuf, lock->owner)) return NULL;
         }
 
-        dav_buffer_append(p, pbuf, "<D:timeout>");
+        if (!dav_lock_append(p, pbuf, "<D:timeout>")) return NULL;
         if (lock->timeout == DAV_TIMEOUT_INFINITE) {
-            dav_buffer_append(p, pbuf, "Infinite");
+            if (!dav_lock_append(p, pbuf, "Infinite")) return NULL;
         }
         else {
             time_t now = time(NULL);
@@ -144,19 +152,19 @@ DAV_DECLARE(const char *) dav_lock_get_activelock(request_rec *r,
                                           ? (unsigned long)(lock->timeout - now)
                                           : 0UL;
             apr_snprintf(tmp, sizeof(tmp), "Second-%lu", remaining);
-            dav_buffer_append(p, pbuf, tmp);
+            if (!dav_lock_append(p, pbuf, tmp)) return NULL;
         }
 
-        dav_buffer_append(p, pbuf,
+        if (!dav_lock_append(p, pbuf,
                           "</D:timeout>" DEBUG_CR
                           "<D:locktoken>" DEBUG_CR
-                          "<D:href>");
-        dav_buffer_append(p, pbuf,
-                          (*hooks->format_locktoken)(p, lock->locktoken));
-        dav_buffer_append(p, pbuf,
+                          "<D:href>")) return NULL;
+        token = (*hooks->format_locktoken)(p, lock->locktoken);
+        if (token == NULL || !dav_lock_append(p, pbuf, token)) return NULL;
+        if (!dav_lock_append(p, pbuf,
                           "</D:href>" DEBUG_CR
                           "</D:locktoken>" DEBUG_CR
-                          "</D:activelock>" DEBUG_CR);
+                          "</D:activelock>" DEBUG_CR)) return NULL;
     }
 
     return pbuf->buf;

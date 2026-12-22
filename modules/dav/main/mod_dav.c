@@ -3072,6 +3072,7 @@ static int dav_method_lock(request_rec *r)
     dav_response *multi_response = NULL;
     dav_lockdb *lockdb;
     int resource_state;
+    const char *lock_xml = NULL;
 
     /* If no locks provider, decline the request */
     locks_hooks = DAV_GET_HOOKS_LOCKS(r);
@@ -3209,6 +3210,15 @@ static int dav_method_lock(request_rec *r)
         apr_table_set(r->headers_out, "Lock-Token", locktoken_txt);
     }
 
+    if (lock != NULL) {
+        lock_xml = dav_lock_get_activelock(r, lock, NULL);
+        if (lock_xml == NULL) {
+            err = dav_new_error(r->pool, HTTP_INTERNAL_SERVER_ERROR, 0,
+                                "Could not serialize DAV lockdiscovery.");
+            goto error;
+        }
+    }
+
     (*locks_hooks->close_lockdb)(lockdb);
 
     r->status = HTTP_OK;
@@ -3222,7 +3232,7 @@ static int dav_method_lock(request_rec *r)
                    "<D:lockdiscovery>" DEBUG_CR
                    "%s" DEBUG_CR
                    "</D:lockdiscovery>" DEBUG_CR,
-                   dav_lock_get_activelock(r, lock, NULL));
+                   lock_xml);
     }
     ap_rputs("</D:prop>", r);
 

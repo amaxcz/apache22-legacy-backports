@@ -2401,6 +2401,9 @@ static int revision_suffix(request_rec *r)
                 MODNAME ": subrequest lookup for %s", sub_filename);
 #endif /* MIME_MAGIC_DEBUG */
     sub = ap_sub_req_lookup_file(sub_filename, r, NULL);
+    if (sub == NULL) {
+        return 0;
+    }
 
     /* extract content type/encoding/language from sub-request */
     if (sub->content_type) {

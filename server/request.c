@@ -1572,8 +1572,13 @@ static request_rec *make_sub_request(const request_rec *r,
 {
     apr_pool_t *rrp;
     request_rec *rnew;
+    apr_status_t rv;
 
-    apr_pool_create(&rrp, r->pool);
+    if ((rv = apr_pool_create(&rrp, r->pool)) != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "Unable to create subrequest pool");
+        return NULL;
+    }
     apr_pool_tag(rrp, "subrequest");
     rnew = apr_pcalloc(rrp, sizeof(request_rec));
     rnew->pool = rrp;
@@ -1694,6 +1699,9 @@ AP_DECLARE(request_rec *) ap_sub_req_method_uri(const char *method,
     char *udir;
 
     rnew = make_sub_request(r, next_filter);
+    if (rnew == NULL) {
+        return NULL;
+    }
 
     /* would be nicer to pass "method" to ap_set_sub_req_protocol */
     rnew->method = method;
@@ -1761,6 +1769,9 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_dirent(const apr_finfo_t *dirent,
     char *udir;
 
     rnew = make_sub_request(r, next_filter);
+    if (rnew == NULL) {
+        return NULL;
+    }
 
     /* Special case: we are looking at a relative lookup in the same directory.
      * This is 100% safe, since dirent->name just came from the filesystem.
@@ -1889,6 +1900,9 @@ AP_DECLARE(request_rec *) ap_sub_req_lookup_file(const char *new_file,
     apr_size_t fdirlen;
 
     rnew = make_sub_request(r, next_filter);
+    if (rnew == NULL) {
+        return NULL;
+    }
 
     fdir = ap_make_dirstr_parent(rnew->pool, r->filename);
     fdirlen = strlen(fdir);

@@ -407,7 +407,7 @@ AP_DECLARE(void) ap_add_cgi_vars(request_rec *r)
         pa_req = ap_sub_req_lookup_uri(ap_escape_uri(r->pool, r->path_info), r,
                                        NULL);
 
-        if (pa_req->filename) {
+        if (pa_req && pa_req->filename) {
             char *pt = apr_pstrcat(r->pool, pa_req->filename, pa_req->path_info,
                                   NULL);
 #ifdef WIN32
@@ -416,7 +416,9 @@ AP_DECLARE(void) ap_add_cgi_vars(request_rec *r)
 #endif
             apr_table_setn(e, "PATH_TRANSLATED", pt);
         }
-        ap_destroy_sub_req(pa_req);
+        if (pa_req) {
+            ap_destroy_sub_req(pa_req);
+        }
     }
 }
 
