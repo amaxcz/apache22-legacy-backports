@@ -209,3 +209,4 @@ hardening-audit-1207-residual-fixes.patch
 hardening-audit-1207-dav-buffer-state.patch
 hardening-audit-1207-dav-null-buffer-state.patch
 hardening-audit-1207-dav-live-rollback.patch
+hardening-audit-1207-dav-rollback-comment.patch

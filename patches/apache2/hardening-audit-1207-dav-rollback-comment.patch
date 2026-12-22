@@ -1,0 +1,25 @@
+From 9141a2357ad7be0718b27f0ae4a6df6cf0d258c1 Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 17:06:29 +0100
+Subject: [PATCH] docs: clarify DAV property rollback behavior
+
+
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index 207f722..b661aa2 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -1053,12 +1053,8 @@ DAV_DECLARE_NONSTD(void) dav_prop_exec(dav_prop_ctx *ctx)
+             err = (*propdb->db_hooks->store)(propdb->db, &name, ctx->prop,
+                                              propdb->mapping);
+ 
+-            /*
+-            ** If an error occurred, then assume that we didn't change the
+-            ** value. Remove the rollback item so that we don't try to set
+-            ** its value during the rollback.
+-            */
+-            /* ### euh... where is the removal? */
++            /* Keep the old value snapshot on error: store() may have
++             * changed the database before reporting failure. */
+         }
+         else if (ctx->operation == DAV_PROP_OP_DELETE) {
+ 
