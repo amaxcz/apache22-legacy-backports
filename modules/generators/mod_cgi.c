@@ -494,13 +494,21 @@ static apr_status_t run_cgi_child(apr_file_t **script_out,
 
             if (e_info->prog_type == RUN_AS_CGI) {
                 *script_out = procnew->in;
-                if (!*script_out)
+                if (!*script_out) {
+                    apr_file_close(*script_in);
+                    *script_in = NULL;
                     return APR_EBADF;
+                }
                 apr_file_pipe_timeout_set(*script_out, r->server->timeout);
 
                 *script_err = procnew->err;
-                if (!*script_err)
+                if (!*script_err) {
+                    apr_file_close(*script_out);
+                    *script_out = NULL;
+                    apr_file_close(*script_in);
+                    *script_in = NULL;
                     return APR_EBADF;
+                }
                 apr_file_pipe_timeout_set(*script_err, r->server->timeout);
             }
         }
@@ -766,6 +774,11 @@ static apr_status_t cgi_bucket_read(apr_bucket *b, const char **str,
                 /* stderr */
                 apr_status_t rv2 = log_script_err(data->r, results[0].desc.f);
                 if (APR_STATUS_IS_EOF(rv2)) {
+                    apr_pollset_remove(data->pollset, &results[0]);
+                }
+                else if (rv2 != APR_SUCCESS && !APR_STATUS_IS_EAGAIN(rv2)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, rv2, data->r,
+                                  "error reading CGI stderr");
                     apr_pollset_remove(data->pollset, &results[0]);
                 }
             }

@@ -649,6 +649,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                     break;
                 }
                 if (rv != APR_SUCCESS) {
+                    apr_brigade_cleanup(b);
                     return rv;
                 }
                 eblock = APR_NONBLOCK_READ;
@@ -695,12 +696,14 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                                 rv = apr_bucket_read(temp, &str, &n, APR_BLOCK_READ);
                                 if (rv != APR_SUCCESS) {
                                     apr_brigade_destroy(temp_brig);
+                                    apr_brigade_cleanup(b);
                                     return rv;
                                 }
                                 rv = apr_brigade_write(temp_brig, NULL, NULL,
                                                        str, n);
                                 if (rv != APR_SUCCESS) {
                                     apr_brigade_destroy(temp_brig);
+                                    apr_brigade_cleanup(b);
                                     return rv;
                                 }
                                 d = temp;
@@ -716,6 +719,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                             rv = apr_bucket_read(temp, &str, &n, APR_BLOCK_READ);
                             if (rv != APR_SUCCESS) {
                                 apr_brigade_destroy(temp_brig);
+                                apr_brigade_cleanup(b);
                                 return rv;
                             }
                             vec[nvec].iov_base = (char*) str;
@@ -738,6 +742,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                                                      APR_BLOCK_READ);
                                 if (rv != APR_SUCCESS) {
                                     apr_brigade_destroy(temp_brig);
+                                    apr_brigade_cleanup(b);
                                     return rv;
                                 }
                                 vec[nvec].iov_base = (char*) str;
@@ -794,6 +799,15 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
          *      (IOW, this response is a bit more complex, but we save it
          *       with the hope of concatenating with another response)
          */
+        if (flen > APR_SIZE_MAX - nbytes) {
+            ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c,
+                          "core_output_filter: output size overflow");
+            apr_brigade_cleanup(b);
+            if (more) {
+                apr_brigade_destroy(more);
+            }
+            return APR_EGENERAL;
+        }
         if (nbytes + flen < AP_MIN_BYTES_TO_WRITE
             && !AP_BUCKET_IS_EOC(last_e)
             && ((!fd && !more && !APR_BUCKET_IS_FLUSH(last_e))
@@ -835,6 +849,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
                             ap_log_cerror(APLOG_MARK, APLOG_ERR, rv,
                                           c, "core_output_filter:"
                                           " Error reading from bucket.");
+                            apr_brigade_cleanup(b);
                             return rv;
                         }
                     }
@@ -843,6 +858,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
             if (!ctx->deferred_write_pool) {
                 rv = apr_pool_create(&ctx->deferred_write_pool, c->pool);
                 if (rv != APR_SUCCESS) {
+                    apr_brigade_cleanup(b);
                     return rv;
                 }
                 apr_pool_tag(ctx->deferred_write_pool, "deferred_write");

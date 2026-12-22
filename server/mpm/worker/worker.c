@@ -758,6 +758,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
                 }
 
                 if (apr_atomic_cas32(&listener_may_exit, 0, 0)) break;
+                if (numdesc <= 0) continue;
 
                 /* We can always use pdesc[0], but sockets at position N
                  * could end up completely starved of attention in a very
