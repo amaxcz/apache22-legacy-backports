@@ -91,7 +91,7 @@ static int dav_check_bufsize_checked(apr_pool_t *p, dav_buffer *pbuf,
     if (pbuf->buf != NULL && needed <= pbuf->alloc_len) {
         return 1;
     }
-    if (pbuf->buf == NULL && pbuf->alloc_len != 0) {
+    if (pbuf->buf == NULL && (pbuf->cur_len != 0 || pbuf->alloc_len != 0)) {
         return 0;
     }
     if (extra_needed > APR_SIZE_MAX - DAV_BUFFER_PAD
