@@ -216,3 +216,4 @@ hardening-audit-2325-ldap-alias-ssl.patch
 hardening-audit-2325-status-and-asis.patch
 hardening-audit-2325-null-handlers.patch
 hardening-audit-2325-formats-and-resources.patch
+hardening-audit-2325-xml-ftp-balancer.patch

@@ -1,0 +1,190 @@
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index a8a4cf3..060a304 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -946,7 +946,9 @@ static int balancer_handler(request_rec *r)
+         balancer = (proxy_balancer *)conf->balancers->elts;
+         for (i = 0; i < conf->balancers->nelts; i++) {
+             ap_rputs("    <httpd:balancer>\n", r);
+-            ap_rvputs(r, "      <httpd:name>", balancer->name, "</httpd:name>\n", NULL);
++            ap_rvputs(r, "      <httpd:name>",
++                      ap_escape_html(r->pool, balancer->name),
++                      "</httpd:name>\n", NULL);
+             ap_rputs("      <httpd:workers>\n", r);
+             worker = (proxy_worker *)balancer->workers->elts;
+             for (n = 0; n < balancer->workers->nelts; n++) {
+@@ -959,9 +961,11 @@ static int balancer_handler(request_rec *r)
+                     return HTTP_SERVICE_UNAVAILABLE;
+                 }
+                 ap_rputs("        <httpd:worker>\n", r);
+-                ap_rvputs(r, "          <httpd:scheme>", worker->scheme,
++                ap_rvputs(r, "          <httpd:scheme>",
++                          ap_escape_html(r->pool, worker->scheme),
+                           "</httpd:scheme>\n", NULL);
+-                ap_rvputs(r, "          <httpd:hostname>", worker->hostname,
++                ap_rvputs(r, "          <httpd:hostname>",
++                          ap_escape_html(r->pool, worker->hostname),
+                           "</httpd:hostname>\n", NULL);
+                ap_rprintf(r, "          <httpd:loadfactor>%d</httpd:loadfactor>\n",
+                           factor);
+@@ -990,12 +994,14 @@ static int balancer_handler(request_rec *r)
+         for (i = 0; i < conf->balancers->nelts; i++) {
+ 
+             ap_rputs("<hr />\n<h3>LoadBalancer Status for ", r);
+-            ap_rvputs(r, balancer->name, "</h3>\n\n", NULL);
++            ap_rvputs(r, ap_escape_html(r->pool, balancer->name),
++                      "</h3>\n\n", NULL);
+             ap_rputs("\n\n<table border=\"0\" style=\"text-align: left;\"><tr>"
+                 "<th>StickySession</th><th>Timeout</th><th>FailoverAttempts</th><th>Method</th>"
+                 "</tr>\n<tr>", r);
+             if (balancer->sticky) {
+-                ap_rvputs(r, "<td>", balancer->sticky, NULL);
++                ap_rvputs(r, "<td>",
++                          ap_escape_html(r->pool, balancer->sticky), NULL);
+             }
+             else {
+                 ap_rputs("<td> - ", r);
+@@ -1004,7 +1010,7 @@ static int balancer_handler(request_rec *r)
+                 apr_time_sec(balancer->timeout));
+             ap_rprintf(r, "<td>%d</td>\n", balancer->max_attempts);
+             ap_rprintf(r, "<td>%s</td>\n",
+-                       balancer->lbmethod->name);
++                       ap_escape_html(r->pool, balancer->lbmethod->name));
+             ap_rputs("</table>\n<br />", r);
+             ap_rputs("\n\n<table border=\"0\" style=\"text-align: left;\"><tr>"
+                 "<th>Worker URL</th>"
+@@ -1033,12 +1039,18 @@ static int balancer_handler(request_rec *r)
+                     return HTTP_SERVICE_UNAVAILABLE;
+                 }
+                 ap_rvputs(r, "<tr>\n<td><a href=\"",
+-                          ap_escape_uri(r->pool, r->uri), "?b=",
+-                          balancer->name + sizeof("balancer://") - 1, "&w=",
+-                          ap_escape_uri(r->pool, worker->name),
+-                          "&nonce=", balancer_nonce, 
++                          ap_escape_html(r->pool,
++                                         ap_escape_uri(r->pool, r->uri)), "?b=",
++                          ap_escape_html(r->pool,
++                                         ap_escape_uri(r->pool,
++                                                       balancer->name + sizeof("balancer://") - 1)),
++                          "&amp;w=",
++                          ap_escape_html(r->pool,
++                                         ap_escape_uri(r->pool, worker->name)),
++                          "&amp;nonce=", balancer_nonce,
+                           "\">", NULL);
+-                ap_rvputs(r, worker->name, "</a></td>", NULL);
++                ap_rvputs(r, ap_escape_html(r->pool, worker->name),
++                          "</a></td>", NULL);
+                 ap_rvputs(r, "<td>", ap_escape_html(r->pool, route),
+                           NULL);
+                 ap_rvputs(r, "</td><td>",
+@@ -1087,9 +1099,12 @@ static int balancer_handler(request_rec *r)
+                 return HTTP_SERVICE_UNAVAILABLE;
+             }
+             ap_rputs("<h3>Edit worker settings for ", r);
+-            ap_rvputs(r, wsel->name, "</h3>\n", NULL);
++            ap_rvputs(r, ap_escape_html(r->pool, wsel->name),
++                      "</h3>\n", NULL);
+             ap_rvputs(r, "<form method=\"GET\" action=\"", NULL);
+-            ap_rvputs(r, ap_escape_uri(r->pool, r->uri), "\">\n<dl>", NULL);
++            ap_rvputs(r, ap_escape_html(r->pool,
++                                       ap_escape_uri(r->pool, r->uri)),
++                      "\">\n<dl>", NULL);
+             ap_rputs("<table><tr><td>Load factor:</td><td><input name=\"lf\" type=text ", r);
+             ap_rprintf(r, "value=\"%d\"></td></tr>\n", factor);
+             ap_rputs("<tr><td>LB Set:</td><td><input name=\"ls\" type=text ", r);
+@@ -1111,9 +1126,14 @@ static int balancer_handler(request_rec *r)
+             ap_rputs("></td></tr>\n", r);
+             ap_rputs("<tr><td colspan=2><input type=submit value=\"Submit\"></td></tr>\n", r);
+             ap_rvputs(r, "</table>\n<input type=hidden name=\"w\" ",  NULL);
+-            ap_rvputs(r, "value=\"", ap_escape_uri(r->pool, wsel->name), "\">\n", NULL);
++            ap_rvputs(r, "value=\"",
++                      ap_escape_html(r->pool,
++                                     ap_escape_uri(r->pool, wsel->name)),
++                      "\">\n", NULL);
+             ap_rvputs(r, "<input type=hidden name=\"b\" ", NULL);
+-            ap_rvputs(r, "value=\"", bsel->name + sizeof("balancer://") - 1,
++            ap_rvputs(r, "value=\"",
++                      ap_escape_html(r->pool,
++                                     bsel->name + sizeof("balancer://") - 1),
+                       "\">\n", NULL);
+             ap_rvputs(r, "<input type=hidden name=\"nonce\" value=\"", 
+                       balancer_nonce, "\">\n", NULL);
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index 17e296b..ccd607a 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -306,6 +306,7 @@ static int ftp_getrc_msg(conn_rec *ftp_ctrl, apr_bucket_brigade *bb, char *msgbu
+ 
+ typedef struct {
+     apr_bucket_brigade *in;
++    apr_bucket_brigade *out;
+     ap_regex_t *ls_regex;
+     char buffer[MAX_STRING_LEN];
+     int firstfile;
+@@ -325,7 +326,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+     request_rec *r = f->r;
+     conn_rec *c = r->connection;
+     apr_pool_t *p = r->pool;
+-    apr_bucket_brigade *out = apr_brigade_create(p, c->bucket_alloc);
++    apr_bucket_brigade *out;
+     apr_status_t rv;
+     apr_size_t line_len;
+ 
+@@ -340,6 +341,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+     if (!ctx) {
+         f->ctx = ctx = apr_pcalloc(p, sizeof(*ctx));
+         ctx->in = apr_brigade_create(p, c->bucket_alloc);
++        ctx->out = apr_brigade_create(p, c->bucket_alloc);
+         ctx->firstfile = 1;
+         ctx->searchidx = 0;
+         ctx->buffer[0] = 0;
+@@ -349,6 +351,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+             return APR_ENOMEM;
+         }
+     }
++    out = ctx->out;
+ 
+     /* combine the stored and the new */
+     APR_BRIGADE_CONCAT(ctx->in, in);
+@@ -641,7 +644,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
+             return rv;
+         }
+-        apr_brigade_destroy(out);
++        apr_brigade_cleanup(out);
+     }
+ 
+     return APR_SUCCESS;
+diff --git a/server/util_xml.c b/server/util_xml.c
+index dbc6b11..6860226 100644
+--- a/server/util_xml.c
++++ b/server/util_xml.c
+@@ -70,6 +70,7 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
+         {
+             const char *data;
+             apr_size_t len;
++            apr_size_t chunk;
+ 
+             if (APR_BUCKET_IS_EOS(bucket)) {
+                 seen_eos = 1;
+@@ -101,9 +102,17 @@ AP_DECLARE(int) ap_xml_parse_input(request_rec * r, apr_xml_doc **pdoc)
+                 goto read_error;
+             }
+ 
+-            status = apr_xml_parser_feed(parser, data, len);
+-            if (status) {
+-                goto parser_error;
++            /* APR-util passes its size_t length to Expat as an int.  Feed
++             * bounded pieces even if an input filter returns a bucket larger
++             * than the requested READ_BLOCKSIZE. */
++            while (len) {
++                chunk = len > READ_BLOCKSIZE ? READ_BLOCKSIZE : len;
++                status = apr_xml_parser_feed(parser, data, chunk);
++                if (status) {
++                    goto parser_error;
++                }
++                data += chunk;
++                len -= chunk;
+             }
+         }
+ 
