@@ -1,0 +1,23 @@
+From 2229ffbb8a569a1fe30188fe5a691c76e1d21aa5 Mon Sep 17 00:00:00 2001
+From: Aleksey Maximov <amaxcz@gmail.com>
+Date: Tue, 22 Dec 2026 17:04:10 +0100
+Subject: [PATCH] fix: skip DAV live rollback without state
+
+
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index 776dc7b..207f722 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -1072,6 +1072,12 @@ DAV_DECLARE_NONSTD(void) dav_prop_exec(dav_prop_ctx *ctx)
+     }
+ 
+   error:
++    /* A failed live-property update may not have produced rollback state. */
++    if (err != NULL && ctx->is_liveprop &&
++        ctx->rollback->liveprop == NULL) {
++        ctx->rollback = NULL;
++    }
++
+     /* push a more specific error here */
+     if (err != NULL) {
+         /*
