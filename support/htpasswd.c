@@ -588,6 +588,11 @@ int main(int argc, const char * const argv[])
     }
 #endif
 
+    /*
+     * This administrative tool assumes a trusted parent directory and
+     * serialized updates. The temporary-file replacement avoids publishing
+     * partially written contents, but does not lock concurrent writers.
+     */
     if (!(mask & APHTP_NOFILE)) {
         apr_signal(SIGINT, interrupt_handler);
         rv = apr_stat(&original, pwfilename, APR_FINFO_TYPE | APR_FINFO_OWNER |

@@ -574,7 +574,9 @@ int main(int argc, char *argv[])
     }
 
     /*
-     * Error out if cwd is writable by others.
+     * The CGI directory must not be writable by group or other users; the
+     * ownership check below also requires it to belong to the target account.
+     * A replacement made by that account still runs with the same identity.
      */
     if ((dir_info.st_mode & S_IWOTH) || (dir_info.st_mode & S_IWGRP)) {
         log_err("directory is writable by others: (%s)\n", cwd);
