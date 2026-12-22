@@ -977,7 +977,8 @@ static int cgi_handler(request_rec *r)
         if (script_in) apr_file_close(script_in);
         if (script_err) apr_file_close(script_err);
         apr_brigade_cleanup(bb);
-        return HTTP_INTERNAL_SERVER_ERROR;
+        return body_read_error == AP_FILTER_ERROR ? AP_FILTER_ERROR :
+               HTTP_INTERNAL_SERVER_ERROR;
     }
 
     if (conf->logname) {

@@ -607,7 +607,10 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
                 }
 
                 /* How many bytes did we just read? */
-                apr_brigade_length(b, 0, &totalread);
+                rv = apr_brigade_length(b, 0, &totalread);
+                if (rv != APR_SUCCESS || totalread < 0) {
+                    return rv != APR_SUCCESS ? rv : APR_EGENERAL;
+                }
 
                 /* If this happens, we have a bucket of unknown length.  Die because
                  * it means our assumptions have changed. */
@@ -636,6 +639,10 @@ apr_status_t ap_http_filter(ap_filter_t *f, apr_bucket_brigade *b,
                      * lengths which may not really count.  This seems to be up
                      * for interpretation.
                      */
+                    if (totalread > APR_INT64_MAX - ctx->limit_used) {
+                        return bail_out_on_error(ctx, f,
+                                                 HTTP_REQUEST_ENTITY_TOO_LARGE);
+                    }
                     ctx->limit_used += totalread;
                     if (ctx->limit < ctx->limit_used) {
                         ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, f->r,

@@ -1088,8 +1088,12 @@ static void emit_head(request_rec *r, char *header_fname, int suppress_amble,
                  * code.  The long-term solution is to remove the ap_r*
                  * functions.
                  */
-                for (f=rr->output_filters;
+                for (f=rr->output_filters; f &&
                      f->frec != ap_subreq_core_filter_handle; f = f->next);
+                if (!f) {
+                    ap_destroy_sub_req(rr);
+                    continue;
+                }
                 f->next = r->output_filters;
 
                 /*
@@ -1180,8 +1184,12 @@ static void emit_tail(request_rec *r, char *readme_fname, int suppress_amble)
             if (!strcasecmp(ap_field_noparam(r->pool, rr->content_type),
                             "text/html")) {
                 ap_filter_t *f;
-                for (f=rr->output_filters;
+                for (f=rr->output_filters; f &&
                      f->frec != ap_subreq_core_filter_handle; f = f->next);
+                if (!f) {
+                    ap_destroy_sub_req(rr);
+                    continue;
+                }
                 f->next = r->output_filters;
 
 
@@ -1407,7 +1415,9 @@ static struct ent *make_autoindex_entry(const apr_finfo_t *dirent,
             rr->filename = ap_make_dirstr_parent (rr->pool, rr->filename);
 
             /* omit the trailing slash (1.3 compat) */
-            rr->filename[strlen(rr->filename) - 1] = '\0';
+            if (rr->filename && *rr->filename) {
+                rr->filename[strlen(rr->filename) - 1] = '\0';
+            }
 
             if (!(p->icon = find_icon(d, rr, 1))) {
                 p->icon = find_default_icon(d, "^^DIRECTORY^^");
@@ -2215,10 +2225,11 @@ static int index_directory(request_rec *r,
     }
 
     /* Spew HTML preamble */
-    title_endp = title_name + strlen(title_name) - 1;
-
-    while (title_endp > title_name && *title_endp == '/') {
-        *title_endp-- = '\0';
+    if (*title_name) {
+        title_endp = title_name + strlen(title_name) - 1;
+        while (title_endp > title_name && *title_endp == '/') {
+            *title_endp-- = '\0';
+        }
     }
 
     emit_head(r, find_header(autoindex_conf, r),

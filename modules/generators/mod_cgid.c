@@ -1475,7 +1475,7 @@ static int cgid_handler(request_rec *r)
     int seen_eos, child_stopped_reading;
     int sd;
     char **env;
-    apr_file_t *tempsock;
+    apr_file_t *tempsock = NULL;
     struct cleanup_script_info *info;
     apr_status_t rv;
     apr_status_t body_read_error = APR_SUCCESS;
@@ -1563,7 +1563,13 @@ static int cgid_handler(request_rec *r)
      * get rid of the cleanup we registered when we created the socket.
      */
 
-    apr_os_pipe_put_ex(&tempsock, &sd, 1, r->pool);
+    rv = apr_os_pipe_put_ex(&tempsock, &sd, 1, r->pool);
+    if (rv != APR_SUCCESS || !tempsock) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "Unable to wrap CGI daemon socket");
+        apr_pool_cleanup_run(r->pool, (void *)((long)sd), close_unix_socket);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     if (dc->timeout > 0) { 
         apr_file_pipe_timeout_set(tempsock, dc->timeout);
     }
@@ -1597,6 +1603,8 @@ static int cgid_handler(request_rec *r)
         if (rv != APR_SUCCESS) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
                           "Error reading request entity data");
+            apr_file_close(tempsock);
+            apr_brigade_cleanup(bb);
             return rv == AP_FILTER_ERROR ? AP_FILTER_ERROR : HTTP_INTERNAL_SERVER_ERROR;
         }
 
@@ -1667,7 +1675,8 @@ static int cgid_handler(request_rec *r)
     if (body_read_error != APR_SUCCESS) {
         apr_brigade_cleanup(bb);
         apr_file_close(tempsock);
-        return HTTP_INTERNAL_SERVER_ERROR;
+        return body_read_error == AP_FILTER_ERROR ? AP_FILTER_ERROR :
+               HTTP_INTERNAL_SERVER_ERROR;
     }
 
     if (conf->logname) {
@@ -1688,8 +1697,17 @@ static int cgid_handler(request_rec *r)
 
         bb = apr_brigade_create(r->pool, c->bucket_alloc);
         b = apr_bucket_pipe_create(tempsock, c->bucket_alloc);
+        if (!b) {
+            apr_file_close(tempsock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
         b = apr_bucket_eos_create(c->bucket_alloc);
+        if (!b) {
+            apr_brigade_cleanup(bb);
+            apr_file_close(tempsock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
 
         ret = ap_scan_script_header_err_brigade(r, bb, sbuf);
@@ -1789,8 +1807,17 @@ static int cgid_handler(request_rec *r)
 
         bb = apr_brigade_create(r->pool, c->bucket_alloc);
         b = apr_bucket_pipe_create(tempsock, c->bucket_alloc);
+        if (!b) {
+            apr_file_close(tempsock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
         b = apr_bucket_eos_create(c->bucket_alloc);
+        if (!b) {
+            apr_brigade_cleanup(bb);
+            apr_file_close(tempsock);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
         ap_pass_brigade(r->output_filters, bb);
     }
@@ -1939,7 +1966,13 @@ static int include_cmd(include_ctx_t *ctx, ap_filter_t *f,
      * a cleanup for the apr_file_t which will close the socket, so we'll
      * get rid of the cleanup we registered when we created the socket.
      */
-    apr_os_pipe_put_ex(&tempsock, &sd, 1, r->pool);
+    rv = apr_os_pipe_put_ex(&tempsock, &sd, 1, r->pool);
+    if (rv != APR_SUCCESS || !tempsock) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                      "Unable to wrap CGI daemon socket");
+        apr_pool_cleanup_run(r->pool, (void *)((long)sd), close_unix_socket);
+        return APR_EGENERAL;
+    }
     if (dc->timeout > 0) {
         apr_file_pipe_timeout_set(tempsock, dc->timeout);
     }
@@ -1949,8 +1982,15 @@ static int include_cmd(include_ctx_t *ctx, ap_filter_t *f,
 
     apr_pool_cleanup_kill(r->pool, (void *)((long)sd), close_unix_socket);
 
-    APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_pipe_create(tempsock,
-                            f->c->bucket_alloc));
+    {
+        apr_bucket *pipe_bucket = apr_bucket_pipe_create(tempsock,
+                                                         f->c->bucket_alloc);
+        if (!pipe_bucket) {
+            apr_file_close(tempsock);
+            return APR_ENOMEM;
+        }
+        APR_BRIGADE_INSERT_TAIL(bb, pipe_bucket);
+    }
     ctx->flush_now = 1;
 
     return APR_SUCCESS;
