@@ -55,6 +55,9 @@ static void dav_register_liveprop_namespace(apr_pool_t *p, const char *uri)
 
 DAV_DECLARE(long) dav_get_liveprop_ns_index(const char *uri)
 {
+    if (dav_liveprop_uris == NULL || uri == NULL) {
+        return 0;
+    }
     return (long)apr_hash_get(dav_liveprop_uris, uri, APR_HASH_KEY_STRING);
 }
 
@@ -66,7 +69,12 @@ DAV_DECLARE(long) dav_get_liveprop_ns_count(void)
 DAV_DECLARE(void) dav_add_all_liveprop_xmlns(apr_pool_t *p,
                                              apr_text_header *phdr)
 {
-    apr_hash_index_t *idx = apr_hash_first(p, dav_liveprop_uris);
+    apr_hash_index_t *idx;
+
+    if (dav_liveprop_uris == NULL) {
+        return;
+    }
+    idx = apr_hash_first(p, dav_liveprop_uris);
 
     for ( ; idx != NULL; idx = apr_hash_next(idx) ) {
         const void *key;
@@ -84,9 +92,16 @@ DAV_DECLARE(int) dav_do_find_liveprop(const char *ns_uri, const char *name,
                                       const dav_liveprop_group *group,
                                       const dav_hooks_liveprop **hooks)
 {
-    const char * const *uris = group->namespace_uris;
+    const char * const *uris;
     const dav_liveprop_spec *scan;
     int ns;
+
+    if (ns_uri == NULL || name == NULL || group == NULL ||
+        group->namespace_uris == NULL || group->specs == NULL ||
+        hooks == NULL) {
+        return 0;
+    }
+    uris = group->namespace_uris;
 
     /* first: locate the namespace in the namespace table */
     for (ns = 0; uris[ns] != NULL; ++ns)

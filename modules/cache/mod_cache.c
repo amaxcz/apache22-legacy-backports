@@ -1346,11 +1346,15 @@ static const char *add_cache_enable(cmd_parms *parms, void *dummy,
     conf =
         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
                                                   &cache_module);
-    new = apr_array_push(conf->cacheenable);
-    new->type = type;
-    if (apr_uri_parse(parms->pool, url, &(new->url))) {
-        return NULL;
+    {
+        apr_uri_t parsed_url;
+        if (apr_uri_parse(parms->pool, url, &parsed_url) != APR_SUCCESS) {
+            return "CacheEnable: invalid URL";
+        }
+        new = apr_array_push(conf->cacheenable);
+        new->url = parsed_url;
     }
+    new->type = type;
     if (new->url.path) {
         new->pathlen = strlen(new->url.path);
     } else {
@@ -1369,9 +1373,13 @@ static const char *add_cache_disable(cmd_parms *parms, void *dummy,
     conf =
         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
                                                   &cache_module);
-    new = apr_array_push(conf->cachedisable);
-    if (apr_uri_parse(parms->pool, url, &(new->url))) {
-        return NULL;
+    {
+        apr_uri_t parsed_url;
+        if (apr_uri_parse(parms->pool, url, &parsed_url) != APR_SUCCESS) {
+            return "CacheDisable: invalid URL";
+        }
+        new = apr_array_push(conf->cachedisable);
+        new->url = parsed_url;
     }
     if (new->url.path) {
         new->pathlen = strlen(new->url.path);

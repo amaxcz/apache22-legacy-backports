@@ -237,7 +237,10 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
         goto out;
     }
 
-    rv = apr_socket_timeout_set(ccfg->socket, MIN(time_left, saved_sock_timeout));
+    rv = apr_socket_timeout_set(ccfg->socket,
+                                (saved_sock_timeout >= 0 &&
+                                 saved_sock_timeout < time_left)
+                                ? saved_sock_timeout : time_left);
     if (rv != APR_SUCCESS) {
         goto out;
     }
@@ -306,6 +309,20 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
 #else
             rv = apr_socket_wait(ccfg->socket, APR_WAIT_READ);
 #endif
+            if (APR_STATUS_IS_EINTR(rv)) {
+                rv = check_time_left(ccfg, &time_left);
+                if (rv != APR_SUCCESS) {
+                    break;
+                }
+                rv = apr_socket_timeout_set(ccfg->socket,
+                        (saved_sock_timeout >= 0 &&
+                         saved_sock_timeout < time_left)
+                        ? saved_sock_timeout : time_left);
+                if (rv != APR_SUCCESS) {
+                    break;
+                }
+                continue;
+            }
             if (rv != APR_SUCCESS)
                 break;
 
@@ -314,7 +331,9 @@ static apr_status_t reqtimeout_filter(ap_filter_t *f,
                 break;
 
             rv = apr_socket_timeout_set(ccfg->socket,
-                                   MIN(time_left, saved_sock_timeout));
+                                   (saved_sock_timeout >= 0 &&
+                                    saved_sock_timeout < time_left)
+                                   ? saved_sock_timeout : time_left);
             if (rv != APR_SUCCESS) {
                 break;
             }

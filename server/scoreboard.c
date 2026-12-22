@@ -128,8 +128,13 @@ static apr_status_t ap_cleanup_shared_mem(void *d)
 
 AP_DECLARE(int) ap_calc_scoreboard_size(void)
 {
-    ap_mpm_query(AP_MPMQ_HARD_LIMIT_THREADS, &thread_limit);
-    ap_mpm_query(AP_MPMQ_HARD_LIMIT_DAEMONS, &server_limit);
+    apr_size_t workers;
+
+    if (ap_mpm_query(AP_MPMQ_HARD_LIMIT_THREADS, &thread_limit) != APR_SUCCESS ||
+        ap_mpm_query(AP_MPMQ_HARD_LIMIT_DAEMONS, &server_limit) != APR_SUCCESS) {
+        scoreboard_size = 0;
+        return 0;
+    }
 
     if (!proxy_lb_workers)
         proxy_lb_workers = APR_RETRIEVE_OPTIONAL_FN(ap_proxy_lb_workers);
@@ -146,8 +151,18 @@ AP_DECLARE(int) ap_calc_scoreboard_size(void)
     }
 
     scoreboard_size = sizeof(global_score);
-    scoreboard_size += sizeof(process_score) * server_limit;
-    scoreboard_size += sizeof(worker_score) * server_limit * thread_limit;
+    if ((apr_size_t)server_limit >
+        (APR_SIZE_MAX - scoreboard_size) / sizeof(process_score)) {
+        scoreboard_size = 0;
+        return 0;
+    }
+    scoreboard_size += sizeof(process_score) * (apr_size_t)server_limit;
+    workers = (apr_size_t)server_limit * (apr_size_t)thread_limit;
+    if (workers > (APR_SIZE_MAX - scoreboard_size) / sizeof(worker_score)) {
+        scoreboard_size = 0;
+        return 0;
+    }
+    scoreboard_size += sizeof(worker_score) * workers;
     if (lb_limit) {
         if ((apr_size_t)lb_limit >
             (APR_SIZE_MAX - scoreboard_size) / sizeof(lb_score)) {
@@ -173,6 +188,10 @@ apr_status_t ap_init_scoreboard(void *shared_score)
         ap_log_error(APLOG_MARK, APLOG_CRIT, 0, ap_server_conf,
                      "scoreboard size exceeds supported limits");
         return APR_EINVAL;
+    }
+    if ((apr_size_t)server_limit >
+        (APR_SIZE_MAX - sizeof(scoreboard)) / sizeof(worker_score *)) {
+        return APR_ENOSPC;
     }
     ap_scoreboard_image =
         calloc(1, sizeof(scoreboard) + server_limit * sizeof(worker_score *));

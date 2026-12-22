@@ -48,6 +48,10 @@
 #if APR_HAVE_SYS_TYPES_H
 #include <sys/types.h>
 #endif
+#include <signal.h>
+#if APR_HAVE_SYS_SELECT_H
+#include <sys/select.h>
+#endif
 
 #define CORE_PRIVATE
 
@@ -86,7 +90,7 @@ static APR_OPTIONAL_FN_TYPE(ap_ssi_parse_string) *cgid_pfn_ps;
 static apr_pool_t *pcgi = NULL;
 static int total_modules = 0;
 static pid_t daemon_pid;
-static int daemon_should_exit = 0;
+static volatile sig_atomic_t daemon_should_exit = 0;
 static server_rec *root_server = NULL;
 static apr_pool_t *root_pool = NULL;
 static const char *sockname;
@@ -688,6 +692,12 @@ static int cgid_server(void *data)
                      "Couldn't create unix domain socket");
         return errno;
     }
+    if (sd >= FD_SETSIZE) {
+        close(sd);
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, main_server,
+                     "cgid socket descriptor exceeds select() capacity");
+        return APR_EINVAL;
+    }
 
     memset(&unix_addr, 0, sizeof(unix_addr));
     unix_addr.sun_family = AF_UNIX;
@@ -743,6 +753,9 @@ static int cgid_server(void *data)
     }
 
     while (!daemon_should_exit) {
+        fd_set accept_fds;
+        struct timeval accept_timeout;
+        int ready;
         int errfileno = STDERR_FILENO;
         char *argv0 = NULL;
         char **env = NULL;
@@ -759,6 +772,29 @@ static int cgid_server(void *data)
         apr_status_t stat;
 
         apr_pool_clear(ptrans);
+
+        /* Bound the time spent waiting for accept() so a SIGHUP received
+         * just before this wait cannot be lost and leave the daemon stuck. */
+        FD_ZERO(&accept_fds);
+        FD_SET(sd, &accept_fds);
+        accept_timeout.tv_sec = 1;
+        accept_timeout.tv_usec = 0;
+        ready = select(sd + 1, &accept_fds, NULL, NULL, &accept_timeout);
+        if (daemon_should_exit) {
+            break;
+        }
+        if (ready == 0) {
+            continue;
+        }
+        if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            rv = errno;
+            ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
+                         "Error waiting on cgid socket");
+            break;
+        }
 
         len = sizeof(unix_addr);
         sd2 = accept(sd, (struct sockaddr *)&unix_addr, &len);

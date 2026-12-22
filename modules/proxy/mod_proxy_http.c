@@ -2220,7 +2220,10 @@ cleanup:
 }
 static apr_status_t warn_rx_free(void *p)
 {
-    ap_pregfree((apr_pool_t*)p, warn_rx);
+    if (warn_rx) {
+        ap_pregfree((apr_pool_t*)p, warn_rx);
+        warn_rx = NULL;
+    }
     return APR_SUCCESS;
 }
 static void ap_proxy_http_register_hook(apr_pool_t *p)

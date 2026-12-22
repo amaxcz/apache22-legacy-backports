@@ -109,6 +109,7 @@
 
 #include "apr.h"
 #include "apr_strings.h"
+#include <errno.h>
 
 #define APR_WANT_STRFUNC
 #include "apr_want.h"
@@ -259,8 +260,15 @@ static int scan_meta_file(request_rec *r, apr_file_t *f)
         }
         else if (!strcasecmp(w, "Status")) {
             char *end;
-            apr_int64_t status = apr_strtoi64(l, &end, 10);
-            if (end == l || (*end && !apr_isspace((unsigned char)*end)) ||
+            apr_int64_t status;
+            if (strpbrk(l, "\r\n") != NULL) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "invalid Status value in meta file: %s", r->filename);
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
+            errno = 0;
+            status = apr_strtoi64(l, &end, 10);
+            if (errno || end == l || (*end && !apr_isspace((unsigned char)*end)) ||
                 status < 100 || status > 599) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                               "invalid Status value in meta file: %s", r->filename);

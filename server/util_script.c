@@ -610,6 +610,9 @@ AP_DECLARE(int) ap_scan_script_header_err_core(request_rec *r, char *buffer,
         else if (!strcasecmp(w, "Status")) {
             char *end;
             apr_int64_t parsed_status;
+            if (strpbrk(l, "\r\n") != NULL) {
+                return HTTP_INTERNAL_SERVER_ERROR;
+            }
             errno = 0;
             parsed_status = apr_strtoi64(l, &end, 10);
             if (errno || end == l || parsed_status < 100 ||
@@ -745,7 +748,10 @@ static int getsfunc_STRING(char *w, int len, void *pvastrs)
     apr_size_t remaining;
     int t;
 
-    if (len <= 0 || !strs->curpos || !*strs->curpos) {
+    if (len <= 0) {
+        return 0;
+    }
+    if (!strs->curpos || !*strs->curpos) {
         w[0] = '\0';
         return 0;
     }

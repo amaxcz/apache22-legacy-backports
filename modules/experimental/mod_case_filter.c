@@ -61,6 +61,9 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
     apr_bucket_brigade *pbbOut;
 
     pbbOut=apr_brigade_create(r->pool, c->bucket_alloc);
+    if (pbbOut == NULL) {
+        return APR_ENOMEM;
+    }
     for (pbktIn = APR_BRIGADE_FIRST(pbbIn);
          pbktIn != APR_BRIGADE_SENTINEL(pbbIn);
          pbktIn = APR_BUCKET_NEXT(pbktIn))
@@ -75,6 +78,10 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
         if(APR_BUCKET_IS_EOS(pbktIn))
             {
             apr_bucket *pbktEOS=apr_bucket_eos_create(c->bucket_alloc);
+            if (pbktEOS == NULL) {
+                apr_brigade_destroy(pbbOut);
+                return APR_ENOMEM;
+            }
             APR_BRIGADE_INSERT_TAIL(pbbOut,pbktEOS);
             continue;
             }
@@ -82,7 +89,7 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
         /* read */
         rv = apr_bucket_read(pbktIn, &data, &len, APR_BLOCK_READ);
         if (rv != APR_SUCCESS) {
-            apr_brigade_cleanup(pbbOut);
+            apr_brigade_destroy(pbbOut);
             return rv;
         }
 
@@ -93,7 +100,7 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
         /* write */
         buf = apr_bucket_alloc(len, c->bucket_alloc);
         if (buf == NULL) {
-            apr_brigade_cleanup(pbbOut);
+            apr_brigade_destroy(pbbOut);
             return APR_ENOMEM;
         }
         for(n=0 ; n < len ; ++n)
@@ -103,7 +110,7 @@ static apr_status_t CaseFilterOutFilter(ap_filter_t *f,
                                          c->bucket_alloc);
         if (pbktOut == NULL) {
             apr_bucket_free(buf);
-            apr_brigade_cleanup(pbbOut);
+            apr_brigade_destroy(pbbOut);
             return APR_ENOMEM;
         }
         APR_BRIGADE_INSERT_TAIL(pbbOut,pbktOut);

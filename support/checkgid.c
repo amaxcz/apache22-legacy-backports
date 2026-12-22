@@ -106,7 +106,9 @@ int main(int argc, char *argv[])
             gid = grent->gr_gid;
             check = setgid(gid);
             if (check != 0) {
+                int saved_errno = errno;
                 fprintf(stderr, "%s: invalid group '%s'\n", argv[0], arg);
+                errno = saved_errno;
                 perror(argv[0]);
                 result = -1;
             }

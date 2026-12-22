@@ -1132,7 +1132,8 @@ static int get_digest_rec(request_rec *r, digest_header_rec *resp)
         }
         opaque_num = apr_strtoi64(resp->opaque, &end, 16);
         if (errno == ERANGE || end == resp->opaque || *end != '\0' ||
-            opaque_num <= 0) {
+            opaque_num <= 0 ||
+            (apr_uint64_t)opaque_num > (apr_uint64_t)ULONG_MAX) {
             resp->auth_hdr_sts = INVALID;
             return !OK;
         }

@@ -164,11 +164,17 @@ void *util_ldap_search_node_copy(util_ald_cache_t *cache, void *c)
         if (node->vals) {
             int k = node->numvals;
             int i = 0;
-            if (!(newnode->vals = util_ald_alloc(cache, sizeof(char *) * (k+1)))) {
+            apr_size_t count;
+            if (k < 0 || (apr_size_t)k >= APR_SIZE_MAX / sizeof(char *) - 1) {
                 util_ldap_search_node_free(cache, newnode);
                 return NULL;
             }
-            memset(newnode->vals, 0, sizeof(char *) * (k + 1));
+            count = (apr_size_t)k + 1;
+            if (!(newnode->vals = util_ald_alloc(cache, sizeof(char *) * count))) {
+                util_ldap_search_node_free(cache, newnode);
+                return NULL;
+            }
+            memset(newnode->vals, 0, sizeof(char *) * count);
             newnode->numvals = node->numvals;
             for (;k;k--) {
                 if (node->vals[i]) {

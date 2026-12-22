@@ -2981,6 +2981,9 @@ static const char *set_limit_req_line(cmd_parms *cmd, void *dummy,
         return apr_pstrcat(cmd->temp_pool, "LimitRequestLine \"", arg,
                            "\" must be a non-negative integer", NULL);
     }
+    if (lim > INT_MAX - 2) {
+        return "LimitRequestLine must not exceed INT_MAX - 2";
+    }
 
     cmd->server->limit_req_line = lim;
     return NULL;
@@ -3005,6 +3008,9 @@ static const char *set_limit_req_fieldsize(cmd_parms *cmd, void *dummy,
         return apr_pstrcat(cmd->temp_pool, "LimitRequestFieldsize \"", arg,
                           "\" must be a non-negative integer",
                           NULL);
+    }
+    if (lim > INT_MAX - 2) {
+        return "LimitRequestFieldsize must not exceed INT_MAX - 2";
     }
 
     cmd->server->limit_req_fieldsize = lim;
@@ -3072,6 +3078,9 @@ static const char *set_limit_xml_req_body(cmd_parms *cmd, void *conf_,
     if (apr_strtoff(&conf->limit_xml_body, arg, &endptr, 10) != APR_SUCCESS ||
         *endptr != '\0' || conf->limit_xml_body < 0)
         return "LimitXMLRequestBody requires a non-negative integer.";
+
+    if ((apr_uint64_t)conf->limit_xml_body > (apr_uint64_t)APR_SIZE_MAX)
+        return "LimitXMLRequestBody exceeds the addressable size limit.";
 
     return NULL;
 }

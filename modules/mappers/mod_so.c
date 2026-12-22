@@ -148,8 +148,9 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
                             const char *filename, const char **used_filename)
 {
     int retry = 0;
-    const char *fullname = ap_server_root_relative(cmd->temp_pool, filename);
+    const char *fullname = filename ? ap_server_root_relative(cmd->temp_pool, filename) : NULL;
     char my_error[256];
+    *modhandlep = NULL;
     if (filename != NULL && ap_strchr_c(filename, '/') == NULL) {
         /* retry on error without path to use dlopen()'s search path */
         retry = 1;
@@ -160,7 +161,8 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
                             cmd->cmd->name, filename);
     }
     *used_filename = fullname;
-    if (apr_dso_load(modhandlep, fullname, cmd->pool) == APR_SUCCESS) {
+    if (fullname != NULL &&
+        apr_dso_load(modhandlep, fullname, cmd->pool) == APR_SUCCESS) {
         return NULL;
     }
     if (retry) {
@@ -171,7 +173,8 @@ static const char *dso_load(cmd_parms *cmd, apr_dso_handle_t **modhandlep,
 
     return apr_pstrcat(cmd->temp_pool, "Cannot load ", filename,
                         " into server: ",
-                        apr_dso_error(*modhandlep, my_error, sizeof(my_error)),
+                        (*modhandlep ? apr_dso_error(*modhandlep, my_error, sizeof(my_error))
+                                     : "no DSO handle"),
                         NULL);
 }
 
@@ -234,6 +237,9 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
         }
 
         preload_name = modp->name + strlen("mod_");
+        if (strlen(preload_name) < 3) {
+            continue;
+        }
         preload_len = strlen(preload_name) - 2;
 
         if (strlen(modname) <= strlen("_module")) {
@@ -254,9 +260,6 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
                                NULL);
         }
     }
-
-    modi = apr_array_push(sconf->loaded_modules);
-    modi->name = modname;
 
     /*
      * Load the file into the Apache address space
@@ -304,6 +307,10 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
     if (error) {
         return error;
     }
+
+    modi = apr_array_push(sconf->loaded_modules);
+    modi->name = modname;
+    modi->modp = modp;
 
     /*
      * Register a cleanup in the config apr_pool_t (normally pconf). When

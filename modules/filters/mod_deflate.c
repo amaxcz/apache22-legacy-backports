@@ -398,6 +398,12 @@ typedef struct deflate_ctx_t
     int inflate_init;
     unsigned char input_header[10];
     apr_size_t input_header_length;
+    unsigned char inflate_extra_length[2];
+    apr_size_t inflate_extra_length_bytes;
+    apr_size_t inflate_extra_remaining;
+    apr_size_t inflate_hcrc_remaining;
+    int inflate_header_state;
+    unsigned char inflate_header_flags;
     unsigned char input_trailer[VALIDATION_SIZE];
     apr_size_t input_trailer_length;
     int input_stream_end;
@@ -455,7 +461,7 @@ static int flush_libz_buffer(deflate_ctx *ctx, deflate_filter_config *c,
                                         deflate_len, NULL,
                                         bucket_alloc);
              if (!b) {
-                 return APR_ENOMEM;
+                 return Z_MEM_ERROR;
              }
              APR_BRIGADE_INSERT_TAIL(ctx->bb, b);
              ctx->stream.next_out = ctx->buffer;
@@ -905,6 +911,8 @@ static apr_status_t deflate_out_filter(ap_filter_t *f,
             }
 
             apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+            f->ctx = NULL;
+            ap_remove_output_filter(f);
 
             /* Remove EOS from the old list, and insert into the new. */
             APR_BUCKET_REMOVE(e);
@@ -1183,6 +1191,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
             if (rv != APR_SUCCESS) {
                 if (!APR_STATUS_IS_EAGAIN(rv)) {
                     apr_pool_cleanup_run(r->pool, ctx, deflate_ctx_cleanup);
+                    ap_remove_input_filter(f);
                 }
                 return rv;
             }
@@ -1556,11 +1565,140 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
 
 
 /* Filter to inflate for a content-transforming proxy.  */
+/* Consume a gzip header across bucket boundaries.  Return 1 while the
+ * header is incomplete, 0 when data points at the deflate stream, and -1
+ * for a malformed header.  A return value of 2 means this is not a gzip
+ * deflate stream and preserves the historical pass-through behavior. */
+static int inflate_out_header(deflate_ctx *ctx, const char **data,
+                              apr_size_t *len)
+{
+    const unsigned char *p = (const unsigned char *)*data;
+    apr_size_t n = *len;
+
+    while (!ctx->inflate_init) {
+        apr_size_t take;
+
+        switch (ctx->inflate_header_state) {
+        case 0: /* fixed ten-byte gzip header */
+            take = sizeof(ctx->input_header) - ctx->input_header_length;
+            if (take > n) {
+                take = n;
+            }
+            memcpy(ctx->input_header + ctx->input_header_length, p, take);
+            ctx->input_header_length += take;
+            p += take;
+            n -= take;
+            if (ctx->input_header_length < sizeof(ctx->input_header)) {
+                goto incomplete;
+            }
+            if (ctx->input_header[2] != Z_DEFLATED) {
+                return 2;
+            }
+            ctx->inflate_header_flags = ctx->input_header[3];
+            if (ctx->input_header[0] != deflate_magic[0] ||
+                ctx->input_header[1] != deflate_magic[1] ||
+                (ctx->inflate_header_flags & RESERVED) != 0) {
+                return -1;
+            }
+            ctx->inflate_header_state = (ctx->inflate_header_flags & EXTRA_FIELD)
+                                      ? 1
+                                      : ((ctx->inflate_header_flags & ORIG_NAME)
+                                         ? 3
+                                         : ((ctx->inflate_header_flags & COMMENT)
+                                            ? 4
+                                            : ((ctx->inflate_header_flags & HEAD_CRC)
+                                               ? 5 : 6)));
+            break;
+
+        case 1: /* two-byte little-endian XLEN */
+            take = 2 - ctx->inflate_extra_length_bytes;
+            if (take > n) {
+                take = n;
+            }
+            memcpy(ctx->inflate_extra_length + ctx->inflate_extra_length_bytes,
+                   p, take);
+            ctx->inflate_extra_length_bytes += take;
+            p += take;
+            n -= take;
+            if (ctx->inflate_extra_length_bytes < 2) {
+                goto incomplete;
+            }
+            ctx->inflate_extra_remaining =
+                (apr_size_t)ctx->inflate_extra_length[0] |
+                ((apr_size_t)ctx->inflate_extra_length[1] << 8);
+            ctx->inflate_header_state = 2;
+            break;
+
+        case 2: /* optional extra field */
+            take = ctx->inflate_extra_remaining < n
+                 ? ctx->inflate_extra_remaining : n;
+            p += take;
+            n -= take;
+            ctx->inflate_extra_remaining -= take;
+            if (ctx->inflate_extra_remaining != 0) {
+                goto incomplete;
+            }
+            ctx->inflate_header_state = (ctx->inflate_header_flags & ORIG_NAME)
+                                      ? 3
+                                      : ((ctx->inflate_header_flags & COMMENT)
+                                         ? 4
+                                         : ((ctx->inflate_header_flags & HEAD_CRC)
+                                            ? 5 : 6));
+            break;
+
+        case 3: /* zero-terminated original name */
+        case 4: /* zero-terminated comment */
+            while (n != 0 && *p != '\0') {
+                ++p;
+                --n;
+            }
+            if (n == 0) {
+                goto incomplete;
+            }
+            ++p;
+            --n;
+            ctx->inflate_header_state =
+                (ctx->inflate_header_state == 3 &&
+                 (ctx->inflate_header_flags & COMMENT)) ? 4 :
+                ((ctx->inflate_header_flags & HEAD_CRC) ? 5 : 6);
+            break;
+
+        case 5: /* two-byte header CRC */
+            if (ctx->inflate_hcrc_remaining == 0) {
+                ctx->inflate_hcrc_remaining = 2;
+            }
+            take = ctx->inflate_hcrc_remaining;
+            if (take > n) {
+                take = n;
+            }
+            p += take;
+            n -= take;
+            ctx->inflate_hcrc_remaining -= take;
+            if (ctx->inflate_hcrc_remaining != 0) {
+                goto incomplete;
+            }
+            ctx->inflate_header_state = 6;
+            break;
+
+        case 6:
+            ctx->inflate_init = 1;
+            break;
+        }
+    }
+
+    *data = (const char *)p;
+    *len = n;
+    return 0;
+
+incomplete:
+    *data = (const char *)p;
+    *len = n;
+    return 1;
+}
+
 static apr_status_t inflate_out_filter(ap_filter_t *f,
                                       apr_bucket_brigade *bb)
 {
-    int zlib_method;
-    int zlib_flags;
     apr_bucket *e;
     request_rec *r = f->r;
     deflate_ctx *ctx = f->ctx;
@@ -1658,6 +1796,11 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
         e = APR_BRIGADE_FIRST(bb);
 
         if (APR_BUCKET_IS_EOS(e)) {
+            if (!ctx->inflate_init) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "inflate: incomplete gzip header");
+                return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+            }
             /*
              * We are really done now. Ensure that we never return here, even
              * if a second EOS bucket falls down the chain. Remove ourselves
@@ -1770,83 +1913,48 @@ static apr_status_t inflate_out_filter(ap_filter_t *f,
             return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
         }
 
-        /* first bucket contains zlib header */
-        if (!ctx->inflate_init++) {
-            if (len < 10) {
-                if (!APR_BUCKET_IS_EOS(e)) {
-                    APR_BUCKET_REMOVE(e);
-                    APR_BRIGADE_INSERT_TAIL(ctx->proc_bb, e);
-                    continue;
-                }
-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "Insufficient data for inflate");
-                return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+        /* Gzip headers, including optional fields, can cross bucket
+         * boundaries.  Consume only header bytes and leave any body bytes
+         * in this bucket for zlib below. */
+        if (!ctx->inflate_init) {
+            apr_size_t previous_header_bytes = ctx->input_header_length;
+            int header_status = inflate_out_header(ctx, &data, &len);
+            if (header_status == 1) {
+                apr_bucket_delete(e);
+                continue;
             }
-            else  {
-                zlib_method = data[2];
-                zlib_flags = data[3];
-                if (zlib_method != Z_DEFLATED) {
-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                  "inflate: data not deflated!");
-                    inflate_out_filter_abort(f, ctx, APR_SUCCESS);
-                    return ap_pass_brigade(f->next, bb);
+            if (header_status == 2) {
+                apr_size_t current_header_bytes =
+                    sizeof(ctx->input_header) - previous_header_bytes;
+                apr_bucket *header_bucket;
+                apr_bucket_brigade *out;
+
+                header_bucket = apr_bucket_transient_create(
+                    (const char *)ctx->input_header,
+                    sizeof(ctx->input_header), f->c->bucket_alloc);
+                if (header_bucket == NULL) {
+                    return inflate_out_filter_abort(f, ctx, APR_ENOMEM);
                 }
-                if (data[0] != deflate_magic[0] ||
-                    data[1] != deflate_magic[1] ||
-                    (zlib_flags & RESERVED) != 0) {
-                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                                      "inflate: bad header");
+                APR_BRIGADE_INSERT_BEFORE(e, header_bucket);
+                if (current_header_bytes < len &&
+                    apr_bucket_split(e, current_header_bytes) != APR_SUCCESS) {
                     return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
                 }
-                data += 10 ;
-                len -= 10 ;
-           }
-           if (zlib_flags & EXTRA_FIELD) {
-               unsigned int bytes;
-               if (len < 2) {
-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
-               }
-               bytes = (unsigned int)(unsigned char)data[0];
-               bytes += ((unsigned int)(unsigned char)data[1]) << 8;
-               bytes += 2;
-               if (len < bytes) {
-                   ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                                 "inflate: extra field too big (not "
-                                 "supported)");
-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
-               }
-               data += bytes;
-               len -= bytes;
-           }
-           if (zlib_flags & ORIG_NAME) {
-               while (len > 0 && *data) {
-                   len--;
-                   data++;
-               }
-               if (len == 0) {
-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
-               }
-               len--;
-               data++;
-           }
-           if (zlib_flags & COMMENT) {
-               while (len > 0 && *data) {
-                   len--;
-                   data++;
-               }
-               if (len == 0) {
-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
-               }
-               len--;
-               data++;
-           }
-           if (zlib_flags & HEAD_CRC) {
-               if (len < 2) {
-                   return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
-               }
-               len -= 2;
-               data += 2;
-           }
+                APR_BUCKET_REMOVE(e);
+                apr_bucket_delete(e);
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                              "inflate: data not deflated!");
+                out = ctx->bb;
+                APR_BRIGADE_CONCAT(out, bb);
+                ctx->bb = NULL;
+                inflate_out_filter_abort(f, ctx, APR_SUCCESS);
+                return ap_pass_brigade(f->next, out);
+            }
+            if (header_status < 0) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                              "inflate: bad header");
+                return inflate_out_filter_abort(f, ctx, APR_EGENERAL);
+            }
         }
 
         /* pass through zlib inflate. */

@@ -1325,6 +1325,9 @@ static apr_status_t run_rewritemap_programs(server_rec *s, apr_pool_t *p)
         rc = rewritemap_program_child(p, map->argv[0], map->argv,
                                       &fpout, &fpin);
         if (rc != APR_SUCCESS || fpin == NULL || fpout == NULL) {
+            if (rc == APR_SUCCESS) {
+                rc = APR_EGENERAL;
+            }
             ap_log_error(APLOG_MARK, APLOG_ERR, rc, s,
                          "mod_rewrite: could not start RewriteMap "
                          "program %s", map->checkfile);
@@ -4981,6 +4984,9 @@ static int hook_fixup(request_rec *r)
      *  Ignore such attempts, since they may lead to undefined behaviour.
      */
     if (!is_proxyreq) {
+        if (dconf->directory == NULL || dconf->directory[0] == '\0') {
+            return DECLINED;
+        }
         l = strlen(dconf->directory) - 1;
         if (r->filename && strlen(r->filename) == l &&
             (dconf->directory)[l] == '/' &&

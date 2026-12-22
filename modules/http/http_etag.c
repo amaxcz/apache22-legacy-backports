@@ -172,7 +172,7 @@ AP_DECLARE(void) ap_set_etag(request_rec *r)
     char *variant_etag, *vlv;
     int vlv_weak;
 
-    if (!r->vlist_validator) {
+    if (!r->vlist_validator || !r->vlist_validator[0]) {
         etag = ap_make_etag(r, 0);
 
         /* If we get a blank etag back, don't set the header. */
@@ -198,7 +198,20 @@ AP_DECLARE(void) ap_set_etag(request_rec *r)
          */
 
         vlv = r->vlist_validator;
-        vlv_weak = (vlv[0] == 'W');
+        vlv_weak = (vlv[0] == 'W' && vlv[1] == '/');
+        {
+            apr_size_t vlv_len = strlen(vlv);
+            if ((vlv_weak &&
+                 (vlv_len < 4 || vlv[2] != '"' || vlv[vlv_len - 1] != '"')) ||
+                (!vlv_weak &&
+                 (vlv_len < 2 || vlv[0] != '"' || vlv[vlv_len - 1] != '"'))) {
+            etag = ap_make_etag(r, 0);
+            if (etag[0]) {
+                apr_table_setn(r->headers_out, "ETag", etag);
+            }
+            return;
+            }
+        }
 
         variant_etag = ap_make_etag(r, vlv_weak);
 

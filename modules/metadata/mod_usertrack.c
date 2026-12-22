@@ -131,8 +131,14 @@ static void make_cookie(request_rec *r)
 
         if ((dcfg->style == CT_UNSET) || (dcfg->style == CT_NETSCAPE)) {
             apr_time_exp_t tms;
-            apr_time_exp_gmt(&tms, r->request_time
-                                 + apr_time_from_sec(cls->expires));
+            apr_time_t expiry_delta = apr_time_from_sec(cls->expires);
+            if ((expiry_delta > 0 && r->request_time > APR_INT64_MAX - expiry_delta) ||
+                (expiry_delta < 0 && r->request_time < APR_INT64_MIN - expiry_delta) ||
+                apr_time_exp_gmt(&tms, r->request_time + expiry_delta) != APR_SUCCESS ||
+                tms.tm_wday < 0 || tms.tm_wday > 6 ||
+                tms.tm_mon < 0 || tms.tm_mon > 11) {
+                return;
+            }
             new_cookie = apr_psprintf(r->pool,
                                        "%s; expires=%s, "
                                        "%.2d-%s-%.2d %.2d:%.2d:%.2d GMT",

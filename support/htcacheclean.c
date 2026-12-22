@@ -145,9 +145,6 @@ static void fake_file_remove(char *pathname, apr_pool_t *p)
  */
 static void setterm(int unused)
 {
-#ifdef DEBUG
-    apr_file_printf(errfile, "interrupt" APR_EOL_STR);
-#endif
     interrupted = 1;
 }
 
@@ -180,20 +177,20 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
     }
 
     ttype = 'K';
-    tfrag = ((total * 10) / KBYTE) % 10;
+    tfrag = ((total % KBYTE) * 10) / KBYTE;
     total /= KBYTE;
     if (total >= KBYTE) {
         ttype = 'M';
-        tfrag = ((total * 10) / KBYTE) % 10;
+        tfrag = ((total % KBYTE) * 10) / KBYTE;
         total /= KBYTE;
     }
 
     stype = 'K';
-    sfrag = ((sum * 10) / KBYTE) % 10;
+    sfrag = ((sum % KBYTE) * 10) / KBYTE;
     sum /= KBYTE;
     if (sum >= KBYTE) {
         stype = 'M';
-        sfrag = ((sum * 10) / KBYTE) % 10;
+        sfrag = ((sum % KBYTE) * 10) / KBYTE;
         sum /= KBYTE;
     }
 
@@ -207,7 +204,7 @@ static void printstats(apr_off_t total, apr_off_t sum, apr_off_t max,
     apr_file_printf(errfile, "Statistics:" APR_EOL_STR);
     if (unsolicited) {
         utype = 'K';
-        ufrag = ((unsolicited * 10) / KBYTE) % 10;
+    ufrag = ((unsolicited % KBYTE) * 10) / KBYTE;
         unsolicited /= KBYTE;
         if (unsolicited >= KBYTE) {
             utype = 'M';
@@ -641,7 +638,16 @@ static void purge(char *path, apr_pool_t *pool, apr_off_t max)
     for (e = APR_RING_FIRST(&root);
          e != APR_RING_SENTINEL(&root, _entry, link);
          e = APR_RING_NEXT(e, link)) {
+        if (e->hsize < 0 || e->dsize < 0 ||
+            e->hsize > APR_INT64_MAX - sum) {
+            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
+            return;
+        }
         sum += e->hsize;
+        if (e->dsize > APR_INT64_MAX - sum) {
+            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
+            return;
+        }
         sum += e->dsize;
         entries++;
     }

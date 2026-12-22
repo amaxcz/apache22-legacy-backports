@@ -52,6 +52,9 @@ static apr_int64_t cache_parse_delta(const char *value)
  */
 static int uri_meets_conditions(const apr_uri_t filter, const int pathlen,
         const apr_uri_t url) {
+    if (filter.path == NULL) {
+        return 0;
+    }
 
     /* Scheme, hostname port and local part. The filter URI and the
      * URI we test may have the following shapes:
@@ -348,7 +351,7 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
     status = apr_stat(&finfo, lockname,
                 APR_FINFO_MTIME | APR_FINFO_NLINK, r->pool);
     if (!(APR_STATUS_IS_ENOENT(status)) && APR_SUCCESS != status) {
-        ap_log_error(APLOG_MARK, APLOG_ERR, APR_EEXIST, r->server,
+        ap_log_error(APLOG_MARK, APLOG_ERR, status, r->server,
                      "Could not stat a cache lock file: %s",
                      lockname);
         return status;
@@ -736,7 +739,8 @@ CACHE_DECLARE(int) ap_cache_check_freshness(cache_handle_t *h,
         /* it's fresh darlings... */
         /* set age header on response */
         apr_table_set(h->resp_hdrs, "Age",
-                      apr_psprintf(r->pool, "%lu", (unsigned long)age));
+                      apr_psprintf(r->pool, "%" APR_INT64_T_FMT,
+                                   (apr_int64_t)age));
 
         /* add warning if maxstale overrode freshness calculation */
         if (!(((smaxage != -1) && age < smaxage) ||

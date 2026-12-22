@@ -613,6 +613,11 @@ static content_type *analyze_ct(request_rec *r, const char *s)
     }
 
     /* getting parameters */
+    if (*cp != ';') {
+        ap_log_error(APLOG_MARK, APLOG_WARNING, 0, ss,
+                     "Cannot get media parameter.");
+        return NULL;
+    }
     cp++; /* skip the ';' */
     cp = zap_sp(cp);
     if (cp == NULL || *cp == '\0') {
@@ -692,6 +697,11 @@ static content_type *analyze_ct(request_rec *r, const char *s)
                                      "Cannot get media parameter.");
                         return (NULL);
                     }
+                }
+                if (quoted > 0) {
+                    ap_log_error(APLOG_MARK, APLOG_WARNING, 0, ss,
+                                 "Unterminated quoted media parameter.");
+                    return NULL;
                 }
             }
             else {

@@ -119,7 +119,9 @@ AP_DECLARE(char *) ap_ht_time(apr_pool_t *p, apr_time_t t, const char *fmt,
         const char *f;
         char *strp;
 
-        apr_time_exp_gmt(&xt, t);
+        if (apr_time_exp_gmt(&xt, t) != APR_SUCCESS) {
+            return apr_pstrdup(p, "");
+        }
         /* Convert %Z to "GMT" and %z to "+0000";
          * on hosts that do not have a time zone string in struct tm,
          * strftime must assume its argument is local time.
@@ -151,11 +153,17 @@ AP_DECLARE(char *) ap_ht_time(apr_pool_t *p, apr_time_t t, const char *fmt,
         fmt = tf;
     }
     else {
-        apr_time_exp_lt(&xt, t);
+        if (apr_time_exp_lt(&xt, t) != APR_SUCCESS) {
+            return apr_pstrdup(p, "");
+        }
     }
 
     /* check return code? */
-    apr_strftime(ts, &retcode, MAX_STRING_LEN, fmt, &xt);
+    ts[0] = '\0';
+    if (apr_strftime(ts, &retcode, MAX_STRING_LEN, fmt, &xt) != APR_SUCCESS ||
+        retcode == 0) {
+        return apr_pstrdup(p, "");
+    }
     ts[MAX_STRING_LEN - 1] = '\0';
     return apr_pstrdup(p, ts);
 }
@@ -896,7 +904,7 @@ static int cfg_getch(void *param)
     char ch;
     apr_file_t *cfp = (apr_file_t *) param;
     if (apr_file_getc(&ch, cfp) == APR_SUCCESS)
-        return ch;
+        return (int)(unsigned char)ch;
     return (int)EOF;
 }
 
@@ -1100,6 +1108,10 @@ AP_DECLARE(int) ap_cfg_getline(char *buf, size_t bufsize, ap_configfile_t *cfp)
         register int c;
         register size_t i = 0;
 
+        if (bufsize < 2) {
+            /* too small, assume caller is crazy */
+            return 1;
+        }
         buf[0] = '\0';
         /* skip leading whitespace */
         do {
@@ -1108,11 +1120,6 @@ AP_DECLARE(int) ap_cfg_getline(char *buf, size_t bufsize, ap_configfile_t *cfp)
 
         if (c == EOF)
             return 1;
-
-        if(bufsize < 2) {
-            /* too small, assume caller is crazy */
-            return 1;
-        }
 
         while (1) {
             if ((c == '\t') || (c == ' ')) {
@@ -2283,35 +2290,57 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
     const char *time_str;
     apr_int64_t tout;
 
+    if (timeout_parameter == NULL || timeout == NULL) {
+        return APR_EINVAL;
+    }
+    errno = 0;
     tout = apr_strtoi64(timeout_parameter, &endp, 10);
     if (errno) {
         return errno;
     }
-    if (!endp || !*endp) {
+    if (!endp || endp == timeout_parameter || tout < 0) {
+        return APR_EGENERAL;
+    }
+    if (!*endp) {
         time_str = default_time_unit;
     }
     else {
         time_str = endp;
     }
 
+    if (time_str == NULL || *time_str == '\0') {
+        return APR_EGENERAL;
+    }
     switch (*time_str) {
         /* Time is in seconds */
     case 's':
-        *timeout = (apr_interval_time_t) apr_time_from_sec(tout);
+        if (time_str[1] != '\0' || tout > APR_INT64_MAX / 1000000) {
+            return APR_EGENERAL;
+        }
+        *timeout = (apr_interval_time_t)(tout * 1000000);
         break;
     case 'h':
         /* Time is in hours */
-        *timeout = (apr_interval_time_t) apr_time_from_sec(tout * 3600);
+        if (time_str[1] != '\0' || tout > APR_INT64_MAX / 3600000000) {
+            return APR_EGENERAL;
+        }
+        *timeout = (apr_interval_time_t)(tout * 3600000000);
         break;
     case 'm':
         switch (*(++time_str)) {
         /* Time is in miliseconds */
         case 's':
-            *timeout = (apr_interval_time_t) tout * 1000;
+            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 1000) {
+                return APR_EGENERAL;
+            }
+            *timeout = (apr_interval_time_t)(tout * 1000);
             break;
         /* Time is in minutes */
         case 'i':
-            *timeout = (apr_interval_time_t) apr_time_from_sec(tout * 60);
+            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 60000000) {
+                return APR_EGENERAL;
+            }
+            *timeout = (apr_interval_time_t)(tout * 60000000);
             break;
         default:
             return APR_EGENERAL;

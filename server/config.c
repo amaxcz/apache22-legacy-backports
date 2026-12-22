@@ -516,6 +516,13 @@ AP_DECLARE(const char *) ap_add_module(module *m, apr_pool_t *p)
                             m->name, m->version, MODULE_MAGIC_NUMBER_MAJOR);
     }
 
+    if (m->module_index == -1 && dynamic_modules >= DYNAMIC_MODULE_LIMIT) {
+        return apr_psprintf(p, "Module \"%s\" could not be loaded, "
+                            "because the dynamic module limit was "
+                            "reached. Please increase "
+                            "DYNAMIC_MODULE_LIMIT and recompile.", m->name);
+    }
+
     if (m->next == NULL) {
         m->next = ap_top_module;
         ap_top_module = m;
@@ -525,12 +532,6 @@ AP_DECLARE(const char *) ap_add_module(module *m, apr_pool_t *p)
         m->module_index = total_modules++;
         dynamic_modules++;
 
-        if (dynamic_modules > DYNAMIC_MODULE_LIMIT) {
-            return apr_psprintf(p, "Module \"%s\" could not be loaded, "
-                                "because the dynamic module limit was "
-                                "reached. Please increase "
-                                "DYNAMIC_MODULE_LIMIT and recompile.", m->name);
-        }
     }
 
     /* Some C compilers put a complete path into __FILE__, but we want
@@ -551,7 +552,7 @@ AP_DECLARE(const char *) ap_add_module(module *m, apr_pool_t *p)
 
     /* We cannot fix the string in-place, because it's const */
     if (m->name[strlen(m->name)-1] == ')') {
-        char *tmp = strdup(m->name); /* FIXME: memory leak, albeit a small one */
+        char *tmp = apr_pstrdup(p, m->name);
         tmp[strlen(tmp)-1] = '\0';
         m->name = tmp;
     }
@@ -1674,6 +1675,9 @@ static const char *process_resource_config_nofnmatch(server_rec *s,
     ap_cfg_closefile(cfp);
 
     if (error) {
+        if (parms.err_directive == NULL) {
+            return apr_psprintf(p, "Syntax error in %s: %s", fname, error);
+        }
         return apr_psprintf(p, "Syntax error on line %d of %s: %s",
                             parms.err_directive->line_num,
                             parms.err_directive->filename, error);
@@ -1716,7 +1720,10 @@ AP_DECLARE(const char *) ap_process_resource_config(server_rec *s,
 
         pattern = ap_strrchr(path, '/');
 
-        AP_DEBUG_ASSERT(pattern != NULL); /* path must be absolute. */
+        if (pattern == NULL) {
+            return apr_pstrcat(p, "Include wildcard path must contain '/': ",
+                               fname, NULL);
+        }
 
         *pattern++ = '\0';
 

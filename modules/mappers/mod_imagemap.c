@@ -241,9 +241,11 @@ static double get_x_coord(const char *args)
                                    a comma or end */
     }
 
+    errno = 0;
     x_coord = strtod(args, &endptr);
 
-    if (endptr > args) {        /* if a conversion was made */
+    if (endptr > args && errno != ERANGE && x_coord == x_coord &&
+        x_coord <= DBL_MAX && x_coord >= -DBL_MAX) {
         return (x_coord);
     }
 
@@ -274,9 +276,11 @@ static double get_y_coord(const char *args)
                                    past the end */
         }
 
+        errno = 0;
         y_coord = strtod(start_of_y, &endptr);
 
-        if (endptr > start_of_y) {
+        if (endptr > start_of_y && errno != ERANGE && y_coord == y_coord &&
+            y_coord <= DBL_MAX && y_coord >= -DBL_MAX) {
             return (y_coord);
         }
     }
@@ -639,11 +643,13 @@ static int imap_handler_internal(request_rec *r)
     base = imap_url(r, NULL, imap_base);         /* set base according
                                                     to default */
     if (!base) {
+        ap_cfg_closefile(imap);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
     mapdflt = imap_url(r, NULL, imap_default);   /* and default to
                                                     global default */
     if (!mapdflt) {
+        ap_cfg_closefile(imap);
         return HTTP_INTERNAL_SERVER_ERROR;
     }
 
@@ -812,6 +818,10 @@ static int imap_handler_internal(request_rec *r)
 
         if (!strcasecmp(directive, "poly")) {   /* poly */
 
+            if (vertex < 3) {
+                continue;
+            }
+
             if (pointinpoly(testpoint, pointarray)) {
                 ap_cfg_closefile(imap);
                 redirect = imap_url(r, base, value);
@@ -825,6 +835,10 @@ static int imap_handler_internal(request_rec *r)
 
         if (!strcasecmp(directive, "circle")) {         /* circle */
 
+            if (vertex < 2) {
+                continue;
+            }
+
             if (pointincircle(testpoint, pointarray)) {
                 ap_cfg_closefile(imap);
                 redirect = imap_url(r, base, value);
@@ -837,6 +851,10 @@ static int imap_handler_internal(request_rec *r)
         }
 
         if (!strcasecmp(directive, "rect")) {   /* rect */
+
+            if (vertex < 2) {
+                continue;
+            }
 
             if (pointinrect(testpoint, pointarray)) {
                 ap_cfg_closefile(imap);

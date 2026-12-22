@@ -135,6 +135,12 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
             ap_xlate_proto_to_ascii(chunk_hdr, hdr_len);
             e = apr_bucket_transient_create(chunk_hdr, hdr_len,
                                             c->bucket_alloc);
+            if (e == NULL) {
+                if (more != NULL) {
+                    apr_brigade_destroy(more);
+                }
+                return APR_ENOMEM;
+            }
             APR_BRIGADE_INSERT_HEAD(b, e);
 
             /*
@@ -142,6 +148,12 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
              * FLUSH bucket, or appended to the brigade
              */
             e = apr_bucket_immortal_create(ASCII_CRLF, 2, c->bucket_alloc);
+            if (e == NULL) {
+                if (more != NULL) {
+                    apr_brigade_destroy(more);
+                }
+                return APR_ENOMEM;
+            }
             if (eos != NULL) {
                 APR_BUCKET_INSERT_BEFORE(eos, e);
             }
@@ -178,12 +190,24 @@ apr_status_t ap_http_chunk_filter(ap_filter_t *f, apr_bucket_brigade *b)
             e = apr_bucket_immortal_create(ASCII_ZERO ASCII_CRLF
                                            /* <trailers> */
                                            ASCII_CRLF, 5, c->bucket_alloc);
+            if (e == NULL) {
+                if (more != NULL) {
+                    apr_brigade_destroy(more);
+                }
+                return APR_ENOMEM;
+            }
             APR_BUCKET_INSERT_BEFORE(eos, e);
         }
 
         /* pass the brigade to the next filter. */
         rv = ap_pass_brigade(f->next, b);
-        if (rv != APR_SUCCESS || eos != NULL) {
+        if (rv != APR_SUCCESS) {
+            if (more != NULL) {
+                apr_brigade_destroy(more);
+            }
+            return rv;
+        }
+        if (eos != NULL) {
             return rv;
         }
     }

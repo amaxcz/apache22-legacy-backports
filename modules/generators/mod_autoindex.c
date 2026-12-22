@@ -866,6 +866,10 @@ static char *find_desc(autoindex_config_rec *dcfg, const char *filename_full)
     const char *filename_only;
     const char *filename;
 
+    if (filename_full == NULL) {
+        return NULL;
+    }
+
     /*
      * If the filename includes a path, extract just the name itself
      * for the simple matches.
@@ -1411,7 +1415,9 @@ static struct ent *make_autoindex_entry(const apr_finfo_t *dirent,
             if (autoindex_opts & FOLDERS_FIRST) {
                 p->isdir = 1;
             }
-            rr->filename = ap_make_dirstr_parent (rr->pool, rr->filename);
+            if (rr->filename != NULL) {
+                rr->filename = ap_make_dirstr_parent(rr->pool, rr->filename);
+            }
 
             /* omit the trailing slash (1.3 compat) */
             if (rr->filename && *rr->filename) {
@@ -1942,7 +1948,7 @@ static int dsortf(struct ent **e1, struct ent **e2)
      * If so, that *always* sorts lower than anything else.
      */
     if ((*e1)->name[0] == '/') {
-        return -1;
+        return ((*e2)->name[0] == '/') ? 0 : -1;
     }
     if ((*e2)->name[0] == '/') {
         return 1;

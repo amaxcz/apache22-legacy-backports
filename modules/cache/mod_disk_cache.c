@@ -686,6 +686,11 @@ static apr_status_t read_array(request_rec *r, apr_array_header_t* arr,
         }
 
         p = strlen(w);
+        if (p == 0 || w[p - 1] != '\n') {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_EGENERAL, r,
+                          "Incomplete line in vary array.");
+            return APR_EGENERAL;
+        }
         if (p > 0 && w[p - 1] == '\n') {
             if (p > 1 && w[p - 2] == CR) {
                 w[p - 2] = '\0';
@@ -757,6 +762,11 @@ static apr_status_t read_table(cache_handle_t *handle, request_rec *r,
         /* Delete terminal (CR?)LF */
 
         p = strlen(w);
+        if (p == 0 || w[p - 1] != '\n') {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, APR_EGENERAL, r,
+                          "Incomplete line in cached headers.");
+            return APR_EGENERAL;
+        }
         /* Indeed, the host's '\n':
            '\012' for UNIX; '\015' for MacOS; '\025' for OS/390
            -- whatever the script generates.

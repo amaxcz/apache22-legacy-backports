@@ -1256,8 +1256,10 @@ static void start_connect(struct connection * c)
 #endif
     if (c->ctx)
         apr_pool_clear(c->ctx);
-    else
-        apr_pool_create(&c->ctx, cntxt);
+    else if (apr_pool_create(&c->ctx, cntxt) != APR_SUCCESS) {
+        fprintf(stderr, "Cannot create connection pool\n");
+        exit(1);
+    }
 
     if ((rv = apr_socket_create(&c->aprsock, destsa->family,
                 SOCK_STREAM, 0, c->ctx)) != APR_SUCCESS) {
@@ -2279,7 +2281,10 @@ int main(int argc, const char * const argv[])
 
     apr_app_initialize(&argc, &argv, NULL);
     atexit(apr_terminate);
-    apr_pool_create(&cntxt, NULL);
+    if (apr_pool_create(&cntxt, NULL) != APR_SUCCESS) {
+        fprintf(stderr, "Cannot create APR pool\n");
+        exit(1);
+    }
 
 #ifdef NOT_ASCII
     status = apr_xlate_open(&to_ascii, "ISO-8859-1", APR_DEFAULT_CHARSET, cntxt);
@@ -2327,14 +2332,14 @@ int main(int argc, const char * const argv[])
                 posting = -1;
                 break;
             case 'g':
-                gnuplot = strdup(optarg);
+                gnuplot = apr_pstrdup(cntxt, optarg);
                 if (!gnuplot) err("out of memory\n");
                 break;
             case 'd':
                 percentile = 0;
                 break;
             case 'e':
-                csvperc = strdup(optarg);
+                csvperc = apr_pstrdup(cntxt, optarg);
                 if (!csvperc) err("out of memory\n");
                 break;
             case 'S':
@@ -2472,7 +2477,7 @@ int main(int argc, const char * const argv[])
                 return 0;
 #ifdef USE_SSL
             case 'Z':
-                ssl_cipher = strdup(optarg);
+                ssl_cipher = apr_pstrdup(cntxt, optarg);
                 if (!ssl_cipher) err("out of memory\n");
                 break;
             case 'f':

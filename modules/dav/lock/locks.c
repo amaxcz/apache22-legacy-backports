@@ -140,16 +140,14 @@ typedef struct dav_lock_indirect
  * prefix + Fixed length + lock token + 2 strings + 2 nulls (one for each
  * string)
  */
-#define dav_size_direct(a)  (1 + sizeof(dav_lock_discovery_fixed) \
-                               + sizeof(apr_uuid_t) \
-                               + ((a)->owner ? strlen((a)->owner) : 0) \
-                               + ((a)->auth_user ? strlen((a)->auth_user) : 0) \
-                               + 2)
-
-/* Stored indirect lock info - lock token and apr_datum_t */
-#define dav_size_indirect(a) (1 + sizeof(apr_uuid_t) \
-                                + sizeof(time_t) \
-                                + sizeof((a)->key.dsize) + (a)->key.dsize)
+static int dav_lock_size_add(apr_size_t *size, apr_size_t amount)
+{
+    if (amount > APR_SIZE_MAX - *size) {
+        return 0;
+    }
+    *size += amount;
+    return 1;
+}
 
 /*
  * The lockdb structure.
@@ -443,6 +441,7 @@ static dav_error * dav_generic_save_lock_record(dav_lockdb *lockdb,
     char *ptr;
     dav_lock_discovery *dp = direct;
     dav_lock_indirect *ip = indirect;
+    apr_size_t item_size;
 
 #if DAV_DEBUG
     if (lockdb->ro) {
@@ -468,11 +467,26 @@ static dav_error * dav_generic_save_lock_record(dav_lockdb *lockdb,
     }
 
     while(dp) {
-        val.dsize += dav_size_direct(dp);
+        item_size = 1 + sizeof(dav_lock_discovery_fixed) + sizeof(apr_uuid_t) + 2;
+        if ((dp->owner && !dav_lock_size_add(&item_size, strlen(dp->owner))) ||
+            (dp->auth_user &&
+             !dav_lock_size_add(&item_size, strlen(dp->auth_user))) ||
+            !dav_lock_size_add(&val.dsize, item_size)) {
+            return dav_new_error(lockdb->info->pool,
+                                 HTTP_INTERNAL_SERVER_ERROR, 0,
+                                 "Lock record size overflow.");
+        }
         dp = dp->next;
     }
     while(ip) {
-        val.dsize += dav_size_indirect(ip);
+        item_size = 1 + sizeof(apr_uuid_t) + sizeof(time_t) +
+                    sizeof(ip->key.dsize);
+        if (!dav_lock_size_add(&item_size, ip->key.dsize) ||
+            !dav_lock_size_add(&val.dsize, item_size)) {
+            return dav_new_error(lockdb->info->pool,
+                                 HTTP_INTERNAL_SERVER_ERROR, 0,
+                                 "Lock record size overflow.");
+        }
         ip = ip->next;
     }
 

@@ -645,7 +645,7 @@ static int read_request_line(request_rec *r, apr_bucket_brigade *bb)
          * if there are empty lines
          */
         r->the_request = NULL;
-        rv = ap_rgetline(&(r->the_request), (apr_size_t)(r->server->limit_req_line + 2),
+        rv = ap_rgetline(&(r->the_request), (apr_size_t)r->server->limit_req_line + 2,
                          &len, r, strict ? AP_GETLINE_CRLF : 0, bb);
 
         if (rv != APR_SUCCESS) {
@@ -971,7 +971,7 @@ AP_DECLARE(void) ap_get_mime_headers_core(request_rec *r, apr_bucket_brigade *bb
         apr_status_t rv;
 
         field = NULL;
-        rv = ap_rgetline(&field, r->server->limit_req_fieldsize + 2,
+        rv = ap_rgetline(&field, (apr_size_t)r->server->limit_req_fieldsize + 2,
                          &len, r, strict ? AP_GETLINE_CRLF : 0, bb);
 
         if (rv != APR_SUCCESS) {
@@ -1045,6 +1045,12 @@ AP_DECLARE(void) ap_get_mime_headers_core(request_rec *r, apr_bucket_brigade *bb
              * doing O(n) allocs and using O(n^2) space for
              * continuations that span many many lines.
              */
+            if (last_len >= APR_SIZE_MAX - len) {
+                r->status = HTTP_BAD_REQUEST;
+                apr_table_setn(r->notes, "error-notes",
+                               "Size of a request header field exceeds server limit.");
+                return;
+            }
             fold_len = last_len + len + 1; /* trailing null */
 
             if (fold_len >= (apr_size_t)(r->server->limit_req_fieldsize)) {

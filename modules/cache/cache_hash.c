@@ -78,7 +78,10 @@ struct cache_hash_t {
  */
 static cache_hash_entry_t **alloc_array(cache_hash_t *ht, int max)
 {
-   return calloc(1, sizeof(*ht->array) * (max + 1));
+   if (max < 0 || (apr_size_t)max >= APR_SIZE_MAX / sizeof(*ht->array)) {
+       return NULL;
+   }
+   return calloc((apr_size_t)max + 1, sizeof(*ht->array));
 }
 
 cache_hash_t* cache_hash_make(apr_size_t size)

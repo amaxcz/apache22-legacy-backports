@@ -330,7 +330,7 @@ static void set_vlist_validator(request_rec *r, request_rec *vlistr)
     ap_update_mtime(vlistr, vlistr->finfo.mtime);
     {
         const char *etag = ap_make_etag(vlistr, 0);
-        r->vlist_validator = etag ? apr_pstrdup(r->pool, etag) : NULL;
+        r->vlist_validator = (etag && *etag) ? apr_pstrdup(r->pool, etag) : NULL;
     }
 
     /* ap_set_etag will later take r->vlist_validator into account
@@ -544,7 +544,7 @@ static apr_array_header_t *do_languages_line(apr_pool_t *p,
 {
     apr_array_header_t *lang_recs = apr_array_make(p, 2, sizeof(char *));
 
-    if (!lang_line) {
+    if (!lang_line || !*lang_line) {
         return lang_recs;
     }
 
@@ -1087,11 +1087,17 @@ static int read_type_map(apr_file_t **map, negotiation_state *neg,
     status = OK;
 
   cleanup:
-    if (map_)
+    if (map_) {
         apr_file_close(map_);
+    }
 
-    if (status != OK)
+    if (status != OK) {
+        if (!map_ && *map) {
+            apr_file_close(*map);
+            *map = NULL;
+        }
         return status;
+    }
 
     set_vlist_validator(r, rr);
 
@@ -3043,7 +3049,10 @@ static int handle_map_file(request_rec *r)
 
     res = do_negotiation(r, neg, &best, 0);
     destroy_map_file_subrequests(neg);
-    if (res != 0) return res;
+    if (res != 0) {
+        apr_file_close(map);
+        return res;
+    }
 
     if (best->body)
     {
@@ -3059,6 +3068,7 @@ static int handle_map_file(request_rec *r)
          *}
          */
         if (r->method_number != M_GET && r->method_number != M_POST) {
+            apr_file_close(map);
             return HTTP_METHOD_NOT_ALLOWED;
         }
 
@@ -3098,23 +3108,39 @@ static int handle_map_file(request_rec *r)
         }
 
         if ((res = ap_meets_conditions(r)) != OK) {
+            apr_file_close(map);
             return res;
         }
 
         if ((res = ap_discard_request_body(r)) != OK) {
+            apr_file_close(map);
             return res;
         }
         bb = apr_brigade_create(r->pool, c->bucket_alloc);
+        if (bb == NULL) {
+            apr_file_close(map);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         e = apr_bucket_file_create(map, best->body,
                                    (apr_size_t)best->bytes, r->pool,
                                    c->bucket_alloc);
+        if (e == NULL) {
+            apr_brigade_destroy(bb);
+            apr_file_close(map);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, e);
         e = apr_bucket_eos_create(c->bucket_alloc);
+        if (e == NULL) {
+            apr_brigade_destroy(bb);
+            return HTTP_INTERNAL_SERVER_ERROR;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, e);
 
         return ap_pass_brigade(r->output_filters, bb);
     }
 
+    apr_file_close(map);
     if (r->path_info && *r->path_info) {
         /* remove any path_info from the end of the uri before trying
          * to change the filename.  r->path_info from the original

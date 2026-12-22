@@ -1022,6 +1022,10 @@ PROXY_DECLARE(apr_status_t) ap_proxy_string_read(conn_rec *c, apr_bucket_brigade
     int found = 0;
     apr_size_t len;
 
+    if (c == NULL || bb == NULL || buff == NULL || bufflen == 0 || eos == NULL) {
+        return APR_EINVAL;
+    }
+
     /* start with an empty string */
     buff[0] = 0;
     *eos = 0;
@@ -1258,9 +1262,10 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
     const char *pathe = NULL;
     const char *domaine = NULL;
     size_t l1, l2, poffs = 0, doffs = 0;
-    int i;
-    int ddiff = 0;
-    int pdiff = 0;
+    size_t path_oldlen = 0, domain_oldlen = 0;
+    size_t path_newlen = 0, domain_newlen = 0;
+    int i, n;
+    apr_size_t outlen;
     char *ret;
 
     if (r->proxyreq != PROXYREQ_REVERSE) {
@@ -1285,18 +1290,23 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
          * so reset anything previously found.
          */
         newpath = NULL;
-        pdiff = 0;
+        path_oldlen = l1;
         if (conf->interpolate_env == 1) {
+            if (rconf->cookie_paths == NULL) {
+                return str;
+            }
             ent = (struct proxy_alias *)rconf->cookie_paths->elts;
+            n = rconf->cookie_paths->nelts;
         }
         else {
             ent = (struct proxy_alias *)conf->cookie_paths->elts;
+            n = conf->cookie_paths->nelts;
         }
-        for (i = 0; i < conf->cookie_paths->nelts; i++) {
+        for (i = 0; i < n; i++) {
             l2 = strlen(ent[i].fake);
             if (l1 >= l2 && strncmp(ent[i].fake, pathp, l2) == 0) {
                 newpath = ent[i].real;
-                pdiff = strlen(newpath) - l1;
+                path_newlen = strlen(newpath);
                 break;
             }
         }
@@ -1313,60 +1323,91 @@ PROXY_DECLARE(const char *) ap_proxy_cookie_reverse_map(request_rec *r,
          * so reset anything previously found.
          */
         newdomain = NULL;
-        ddiff = 0;
+        domain_oldlen = l1;
         if (conf->interpolate_env == 1) {
+            if (rconf->cookie_domains == NULL) {
+                return str;
+            }
             ent = (struct proxy_alias *)rconf->cookie_domains->elts;
+            n = rconf->cookie_domains->nelts;
         }
         else {
             ent = (struct proxy_alias *)conf->cookie_domains->elts;
+            n = conf->cookie_domains->nelts;
         }
-        for (i = 0; i < conf->cookie_domains->nelts; i++) {
+        for (i = 0; i < n; i++) {
             l2 = strlen(ent[i].fake);
             if (l1 >= l2 && strncasecmp(ent[i].fake, domainp, l2) == 0) {
                 newdomain = ent[i].real;
-                ddiff = strlen(newdomain) - l1;
+                domain_newlen = strlen(newdomain);
                 break;
             }
         }
     }
 
+    if (newpath && newdomain &&
+        ((doffs > poffs && domainp < pathe) ||
+         (poffs > doffs && pathp < domaine))) {
+        return str;
+    }
+
+    outlen = len;
     if (newpath) {
-        ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
-        l1 = strlen(newpath);
+        if (path_oldlen > outlen) return str;
+        outlen -= path_oldlen;
+        if (path_newlen > APR_SIZE_MAX - outlen) return str;
+        outlen += path_newlen;
+    }
+    if (newdomain) {
+        if (domain_oldlen > outlen) return str;
+        outlen -= domain_oldlen;
+        if (domain_newlen > APR_SIZE_MAX - outlen) return str;
+        outlen += domain_newlen;
+    }
+    if (outlen == APR_SIZE_MAX) return str;
+    ++outlen; /* terminating NUL */
+
+    if (newpath) {
+        size_t path_end = (size_t)(pathe - str);
         if (newdomain) {
-            if ((doffs > poffs && domainp < pathe) ||
-                (poffs > doffs && pathp < domaine)) {
-                return str;
-            }
-            l2 = strlen(newdomain);
+            size_t domain_end = (size_t)(domaine - str);
+            ret = apr_palloc(r->pool, outlen);
             if (doffs > poffs) {
                 memcpy(ret, str, poffs);
-                memcpy(ret + poffs, newpath, l1);
-                memcpy(ret + poffs + l1, pathe, domainp - pathe);
-                memcpy(ret + doffs + pdiff, newdomain, l2);
-                strcpy(ret + doffs + pdiff + l2, domaine);
+                memcpy(ret + poffs, newpath, path_newlen);
+                memcpy(ret + poffs + path_newlen, str + path_end,
+                       doffs - path_end);
+                memcpy(ret + doffs - path_oldlen + path_newlen,
+                       newdomain, domain_newlen);
+                memcpy(ret + doffs - path_oldlen + path_newlen + domain_newlen,
+                       str + domain_end, len - domain_end + 1);
             }
             else {
-                memcpy(ret, str, doffs) ;
-                memcpy(ret + doffs, newdomain, l2);
-                memcpy(ret + doffs + l2, domaine, pathp - domaine);
-                memcpy(ret + poffs + ddiff, newpath, l1);
-                strcpy(ret + poffs + ddiff + l1, pathe);
+                memcpy(ret, str, doffs);
+                memcpy(ret + doffs, newdomain, domain_newlen);
+                memcpy(ret + doffs + domain_newlen, str + domain_end,
+                       poffs - domain_end);
+                memcpy(ret + poffs - domain_oldlen + domain_newlen,
+                       newpath, path_newlen);
+                memcpy(ret + poffs - domain_oldlen + domain_newlen + path_newlen,
+                       str + path_end, len - path_end + 1);
             }
         }
         else {
+            ret = apr_palloc(r->pool, outlen);
             memcpy(ret, str, poffs);
-            memcpy(ret + poffs, newpath, l1);
-            strcpy(ret + poffs + l1, pathe);
+            memcpy(ret + poffs, newpath, path_newlen);
+            memcpy(ret + poffs + path_newlen, str + path_end,
+                   len - path_end + 1);
         }
     }
     else {
         if (newdomain) {
-            ret = apr_palloc(r->pool, len + pdiff + ddiff + 1);
-            l2 = strlen(newdomain);
+            ret = apr_palloc(r->pool, outlen);
             memcpy(ret, str, doffs);
-            memcpy(ret + doffs, newdomain, l2);
-            strcpy(ret + doffs+l2, domaine);
+            memcpy(ret + doffs, newdomain, domain_newlen);
+            memcpy(ret + doffs + domain_newlen, domaine,
+                   len - (size_t)(domaine - str) + 1);
         }
         else {
             ret = (char *)str; /* no change */
@@ -2278,7 +2319,7 @@ ap_proxy_determine_connection(apr_pool_t *p, request_rec *r,
      */
     /* are we connecting directly, or via a proxy? */
     if (!proxyname) {
-        *url = apr_pstrcat(p, uri->path, uri->query ? "?" : "",
+        *url = apr_pstrcat(p, uri->path ? uri->path : "", uri->query ? "?" : "",
                            uri->query ? uri->query : "",
                            uri->fragment ? "#" : "",
                            uri->fragment ? uri->fragment : "", NULL);
@@ -2921,14 +2962,26 @@ ap_proxy_buckets_lifetime_transform(request_rec *r, apr_bucket_brigade *from,
                 return rv;
             }
             new = apr_bucket_transient_create(data, bytes, r->connection->bucket_alloc);
+            if (new == NULL) {
+                apr_brigade_cleanup(to);
+                return APR_ENOMEM;
+            }
             APR_BRIGADE_INSERT_TAIL(to, new);
         }
         else if (APR_BUCKET_IS_FLUSH(e)) {
             new = apr_bucket_flush_create(r->connection->bucket_alloc);
+            if (new == NULL) {
+                apr_brigade_cleanup(to);
+                return APR_ENOMEM;
+            }
             APR_BRIGADE_INSERT_TAIL(to, new);
         }
         else if (APR_BUCKET_IS_EOS(e)) {
             new = apr_bucket_eos_create(r->connection->bucket_alloc);
+            if (new == NULL) {
+                apr_brigade_cleanup(to);
+                return APR_ENOMEM;
+            }
             APR_BRIGADE_INSERT_TAIL(to, new);
         }
         else {

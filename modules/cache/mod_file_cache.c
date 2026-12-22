@@ -277,13 +277,25 @@ static int mmap_handler(request_rec *r, a_file *file)
     apr_mmap_t *mm;
     apr_bucket_brigade *bb = apr_brigade_create(r->pool, c->bucket_alloc);
 
+    if (bb == NULL) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
     if (apr_mmap_dup(&mm, file->mm, r->pool) != APR_SUCCESS) {
         return HTTP_INTERNAL_SERVER_ERROR;
     }
     b = apr_bucket_mmap_create(mm, 0, (apr_size_t)file->finfo.size,
                                c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_destroy(bb);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
     b = apr_bucket_eos_create(c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_destroy(bb);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
 
     if (ap_pass_brigade(r->output_filters, bb) != APR_SUCCESS)
@@ -299,10 +311,22 @@ static int sendfile_handler(request_rec *r, a_file *file)
     apr_bucket *b;
     apr_bucket_brigade *bb = apr_brigade_create(r->pool, c->bucket_alloc);
 
+    if (bb == NULL) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
     b = apr_bucket_file_create(file->file, 0, (apr_size_t)file->finfo.size,
                                r->pool, c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_destroy(bb);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
     b = apr_bucket_eos_create(c->bucket_alloc);
+    if (b == NULL) {
+        apr_brigade_destroy(bb);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, b);
 
     if (ap_pass_brigade(r->output_filters, bb) != APR_SUCCESS)

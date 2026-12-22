@@ -336,7 +336,12 @@ static APR_INLINE unsigned hash_addr(struct apr_sockaddr_t *sa)
      * For IPv4, this is the entire address, as always.
      * For IPv6, this is usually part of the MAC address.
      */
-    key = *(unsigned *)((char *)sa->ipaddr_ptr + sa->ipaddr_len - 4);
+    if (sa == NULL || sa->ipaddr_ptr == NULL ||
+        sa->ipaddr_len < sizeof(key)) {
+        return 0;
+    }
+    memcpy(&key, (const char *)sa->ipaddr_ptr + sa->ipaddr_len - sizeof(key),
+           sizeof(key));
     return hash_inaddr(key);
 }
 

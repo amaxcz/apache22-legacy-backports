@@ -535,7 +535,7 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, ASN1_UTCTIME *tm)
         (bio = BIO_new(BIO_s_mem())) == NULL) {
         return NULL;
     }
-    if (ASN1_UTCTIME_print(bio, tm) != 1) {
+    if (ASN1_TIME_print(bio, (const ASN1_TIME *)tm) != 1) {
         BIO_free(bio);
         return NULL;
     }

@@ -344,6 +344,10 @@ static apr_status_t htdbm_make(htdbm_t *htdbm)
     char salt[9];
     apr_status_t rv;
 
+    if (htdbm == NULL || htdbm->userpass == NULL) {
+        return APR_EINVAL;
+    }
+
     memset(cpw, '\0', sizeof(cpw));
     switch (htdbm->alg) {
         case ALG_APSHA:
@@ -651,6 +655,7 @@ int main(int argc, const char * const argv[])
         if (rv != APR_SUCCESS) {
             fprintf(stderr, "Unable to hash password: %s\n",
                     apr_strerror(rv, errbuf, sizeof(errbuf)));
+            htdbm_terminate(h);
             return ERR_FILEPERM;
         }
     }
@@ -699,6 +704,8 @@ int main(int argc, const char * const argv[])
     if (need_file && !h->rdonly) {
         if ((rv = htdbm_save(h, &changed)) != APR_SUCCESS) {
             apr_strerror(rv, errbuf, sizeof(errbuf));
+            fprintf(stderr, "%s: %s\n", h->filename, errbuf);
+            htdbm_terminate(h);
             exit(ERR_FILEPERM);
         }
         fprintf(stdout, "Database %s %s.\n", h->filename,

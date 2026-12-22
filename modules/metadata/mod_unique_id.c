@@ -192,7 +192,13 @@ static int unique_id_global_init(apr_pool_t *p, apr_pool_t *plog, apr_pool_t *pt
         return HTTP_INTERNAL_SERVER_ERROR;
     }
 
-    apr_sockaddr_ip_get(&ipaddrstr, sockaddr);
+    ipaddrstr = NULL;
+    rv = apr_sockaddr_ip_get(&ipaddrstr, sockaddr);
+    if (rv != APR_SUCCESS || ipaddrstr == NULL) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, rv, main_server,
+                     "mod_unique_id: unable to format server address");
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
     ap_log_error(APLOG_MARK, APLOG_INFO, 0, main_server,
                 "mod_unique_id: using ip addr %s",
                  ipaddrstr);

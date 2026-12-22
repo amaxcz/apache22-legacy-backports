@@ -72,6 +72,10 @@ static int process_echo_connection(conn_rec *c)
 
         /* Make sure the data is flushed to the client */
         b = apr_bucket_flush_create(c->bucket_alloc);
+        if (b == NULL) {
+            rv = APR_ENOMEM;
+            break;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
 
         /* Send back the data. */

@@ -213,6 +213,7 @@ static void clean_env(void)
     char **ep;
     int cidx = 0;
     int idx;
+    int pathlen;
 
     /* While cleaning the environment, the environment should be clean.
      * (e.g. malloc() may get the name of a file for writing debugging info.
@@ -230,7 +231,11 @@ static void clean_env(void)
         exit(120);
     }
 
-    snprintf(pathbuf, sizeof(pathbuf), "PATH=%s", AP_SAFE_PATH);
+    pathlen = snprintf(pathbuf, sizeof(pathbuf), "PATH=%s", AP_SAFE_PATH);
+    if (pathlen < 0 || (size_t)pathlen >= sizeof(pathbuf)) {
+        log_err("safe PATH does not fit in the environment buffer\n");
+        exit(120);
+    }
     cleanenv[cidx] = strdup(pathbuf);
     if (!cleanenv[cidx]) {
         log_err("failed to allocate PATH for environment\n");

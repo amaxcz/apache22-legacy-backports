@@ -616,8 +616,11 @@ static dav_error * dav_add_if_state(apr_pool_t *p, dav_if_header *ih,
     if (t == dav_if_opaquelock) {
         dav_error *err;
 
-        if ((err = (*locks_hooks->parse_locktoken)(p, state_token,
-                                                   &new_sl->locktoken)) != NULL) {
+        if (locks_hooks == NULL || locks_hooks->parse_locktoken == NULL) {
+            new_sl->type = dav_if_unknown;
+        }
+        else if ((err = (*locks_hooks->parse_locktoken)(p, state_token,
+                                                        &new_sl->locktoken)) != NULL) {
             /* If the state token cannot be parsed, treat it as an
              * unknown state; this will evaluate to "false" later
              * during If header validation. */

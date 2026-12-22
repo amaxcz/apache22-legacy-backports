@@ -825,7 +825,10 @@ static apr_status_t push2worker(const apr_pollfd_t * pfd,
     apr_status_t rc;
 
     if (pt->status == 1) {
-        return 0;
+        /* This connection has already been queued for a worker. */
+        /* get_worker() has reserved an idle worker for this duplicate event;
+         * return that reservation because no queue push will consume it. */
+        return ap_queue_info_set_idle(worker_queue_info, NULL);
     }
 
     pt->status = 1;
@@ -997,6 +1000,7 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
             signal_threads(ST_GRACEFUL);
         }
 
+        num = 0;
         rc = apr_pollset_poll(event_pollset, timeout_interval, &num,
                               &out_pfd);
 
@@ -1009,7 +1013,9 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
                              "apr_pollset_poll failed.  Attempting to "
                              "shutdown process gracefully");
                 signal_threads(ST_GRACEFUL);
+                continue;
             }
+            num = 0;
         }
 
         if (apr_atomic_cas32(&listener_may_exit, 0, 0))

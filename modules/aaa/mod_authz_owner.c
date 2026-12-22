@@ -74,6 +74,7 @@ static int check_file_owner(request_rec *r)
 
     reqs = (require_line *)reqs_arr->elts;
     for (x = 0; x < reqs_arr->nelts; x++) {
+        status = APR_SUCCESS;
 
         /* if authoritative = On then break if a require already failed. */
         if (reason && conf->authoritative) {

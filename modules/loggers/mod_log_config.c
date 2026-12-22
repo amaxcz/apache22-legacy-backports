@@ -1394,9 +1394,11 @@ static int init_config_log(apr_pool_t *pc, apr_pool_t *p, apr_pool_t *pt, server
 
 static void init_child(apr_pool_t *p, server_rec *s)
 {
-    int mpm_threads;
+    int mpm_threads = 1;
 
-    ap_mpm_query(AP_MPMQ_MAX_THREADS, &mpm_threads);
+    if (ap_mpm_query(AP_MPMQ_MAX_THREADS, &mpm_threads) != APR_SUCCESS) {
+        mpm_threads = 2;
+    }
 
     /* Now register the last buffer flush with the cleanup engine */
     if (buffered_logs) {

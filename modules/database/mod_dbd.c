@@ -625,9 +625,13 @@ static apr_status_t dbd_setup_init(apr_pool_t *pool, server_rec *s)
 
         rv2 = apr_pool_create(&group->pool, pool);
         if (rv2 != APR_SUCCESS) {
+            group->pool = NULL;
             ap_log_error(APLOG_MARK, APLOG_CRIT, rv2, s,
                          "DBD: Failed to create reslist cleanup memory pool");
-            return rv2;
+            if (rv == APR_SUCCESS) {
+                rv = rv2;
+            }
+            continue;
         }
 
 #if APR_HAS_THREADS
@@ -647,7 +651,9 @@ static apr_status_t dbd_setup_init(apr_pool_t *pool, server_rec *s)
         if (rv2 != APR_SUCCESS) {
              ap_log_error(APLOG_MARK, APLOG_CRIT, rv2, s,
                           "DBD: Failed to create thread mutex");
-             return rv2;
+             if (rv == APR_SUCCESS) {
+                 rv = rv2;
+             }
         }
 #endif
     }
@@ -707,7 +713,16 @@ static apr_status_t dbd_setup_lock(server_rec *s, dbd_group_t *group)
 */
 DBD_DECLARE_NONSTD(void) ap_dbd_close(server_rec *s, ap_dbd_t *rec)
 {
-    svr_cfg *svr = ap_get_module_config(s->module_config, &dbd_module);
+    svr_cfg *svr;
+
+    if (s == NULL || rec == NULL) {
+        return;
+    }
+    svr = ap_get_module_config(s->module_config, &dbd_module);
+
+    if (svr == NULL || svr->cfg == NULL || svr->group == NULL) {
+        return;
+    }
 
     if (!svr->cfg->persist) {
         apr_pool_destroy(rec->pool);
@@ -742,13 +757,23 @@ static apr_status_t dbd_check(apr_pool_t *pool, server_rec *s, ap_dbd_t *rec)
 
 DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
 {
-    svr_cfg *svr = ap_get_module_config(s->module_config, &dbd_module);
-    dbd_group_t *group = svr->group;
-    dbd_cfg_t *cfg = svr->cfg;
+    svr_cfg *svr;
+    dbd_group_t *group;
+    dbd_cfg_t *cfg;
     ap_dbd_t *rec = NULL;
 #if APR_HAS_THREADS
     apr_status_t rv;
 #endif
+
+    if (s == NULL || pool == NULL) {
+        return NULL;
+    }
+    svr = ap_get_module_config(s->module_config, &dbd_module);
+    if (svr == NULL || svr->group == NULL || svr->cfg == NULL) {
+        return NULL;
+    }
+    group = svr->group;
+    cfg = svr->cfg;
 
     /* If nothing is configured, we shouldn't be here */
     if (cfg->name == no_dbdriver) {
@@ -805,6 +830,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
 
     /* We don't have a connection right now, so we'll open one */
     if (!rec) {
+        if (group->pool == NULL) {
+            return NULL;
+        }
         dbd_construct((void*) &rec, group, group->pool);
         group->rec = rec;
     }

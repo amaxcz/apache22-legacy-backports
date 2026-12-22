@@ -274,7 +274,7 @@ static int translate_userdir(request_rec *r)
                  * a : as the first or second character, and assume a file
                  * was specified
                  */
-                if (strchr(x + 2, ':'))
+                if (strlen(x) > 2 && strchr(x + 2, ':'))
 #else
                 if (strchr(x, ':') && !is_absolute)
 #endif /* HAVE_DRIVE_LETTERS */

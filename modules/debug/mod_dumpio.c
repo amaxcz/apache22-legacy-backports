@@ -157,6 +157,9 @@ static int dumpio_output_filter (ap_filter_t *f, apr_bucket_brigade *bb)
          */
         if (APR_BUCKET_IS_EOS(b)) {
             apr_bucket *flush = apr_bucket_flush_create(f->c->bucket_alloc);
+            if (flush == NULL) {
+                return APR_ENOMEM;
+            }
             APR_BUCKET_INSERT_BEFORE(b, flush);
         }
         dumpit(f, b);

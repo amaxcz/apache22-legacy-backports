@@ -268,7 +268,13 @@ static void track_worker_socket(int slot, apr_socket_t *sock)
         return;
     }
 
-    apr_atomic_xchg32(&worker_sockets[slot], (apr_uint32_t)fd + 1);
+    {
+        apr_uint32_t old_fd = apr_atomic_xchg32(&worker_sockets[slot],
+                                                (apr_uint32_t)fd + 1);
+        if (old_fd != 0) {
+            close((int)(old_fd - 1));
+        }
+    }
     /* An abort may have swept this slot before the worker published it. */
     if (apr_atomic_cas32(&workers_may_exit, 0, 0)) {
         release_worker_socket(slot, 1);
@@ -748,6 +754,7 @@ static void *listener_thread(apr_thread_t *thd, void * dummy)
                                  (const server_rec *) ap_server_conf,
                                  "apr_pollset_poll: (listen)");
                     signal_threads(ST_GRACEFUL);
+                    continue;
                 }
 
                 if (apr_atomic_cas32(&listener_may_exit, 0, 0)) break;

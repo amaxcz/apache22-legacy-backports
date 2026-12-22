@@ -103,7 +103,10 @@ return length + addlength;
 
 AP_DECLARE(void) ap_regfree(ap_regex_t *preg)
 {
-(pcre_free)(preg->re_pcre);
+    if (preg && preg->re_pcre) {
+        (pcre_free)(preg->re_pcre);
+        preg->re_pcre = NULL;
+    }
 }
 
 

@@ -175,11 +175,33 @@ static void close_handle_in_child(apr_pool_t *p, apr_file_t *f)
 {
 #ifndef WIN32
     read_handle_t *new_handle;
+    read_handle_t *cur;
+
+    for (cur = read_handles; cur; cur = cur->next) {
+        if (cur->handle == f) {
+            return;
+        }
+    }
 
     new_handle = apr_pcalloc(p, sizeof(read_handle_t));
     new_handle->next = read_handles;
     new_handle->handle = f;
     read_handles = new_handle;
+#endif
+}
+
+static void remove_handle_in_child(apr_file_t *f)
+{
+#ifndef WIN32
+    read_handle_t **cur = &read_handles;
+
+    while (*cur != NULL) {
+        if ((*cur)->handle == f) {
+            *cur = (*cur)->next;
+            return;
+        }
+        cur = &(*cur)->next;
+    }
 #endif
 }
 
@@ -530,6 +552,8 @@ static void log_error_core(const char *file, int line, int level,
     apr_file_t *logf = NULL;
     const char *referer;
     int level_and_mask = level & APLOG_LEVELMASK;
+
+    errstr[0] = '\0';
 
     if (r && r->connection) {
         c = r->connection;
@@ -900,14 +924,35 @@ AP_DECLARE(void) ap_log_assert(const char *szExp, const char *szFile,
 /* forward declaration */
 static void piped_log_maintenance(int reason, void *data, apr_wait_t status);
 
+typedef struct {
+    apr_proc_t proc;
+    piped_log *pl;
+    apr_pool_t *pool;
+} piped_log_child_t;
+
 /* Spawn the piped logger process pl->program. */
 static apr_status_t piped_log_spawn(piped_log *pl)
 {
     apr_procattr_t *procattr;
-    apr_proc_t *procnew = NULL;
+    piped_log_child_t *child;
+    apr_proc_t *procnew;
+    apr_pool_t *child_pool;
     apr_status_t status;
 
-    if (((status = apr_procattr_create(&procattr, pl->p)) != APR_SUCCESS) ||
+    status = apr_pool_create(&child_pool, pl->p);
+    if (status != APR_SUCCESS) {
+        return status;
+    }
+    child = apr_pcalloc(child_pool, sizeof(*child));
+    if (child == NULL) {
+        apr_pool_destroy(child_pool);
+        return APR_ENOMEM;
+    }
+    child->pl = pl;
+    child->pool = child_pool;
+    procnew = &child->proc;
+
+    if (((status = apr_procattr_create(&procattr, child_pool)) != APR_SUCCESS) ||
         ((status = apr_procattr_cmdtype_set(procattr, pl->cmdtype))
          != APR_SUCCESS) ||
         ((status = apr_procattr_child_in_set(procattr,
@@ -928,25 +973,24 @@ static apr_status_t piped_log_spawn(piped_log *pl)
         const char *pname;
         apr_file_t *outfile, *errfile;
 
-        status = apr_file_open_stdout(&outfile, pl->p);
+        status = apr_file_open_stdout(&outfile, child_pool);
         if (status == APR_SUCCESS) {
             status = apr_procattr_child_out_set(procattr, outfile, NULL);
         }
         if (status == APR_SUCCESS) {
-            status = apr_file_open_stderr(&errfile, pl->p);
+            status = apr_file_open_stderr(&errfile, child_pool);
         }
         if (status == APR_SUCCESS) {
             status = apr_procattr_child_err_set(procattr, errfile, NULL);
         }
 
         if (status == APR_SUCCESS) {
-            status = apr_tokenize_to_argv(pl->program, &args, pl->p);
+            status = apr_tokenize_to_argv(pl->program, &args, child_pool);
             if (status == APR_SUCCESS && args[0]) {
-                pname = apr_pstrdup(pl->p, args[0]);
-                procnew = apr_pcalloc(pl->p, sizeof(apr_proc_t));
+                pname = apr_pstrdup(child_pool, args[0]);
                 status = apr_proc_create(procnew, pname,
                                          (const char * const *) args,
-                                         NULL, procattr, pl->p);
+                                         NULL, procattr, child_pool);
             }
             else if (status == APR_SUCCESS) {
                 status = APR_EINVAL;
@@ -960,9 +1004,8 @@ static apr_status_t piped_log_spawn(piped_log *pl)
              * avoid a leak. */
             apr_file_close(procnew->in);
             procnew->in = NULL;
-            apr_proc_other_child_register(procnew, piped_log_maintenance, pl,
-                                          ap_piped_log_write_fd(pl), pl->p);
-            close_handle_in_child(pl->p, ap_piped_log_read_fd(pl));
+            apr_proc_other_child_register(procnew, piped_log_maintenance, child,
+                                          ap_piped_log_write_fd(pl), child_pool);
         }
         else {
             char buf[120];
@@ -973,13 +1016,18 @@ static apr_status_t piped_log_spawn(piped_log *pl)
         }
     }
 
+    if (status != APR_SUCCESS) {
+        apr_pool_destroy(child_pool);
+    }
+
     return status;
 }
 
 
 static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
 {
-    piped_log *pl = data;
+    piped_log_child_t *child = data;
+    piped_log *pl = child->pl;
     apr_status_t stats;
     int mpm_state;
 
@@ -989,7 +1037,7 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
         pl->pid = NULL; /* in case we don't get it going again, this
                          * tells other logic not to try to kill it
                          */
-        apr_proc_other_child_unregister(pl);
+        apr_proc_other_child_unregister(child);
         stats = ap_mpm_query(AP_MPMQ_MPM_STATE, &mpm_state);
         if (stats != APR_SUCCESS) {
             ap_log_error(APLOG_MARK, APLOG_STARTUP, 0, NULL,
@@ -1010,6 +1058,7 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
                              pl->program, apr_strerror(stats, buf, sizeof(buf)));
             }
         }
+        apr_pool_destroy(child->pool);
         break;
 
     case APR_OC_REASON_UNWRITABLE:
@@ -1022,9 +1071,14 @@ static void piped_log_maintenance(int reason, void *data, apr_wait_t status)
             apr_proc_kill(pl->pid, SIGTERM);
             pl->pid = NULL;
         }
+        apr_proc_other_child_unregister(child);
+        apr_pool_destroy(child->pool);
         break;
 
     case APR_OC_REASON_UNREGISTER:
+        if (pl->pid == &child->proc) {
+            pl->pid = NULL;
+        }
         break;
     }
 }
@@ -1044,8 +1098,13 @@ static apr_status_t piped_log_cleanup(void *data)
 {
     piped_log *pl = data;
 
+    remove_handle_in_child(ap_piped_log_read_fd(pl));
     if (pl->pid != NULL) {
+        piped_log_child_t *child = (piped_log_child_t *)pl->pid;
         apr_proc_kill(pl->pid, SIGTERM);
+        pl->pid = NULL;
+        apr_proc_other_child_unregister(child);
+        apr_pool_destroy(child->pool);
     }
     return piped_log_cleanup_for_exec(data);
 }
@@ -1074,6 +1133,7 @@ AP_DECLARE(piped_log *) ap_open_piped_log_ex(apr_pool_t *p,
         apr_file_close(ap_piped_log_write_fd(pl));
         return NULL;
     }
+    close_handle_in_child(p, ap_piped_log_read_fd(pl));
     return pl;
 }
 

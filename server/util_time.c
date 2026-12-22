@@ -56,7 +56,13 @@ AP_DECLARE(apr_status_t) ap_recent_ctime(char *date_str, apr_time_t t)
     /* example: "Wed Jun 30 21:49:08 1993" */
     /*           123456789012345678901234  */
 
-    ap_explode_recent_localtime(&xt, t);
+    if (ap_explode_recent_localtime(&xt, t) != APR_SUCCESS ||
+        xt.tm_wday < 0 || xt.tm_wday > 6 ||
+        xt.tm_mon < 0 || xt.tm_mon > 11) {
+        memcpy(date_str, "Thu Jan  1 00:00:00 1970", APR_CTIME_LEN);
+        date_str[APR_CTIME_LEN - 1] = '\0';
+        return APR_EGENERAL;
+    }
     s = &apr_day_snames[xt.tm_wday][0];
     *date_str++ = *s++;
     *date_str++ = *s++;
@@ -98,7 +104,13 @@ AP_DECLARE(apr_status_t) ap_recent_rfc822_date(char *date_str, apr_time_t t)
     const char *s;
     int real_year;
 
-    ap_explode_recent_gmt(&xt, t);
+    if (ap_explode_recent_gmt(&xt, t) != APR_SUCCESS ||
+        xt.tm_wday < 0 || xt.tm_wday > 6 ||
+        xt.tm_mon < 0 || xt.tm_mon > 11) {
+        memcpy(date_str, "Thu, 01 Jan 1970 00:00:00 GMT", APR_RFC822_DATE_LEN);
+        date_str[APR_RFC822_DATE_LEN - 1] = '\0';
+        return APR_EGENERAL;
+    }
 
     /* example: "Sat, 08 Jan 2000 18:31:41 GMT" */
     /*           12345678901234567890123456789  */

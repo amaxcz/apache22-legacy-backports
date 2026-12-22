@@ -203,7 +203,11 @@ int main(int argc, const char *const argv[])
     input = NULL;
     output = NULL;
 
-    apr_pool_create(&pool, NULL);
+    rv = apr_pool_create(&pool, NULL);
+    if (rv != APR_SUCCESS) {
+        fprintf(stderr, "Error: Cannot create APR pool: %d\n", rv);
+        return 1;
+    }
 
     if (argc) {
         shortname = apr_filepath_name_get(argv[0]);
@@ -334,6 +338,7 @@ int main(int argc, const char *const argv[])
         apr_file_printf(errfile,
                         "Error: Converting to DBM: (%d) %s" NL NL,
                          rv, apr_strerror(rv, errbuf, sizeof(errbuf)));
+        apr_dbm_close(outdbm);
         return 1;
     }
 
