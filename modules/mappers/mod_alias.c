@@ -373,7 +373,12 @@ static char *try_alias_list(request_rec *r, apr_array_header_t *aliases,
                                        AP_MAX_REG_MATCH, regm);
                     if (found && doesc) {
                         apr_uri_t uri;
-                        apr_uri_parse(r->pool, found, &uri);
+                        if (apr_uri_parse(r->pool, found, &uri) != APR_SUCCESS) {
+                            ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                          "Invalid RedirectMatch target URI");
+                            *status = HTTP_INTERNAL_SERVER_ERROR;
+                            return NULL;
+                        }
                         /* Do not escape the query string or fragment. */
                         found = apr_uri_unparse(r->pool, &uri,
                                                 APR_URI_UNP_OMITQUERY);

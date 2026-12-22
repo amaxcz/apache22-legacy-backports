@@ -77,6 +77,9 @@ static const unsigned long primes[] =
 
 void util_ald_free(util_ald_cache_t *cache, const void *ptr)
 {
+    if (!cache) {
+        return;
+    }
 #if APR_HAS_SHARED_MEMORY
     if (cache->rmm_addr) {
         if (ptr)
@@ -96,7 +99,7 @@ void util_ald_free(util_ald_cache_t *cache, const void *ptr)
 
 void *util_ald_alloc(util_ald_cache_t *cache, unsigned long size)
 {
-    if (0 == size)
+    if (!cache || 0 == size)
         return NULL;
 #if APR_HAS_SHARED_MEMORY
     if (cache->rmm_addr) {
@@ -115,7 +118,7 @@ void *util_ald_alloc(util_ald_cache_t *cache, unsigned long size)
 
 const char *util_ald_strdup(util_ald_cache_t *cache, const char *s)
 {
-    if (!s) {
+    if (!cache || !s) {
         return NULL;
     }
 #if APR_HAS_SHARED_MEMORY

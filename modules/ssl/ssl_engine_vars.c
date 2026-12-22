@@ -507,7 +507,8 @@ static char *ssl_var_lookup_ssl_cert_dn(apr_pool_t *p, X509_NAME *xsname, char *
                     unsigned char *data = X509_NAME_ENTRY_get_data_ptr(xsne);
                     int data_len = X509_NAME_ENTRY_get_data_len(xsne);
 
-                    if (data == NULL || data_len < 0) {
+                    if (data == NULL || data_len < 0 ||
+                        memchr(data, '\0', (apr_size_t)data_len) != NULL) {
                         return NULL;
                     }
                     /* cast needed from unsigned char to char */

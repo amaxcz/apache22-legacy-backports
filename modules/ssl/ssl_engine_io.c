@@ -136,6 +136,9 @@ static int bio_filter_out_flush(BIO *bio)
     bio_filter_out_ctx_t *outctx = (bio_filter_out_ctx_t *)BIO_get_data(bio);
     apr_bucket *e;
 
+    if (!outctx) {
+        return -1;
+    }
     if (!(outctx->blen || outctx->length)) {
         outctx->rc = APR_SUCCESS;
         return 1;
@@ -256,6 +259,11 @@ static long bio_filter_out_ctrl(BIO *bio, int cmd, long num, void *ptr)
 
     bio_filter_out_ctx_t *outctx = (bio_filter_out_ctx_t *)BIO_get_data(bio);
 
+    if (!outctx && (cmd == BIO_CTRL_RESET || cmd == BIO_CTRL_EOF ||
+                    cmd == BIO_C_SET_BUF_MEM_EOF_RETURN || cmd == BIO_CTRL_INFO ||
+                    cmd == BIO_CTRL_PENDING || cmd == BIO_CTRL_FLUSH)) {
+        return 0;
+    }
     switch (cmd) {
       case BIO_CTRL_RESET:
         outctx->blen = outctx->length = 0;
@@ -1105,10 +1113,15 @@ static apr_status_t ssl_io_filter_cleanup(void *data)
 
     if (filter_ctx->pssl) {
         conn_rec *c = (conn_rec *)SSL_get_app_data(filter_ctx->pssl);
-        sslconn = myConnConfig(c);
+        if (c) {
+            sslconn = myConnConfig(c);
+        }
 
         SSL_free(filter_ctx->pssl);
-        sslconn->ssl = filter_ctx->pssl = NULL;
+        filter_ctx->pssl = NULL;
+        if (sslconn) {
+            sslconn->ssl = NULL;
+        }
     }
 
     /* client_cert owns a reference independent of SSL's peer-certificate
