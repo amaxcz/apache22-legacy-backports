@@ -1,0 +1,95 @@
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index b826d0c..070aea3 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -502,8 +502,10 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
+                 rmain = rtmp;
+                 rtmp = rmain->main;
+             }
+-            apr_pool_cleanup_register(rmain->pool, obj, decrement_refcount,
+-                                      apr_pool_cleanup_null);
++            if (rmain) {
++                apr_pool_cleanup_register(rmain->pool, obj, decrement_refcount,
++                                          apr_pool_cleanup_null);
++            }
+         }
+         else {
+             obj = NULL;
+diff --git a/modules/filters/mod_substitute.c b/modules/filters/mod_substitute.c
+index 2ee3c8c..f3a4c1f 100644
+--- a/modules/filters/mod_substitute.c
++++ b/modules/filters/mod_substitute.c
+@@ -100,7 +100,7 @@ static void subst_append(apr_pool_t *pool, char **buf, apr_size_t *capacity,
+         *buf = next;
+         *capacity = size;
+     }
+-    if (len) {
++    if (len && *buf) {
+         memcpy(*buf + *used, src, len);
+         *used += len;
+     }
+@@ -310,7 +310,7 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
+                 if (!match_len) {
+                     /* A zero-width match consumes no input. Preserve the byte
+                      * at this position but start the next search after it. */
+-                    if (!remaining || !*cursor) {
++                    if (!remaining || !cursor || !*cursor) {
+                         break;
+                     }
+                     if (flatten) {
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index 6c02548..f01e739 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -741,7 +741,7 @@ static int check_header(struct check_header_ctx *ctx,
+                               ap_escape_logitem(ctx->r->pool, pos));
+                 return 0;
+             }
+-            if (!dst) {
++            if (!dst && *val) {
+                 *val = dst = apr_palloc(ctx->r->pool, strlen(*val) + 1);
+             }
+         }
+diff --git a/modules/mappers/mod_imagemap.c b/modules/mappers/mod_imagemap.c
+index 5c54d5d..fbcbf1a 100644
+--- a/modules/mappers/mod_imagemap.c
++++ b/modules/mappers/mod_imagemap.c
+@@ -613,7 +613,7 @@ static int imap_handler_internal(request_rec *r)
+     apr_status_t status;
+ 
+     double testpoint[2];
+-    double pointarray[MAXVERTS + 1][2];
++    double pointarray[MAXVERTS + 1][2] = {{0}};
+     int vertex;
+ 
+     char *string_pos;
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 6f50031..12c5b1b 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -146,7 +146,11 @@ static void pphrase_array_clear(apr_array_header_t *arr)
+     arr->nelts = 0;
+ }
+ 
+-static void ssl_pphrase_die(apr_array_header_t *arr, char **current)
++static void
++#ifdef __GNUC__
++__attribute__((noreturn))
++#endif
++ssl_pphrase_die(apr_array_header_t *arr, char **current)
+ {
+     if (current != NULL && *current != NULL) {
+         OPENSSL_cleanse(*current, strlen(*current));
+diff --git a/modules/ssl/ssl_scache_dbm.c b/modules/ssl/ssl_scache_dbm.c
+index 84fcfa6..7d989c7 100644
+--- a/modules/ssl/ssl_scache_dbm.c
++++ b/modules/ssl/ssl_scache_dbm.c
+@@ -61,7 +61,7 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
+      * the DBM file. But because there are brain-dead platforms where we
+      * cannot exactly determine the suffixes we try all possibilities.
+      */
+-    if (geteuid() == 0 /* is superuser */) {
++    if (geteuid() == 0 && mc->szSessionCacheDataFile != NULL /* is superuser */) {
+         if (chown(mc->szSessionCacheDataFile, unixd_config.user_id, -1) < 0) {
+             /* best effort */
+         }
