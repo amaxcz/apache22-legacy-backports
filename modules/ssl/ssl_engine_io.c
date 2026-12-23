@@ -716,7 +716,8 @@ static apr_status_t ssl_io_input_read(bio_filter_in_ctx_t *inctx,
                 /* We want to rollback this read. */
                 char_buffer_write(&inctx->cbuf, buf, rc);
             }
-            return inctx->rc;
+            inctx->rc = APR_SUCCESS;
+            return APR_SUCCESS;
         }
         else if (rc == 0) {
             /* If EAGAIN, we will loop given a blocking read,

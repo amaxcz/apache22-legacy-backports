@@ -518,10 +518,12 @@ int SSL_CTX_use_certificate_chain(
         X509_free(x509);
     }
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-    extra_certs=SSL_CTX_get_extra_certs(ctx);
-    if (extra_certs != NULL) {
-        sk_X509_pop_free((STACK_OF(X509) *)extra_certs, X509_free);
-        SSL_CTX_set_extra_certs(ctx,NULL);
+    {
+        STACK_OF(X509) *extra_certs = SSL_CTX_get_extra_certs(ctx);
+        if (extra_certs != NULL) {
+            sk_X509_pop_free(extra_certs, X509_free);
+            SSL_CTX_set_extra_certs(ctx, NULL);
+        }
     }
 #else
     SSL_CTX_clear_extra_chain_certs(ctx);

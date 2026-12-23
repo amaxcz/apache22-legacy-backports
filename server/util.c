@@ -2330,14 +2330,14 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
         switch (*(++time_str)) {
         /* Time is in miliseconds */
         case 's':
-            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 1000) {
+            if (time_str[1] != '\0' || tout > APR_INT64_MAX / 1000) {
                 return APR_EGENERAL;
             }
             *timeout = (apr_interval_time_t)(tout * 1000);
             break;
         /* Time is in minutes */
         case 'i':
-            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 60000000) {
+            if (time_str[1] != '\0' || tout > APR_INT64_MAX / 60000000) {
                 return APR_EGENERAL;
             }
             *timeout = (apr_interval_time_t)(tout * 60000000);

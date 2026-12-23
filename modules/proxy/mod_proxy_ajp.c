@@ -122,7 +122,7 @@ static apr_status_t ajp_read_body_chunk(request_rec *r,
         if (APR_BRIGADE_EMPTY(bb)) {
             rv = ap_get_brigade(r->input_filters, bb, AP_MODE_READBYTES,
                                 APR_BLOCK_READ, capacity);
-            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(bb)) {
+            if (rv != APR_SUCCESS) {
                 return rv;
             }
             if (APR_BRIGADE_EMPTY(bb)) {

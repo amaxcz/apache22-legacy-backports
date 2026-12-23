@@ -1079,7 +1079,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
         if (APR_BRIGADE_EMPTY(ctx->bb)) {
             rv = ap_get_brigade(f->next, ctx->bb, AP_MODE_READBYTES,
                                 block, needed);
-            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(ctx->bb)) {
+            if (rv != APR_SUCCESS) {
                 return rv;
             }
             if (APR_BRIGADE_EMPTY(ctx->bb)) {

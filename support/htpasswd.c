@@ -630,7 +630,7 @@ int main(int argc, const char * const argv[])
             goto cleanup;
         }
         if (mask & APHTP_NOFILE) {
-            printf("%s" NL, record);
+            fputs(record, stdout);
             goto cleanup;
         }
     }

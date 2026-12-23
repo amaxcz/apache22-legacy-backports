@@ -569,17 +569,20 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
                                                     REMOTE_NOLOOKUP, NULL);
             {
                 char value[sizeof(ws->client)];
+                memset(value, 0, sizeof(value));
                 apr_cpystrn(value, client ? client : (c->remote_ip ? c->remote_ip : ""),
                             sizeof(value));
                 sb_store_bytes(ws->client, value, sizeof(ws->client));
             }
             {
                 char value[sizeof(ws->request)];
+                memset(value, 0, sizeof(value));
                 copy_request(value, sizeof(value), r);
                 sb_store_bytes(ws->request, value, sizeof(ws->request));
             }
             {
                 char value[sizeof(ws->vhost)];
+                memset(value, 0, sizeof(value));
                 apr_cpystrn(value, r->server->server_hostname
                             ? r->server->server_hostname : "",
                             sizeof(value));

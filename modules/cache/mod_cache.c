@@ -1496,12 +1496,15 @@ static const char *set_cache_lock_maxage(cmd_parms *parms, void *dummy,
 {
     cache_server_conf *conf;
     apr_int64_t seconds;
+    char *end;
 
     conf =
         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
                                                   &cache_module);
-    seconds = apr_atoi64(arg);
-    if (seconds <= 0) {
+    errno = 0;
+    seconds = apr_strtoi64(arg, &end, 10);
+    if (errno || end == arg || *end != '\0' || seconds <= 0 ||
+        seconds > APR_INT64_MAX / APR_USEC_PER_SEC) {
         return "CacheLockMaxAge value must be a non-zero positive integer";
     }
     conf->lockmaxage = apr_time_from_sec(seconds);

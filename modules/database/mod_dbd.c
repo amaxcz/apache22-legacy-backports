@@ -721,7 +721,7 @@ DBD_DECLARE_NONSTD(void) ap_dbd_close(server_rec *s, ap_dbd_t *rec)
     }
     svr = ap_get_module_config(s->module_config, &dbd_module);
 
-    if (svr == NULL || svr->cfg == NULL || svr->group == NULL) {
+    if (svr == NULL || svr->cfg == NULL) {
         return;
     }
 
@@ -729,7 +729,7 @@ DBD_DECLARE_NONSTD(void) ap_dbd_close(server_rec *s, ap_dbd_t *rec)
         apr_pool_destroy(rec->pool);
     }
 #if APR_HAS_THREADS
-    else {
+    else if (svr->group != NULL) {
         apr_reslist_release(svr->group->reslist, rec);
     }
 #endif
@@ -770,7 +770,7 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
         return NULL;
     }
     svr = ap_get_module_config(s->module_config, &dbd_module);
-    if (svr == NULL || svr->group == NULL || svr->cfg == NULL) {
+    if (svr == NULL || svr->cfg == NULL) {
         return NULL;
     }
     group = svr->group;
@@ -792,6 +792,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
             return NULL;
         }
         return rec;
+    }
+    if (group == NULL) {
+        return NULL;
     }
 
 #if APR_HAS_THREADS

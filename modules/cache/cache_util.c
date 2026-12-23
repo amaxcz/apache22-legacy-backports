@@ -235,8 +235,9 @@ static int uri_meets_conditions(const apr_uri_t filter, const int pathlen,
                 const size_t fhostlen = strlen(filter.hostname + 1);
                 const size_t uhostlen = url.hostname ? strlen(url.hostname) : 0;
 
-                if (fhostlen > uhostlen || strcasecmp(filter.hostname + 1,
-                        url.hostname + uhostlen - fhostlen)) {
+                if (!url.hostname || fhostlen > uhostlen ||
+                    strcasecmp(filter.hostname + 1,
+                               url.hostname + uhostlen - fhostlen)) {
                     return 0;
                 }
             }
@@ -546,6 +547,9 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
         status = apr_pool_userdata_setn(owner, CACHE_LOCKFILE_KEY,
                                         cache_lock_owner_cleanup, r->pool);
         if (status != APR_SUCCESS) {
+            if (cleanup_guard.pool != NULL) {
+                cache_lock_guard_release(&cleanup_guard);
+            }
             cache_lock_owner_release(owner);
         }
     }

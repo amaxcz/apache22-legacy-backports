@@ -640,12 +640,16 @@ static void purge(char *path, apr_pool_t *pool, apr_off_t max)
          e = APR_RING_NEXT(e, link)) {
         if (e->hsize < 0 || e->dsize < 0 ||
             e->hsize > APR_INT64_MAX - sum) {
-            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
+            if (errfile) {
+                apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
+            }
             return;
         }
         sum += e->hsize;
         if (e->dsize > APR_INT64_MAX - sum) {
-            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
+            if (errfile) {
+                apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
+            }
             return;
         }
         sum += e->dsize;
