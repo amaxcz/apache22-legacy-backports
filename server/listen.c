@@ -488,10 +488,12 @@ static int open_listeners(apr_pool_t *pool)
                         && v6only_setting == 0) {
 
                         /* Remove the current listener from the list */
-                        previous->next = lr->next;
-                        lr = previous; /* maintain current value of previous after
-                                        * post-loop expression is evaluated
-                                        */
+                        if (previous) {
+                            previous->next = lr->next;
+                            lr = previous; /* maintain current value of previous after
+                                            * post-loop expression is evaluated
+                                            */
+                        }
                         skip = 1;
                         break;
                     }

@@ -822,6 +822,10 @@ static const char *ssl_cmd_check_aidx_max(cmd_parms *parms,
         desc = "private keys";
         files = sc->server->pks->key_files;
         break;
+      default:
+        return apr_psprintf(parms->pool,
+                            "%s: unknown certificate index",
+                            parms->cmd->name);
     }
 
     for (i = 0; i < SSL_AIDX_MAX; i++) {
@@ -1027,7 +1031,7 @@ const char *ssl_cmd_SSLVerifyClient(cmd_parms *cmd,
 {
     SSLDirConfigRec *dc = (SSLDirConfigRec *)dcfg;
     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
-    ssl_verify_t mode;
+    ssl_verify_t mode = SSL_VERIFY_NONE;
     const char *err;
 
     if ((err = ssl_cmd_verify_parse(cmd, arg, &mode))) {
@@ -1073,7 +1077,7 @@ const char *ssl_cmd_SSLVerifyDepth(cmd_parms *cmd,
 {
     SSLDirConfigRec *dc = (SSLDirConfigRec *)dcfg;
     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
-    int depth;
+    int depth = 0;
     const char *err;
 
     if ((err = ssl_cmd_verify_depth_parse(cmd, arg, &depth))) {
@@ -1434,7 +1438,7 @@ const char *ssl_cmd_SSLProxyVerify(cmd_parms *cmd,
                                    const char *arg)
 {
     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
-    ssl_verify_t mode;
+    ssl_verify_t mode = SSL_VERIFY_NONE;
     const char *err;
 
     if ((err = ssl_cmd_verify_parse(cmd, arg, &mode))) {
@@ -1451,7 +1455,7 @@ const char *ssl_cmd_SSLProxyVerifyDepth(cmd_parms *cmd,
                                         const char *arg)
 {
     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
-    int depth;
+    int depth = 0;
     const char *err;
 
     if ((err = ssl_cmd_verify_depth_parse(cmd, arg, &depth))) {

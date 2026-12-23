@@ -808,7 +808,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
             }
             return APR_EGENERAL;
         }
-        if (nbytes + flen < AP_MIN_BYTES_TO_WRITE
+        if (last_e && nbytes + flen < AP_MIN_BYTES_TO_WRITE
             && !AP_BUCKET_IS_EOC(last_e)
             && ((!fd && !more && !APR_BUCKET_IS_FLUSH(last_e))
                 || (APR_BUCKET_IS_EOS(last_e)

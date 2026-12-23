@@ -357,7 +357,8 @@ static ap_filter_t *add_any_filter_handle(ap_filter_rec_t *frec, void *ctx,
         fscan->next = f;
     }
 
-    if (frec->ftype < AP_FTYPE_CONNECTION && (*r_filters == *c_filters)) {
+    if (frec->ftype < AP_FTYPE_CONNECTION && r_filters && c_filters &&
+        (*r_filters == *c_filters)) {
         *r_filters = *p_filters;
     }
     return f;

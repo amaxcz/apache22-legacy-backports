@@ -101,7 +101,7 @@ static apr_status_t read_entry(apr_file_t *file, char *line, apr_size_t capacity
 {
     char ch;
     apr_size_t len = 0;
-    apr_status_t rv;
+    apr_status_t rv = APR_SUCCESS;
 
     while (!interrupted && (rv = apr_file_getc(&ch, file)) == APR_SUCCESS) {
         if (ch == '\0' || len == capacity - 1) {
@@ -215,7 +215,7 @@ int main(int argc, const char * const argv[])
     apr_file_t *temp;
     apr_finfo_t info;
     apr_fileperms_t permissions = APR_FPROT_UREAD | APR_FPROT_UWRITE;
-    apr_status_t rv;
+    apr_status_t rv = APR_SUCCESS;
     const char *target;
     const char *user;
     const char *realm;
