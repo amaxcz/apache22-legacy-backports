@@ -2289,7 +2289,7 @@ static apr_status_t handle_if(include_ctx_t *ctx, ap_filter_t *f,
 
     ap_ssi_get_tag_and_value(ctx, &tag, &expr, SSI_VALUE_RAW);
 
-    if (strcmp(tag, "expr")) {
+    if (!tag || strcmp(tag, "expr")) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, "unknown parameter \"%s\" "
                       "to tag if in %s", tag, r->filename);
         SSI_CREATE_ERROR_BUCKET(ctx, f, bb);
@@ -2357,7 +2357,7 @@ static apr_status_t handle_elif(include_ctx_t *ctx, ap_filter_t *f,
 
     ap_ssi_get_tag_and_value(ctx, &tag, &expr, SSI_VALUE_RAW);
 
-    if (strcmp(tag, "expr")) {
+    if (!tag || strcmp(tag, "expr")) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, "unknown parameter \"%s\" "
                       "to tag if in %s", tag, r->filename);
         SSI_CREATE_ERROR_BUCKET(ctx, f, bb);

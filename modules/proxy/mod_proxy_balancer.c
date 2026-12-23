@@ -313,7 +313,8 @@ static proxy_worker *find_session_route(proxy_balancer *balancer,
     }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
                             "proxy: BALANCER: Found value %s for "
-                            "stickysession %s", *route, balancer->sticky);
+                            "stickysession %s",
+                            *route ? *route : "(null)", balancer->sticky);
     /*
      * If we found a value for sticksession, find the first '.' within.
      * Everything after '.' (if present) is our route.

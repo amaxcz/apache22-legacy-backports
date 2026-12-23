@@ -1439,6 +1439,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
             apr_brigade_cleanup(b);
             return APR_SUCCESS;
         }
+        return ap_pass_brigade(f->next, b);
     }
     else if (!ctx->headers_error) {
         merge_response_headers(r, &protocol);

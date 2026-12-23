@@ -1697,12 +1697,15 @@ AP_DECLARE(const char *) ap_process_resource_config(server_rec *s,
 
     /* don't require conf/httpd.conf if we have a -C or -c switch */
     if ((ap_server_pre_read_config->nelts
-        || ap_server_post_read_config->nelts)
-        && !(strcmp(fname, ap_server_root_relative(p, SERVER_CONFIG_FILE)))) {
-        apr_finfo_t finfo;
+        || ap_server_post_read_config->nelts)) {
+        const char *default_cfg = ap_server_root_relative(p, SERVER_CONFIG_FILE);
 
-        if (apr_stat(&finfo, fname, APR_FINFO_LINK | APR_FINFO_TYPE, p) != APR_SUCCESS)
-            return NULL;
+        if (default_cfg && !strcmp(fname, default_cfg)) {
+            apr_finfo_t finfo;
+
+            if (apr_stat(&finfo, fname, APR_FINFO_LINK | APR_FINFO_TYPE, p) != APR_SUCCESS)
+                return NULL;
+        }
     }
 
     if (!apr_fnmatch_test(fname)) {

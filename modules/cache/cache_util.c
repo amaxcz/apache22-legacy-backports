@@ -226,8 +226,9 @@ static int uri_meets_conditions(const apr_uri_t filter, const int pathlen,
                 const size_t fhostlen = strlen(filter.hostname);
                 const size_t uhostlen = url.hostname ? strlen(url.hostname) : 0;
 
-                if (fhostlen > uhostlen || strcasecmp(filter.hostname,
-                        url.hostname + uhostlen - fhostlen)) {
+                if (!url.hostname || fhostlen > uhostlen ||
+                    strcasecmp(filter.hostname,
+                               url.hostname + uhostlen - fhostlen)) {
                     return 0;
                 }
             }

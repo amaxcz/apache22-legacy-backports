@@ -68,7 +68,7 @@ static int sc_for_req_header(const char *header_name)
 
     switch (header[0]) {
         case 'A':
-            if (memcmp(p, "CCEPT", 5) == 0) {
+            if (len >= 6 && memcmp(p, "CCEPT", 5) == 0) {
                 if (!header[6])
                     return SC_ACCEPT;
                 else if (header[6] == '-') {
