@@ -76,6 +76,7 @@ SSLModConfigRec *ssl_config_global_create(server_rec *s)
     mc->nMutexMech             = APR_LOCK_DEFAULT;
     mc->szMutexFile            = NULL;
     mc->pMutex                 = NULL;
+    mc->bMutexChildInitFailed  = FALSE;
     mc->aRandSeed              = apr_array_make(pool, 4,
                                                 sizeof(ssl_randseed_t));
     mc->tVHostKeys             = apr_hash_make(pool);
