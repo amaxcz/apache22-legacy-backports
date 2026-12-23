@@ -1,0 +1,30 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index d9e23c5..092e32f 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -358,7 +358,16 @@ union yyalloc
+ /* Copy COUNT objects from FROM to TO.  The source and destination do
+    not overlap.  */
+ # ifndef YYCOPY
+-#  define YYCOPY(To, From, Count)					\
++#  if defined __GNUC__ && 1 < __GNUC__
++#   define YYCOPY(To, From, Count)					\
++    do									\
++      {									\
++	if ((To) && (From) && (Count) > 0)				\
++	  __builtin_memcpy (To, From, (Count) * sizeof (*(From)));	\
++      }									\
++    while (YYID (0))
++#  else
++#   define YYCOPY(To, From, Count)					\
+     do									\
+       {									\
+ 	if ((To) && (From) && (Count) > 0)				\
+@@ -369,6 +378,7 @@ union yyalloc
+ 	  }								\
+       }									\
+     while (YYID (0))
++#  endif
+ # endif
+ 
+ /* Relocate STACK from its old location to the new one.  The
