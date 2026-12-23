@@ -1,0 +1,202 @@
+diff --git a/modules/aaa/mod_authz_host.c b/modules/aaa/mod_authz_host.c
+index 98c16dd..d39d683 100644
+--- a/modules/aaa/mod_authz_host.c
++++ b/modules/aaa/mod_authz_host.c
+@@ -209,7 +209,8 @@ static int find_allowdeny(request_rec *r, apr_array_header_t *a, int method)
+ {
+ 
+     allowdeny *ap = (allowdeny *) a->elts;
+-    apr_int64_t mmask = (AP_METHOD_BIT << method);
++    apr_int64_t mmask = (method >= 0 && method < 64)
++                        ? (apr_int64_t)(APR_UINT64_C(1) << method) : 0;
+     int i;
+     int gothost = 0;
+     const char *remotehost = NULL;
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index 9c943d7..db3a7e7 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -1767,7 +1767,7 @@ static void output_directories(struct ent **ar, int n,
+             }
+             else {
+                 nwidth = strlen(t2);
+-                if (nwidth > name_width) {
++                if (name_width >= 4 && nwidth > name_width) {
+                   memcpy(name_scratch, t2, name_width - 3);
+                   name_scratch[name_width - 3] = '.';
+                   name_scratch[name_width - 2] = '.';
+@@ -1857,7 +1857,7 @@ static void output_directories(struct ent **ar, int n,
+                 }
+             }
+             nwidth = strlen(t2);
+-            if (nwidth > name_width) {
++            if (name_width >= 4 && nwidth > name_width) {
+                 memcpy(name_scratch, t2, name_width - 3);
+                 name_scratch[name_width - 3] = '.';
+                 name_scratch[name_width - 2] = '.';
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index 7fac853..f8c70a7 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -1890,12 +1890,13 @@ apr_status_t ap_http_outerror_filter(ap_filter_t *f,
+      */
+     if (ctx->seen_eoc) {
+         for (e = APR_BRIGADE_FIRST(b);
+-             e != APR_BRIGADE_SENTINEL(b);
+-             e = APR_BUCKET_NEXT(e))
++             e != APR_BRIGADE_SENTINEL(b); )
+         {
++            apr_bucket *next = APR_BUCKET_NEXT(e);
+             if (!APR_BUCKET_IS_METADATA(e)) {
+-                APR_BUCKET_REMOVE(e);
++                apr_bucket_delete(e);
+             }
++            e = next;
+         }
+     }
+ 
+diff --git a/modules/mappers/mod_alias.c b/modules/mappers/mod_alias.c
+index 810c08b..0957803 100644
+--- a/modules/mappers/mod_alias.c
++++ b/modules/mappers/mod_alias.c
+@@ -379,18 +379,12 @@ static char *try_alias_list(request_rec *r, apr_array_header_t *aliases,
+                             *status = HTTP_INTERNAL_SERVER_ERROR;
+                             return NULL;
+                         }
+-                        /* Do not escape the query string or fragment. */
+-                        found = apr_uri_unparse(r->pool, &uri,
+-                                                APR_URI_UNP_OMITQUERY);
+-                        found = ap_escape_uri(r->pool, found);
+-                        if (uri.query) {
+-                            found = apr_pstrcat(r->pool, found, "?",
+-                                                uri.query, NULL);
+-                        }
+-                        if (uri.fragment) {
+-                            found = apr_pstrcat(r->pool, found, "#",
+-                                                uri.fragment, NULL);
++                        /* Escape only the path; keep authority, query, and fragment intact. */
++                        if (uri.path) {
++                            uri.path = ap_escape_uri(r->pool, uri.path);
+                         }
++                        found = apr_uri_unparse(r->pool, &uri,
++                                                APR_URI_UNP_REVEALPASSWORD);
+                     }
+                 }
+                 else {
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 5b1ef30..d5b4d6b 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -1938,23 +1938,64 @@ static int mconvert(request_rec *r, union VALUETYPE *p, struct magic *m)
+ }
+ 
+ 
+-static int magic_offset_valid(long offset, apr_size_t nbytes)
++static apr_size_t magic_type_width(int type)
+ {
+-    apr_size_t width = sizeof(union VALUETYPE);
++    switch (type) {
++    case BYTE:
++        return sizeof(unsigned char);
++    case SHORT:
++        return sizeof(short);
++    case BESHORT:
++    case LESHORT:
++        return 2;
++    case LONG:
++    case DATE:
++        return sizeof(long);
++    case BELONG:
++    case LELONG:
++    case BEDATE:
++    case LEDATE:
++        return 4;
++    case STRING:
++        return 1;
++    default:
++        return sizeof(union VALUETYPE);
++    }
++}
++
++static int magic_copy_value(union VALUETYPE *p, const unsigned char *s,
++                            long offset, apr_size_t nbytes, apr_size_t min_width)
++{
++    apr_size_t avail;
++
++    if (offset < 0 || (apr_size_t)offset >= nbytes)
++        return 0;
++
++    avail = nbytes - (apr_size_t)offset;
++    if (avail < min_width)
++        return 0;
+ 
+-    return offset >= 0 && width <= nbytes &&
+-           (apr_size_t)offset <= nbytes - width;
++    memset(p, 0, sizeof(*p));
++    memcpy(p, s + offset,
++           avail < sizeof(union VALUETYPE) ? avail : sizeof(union VALUETYPE));
++    return 1;
+ }
+ 
+ static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
+                 struct magic *m, apr_size_t nbytes)
+ {
+     long offset = m->offset;
++    apr_size_t min_width = magic_type_width(m->type);
++    apr_size_t first_width = min_width;
+ 
+-    if (!magic_offset_valid(offset, nbytes))
+-        return 0;
++    if (m->flag & INDIR) {
++        apr_size_t in_width = magic_type_width(m->in.type);
++        if (in_width > first_width)
++            first_width = in_width;
++    }
+ 
+-    memcpy(p, s + offset, sizeof(union VALUETYPE));
++    if (!magic_copy_value(p, s, offset, nbytes, first_width))
++        return 0;
+ 
+     if (!mconvert(r, p, m))
+         return 0;
+@@ -1981,11 +2022,9 @@ static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
+             (m->in.offset < 0 && offset < LONG_MIN - m->in.offset))
+             return 0;
+         offset += m->in.offset;
+-        if (!magic_offset_valid(offset, nbytes))
++        if (!magic_copy_value(p, s, offset, nbytes, min_width))
+             return 0;
+ 
+-        memcpy(p, s + offset, sizeof(union VALUETYPE));
+-
+         if (!mconvert(r, p, m))
+             return 0;
+     }
+diff --git a/server/core.c b/server/core.c
+index d2a21c3..23a02fe 100644
+--- a/server/core.c
++++ b/server/core.c
+@@ -572,14 +572,17 @@ static void *merge_core_server_configs(apr_pool_t *p, void *basev, void *virtv)
+                            ? virt->merge_trailers
+                            : base->merge_trailers;
+ 
+-    if (virt->http09_enable != AP_HTTP09_UNSET)
+-        conf->http09_enable = virt->http09_enable;
++    conf->http09_enable = (virt->http09_enable != AP_HTTP09_UNSET)
++                          ? virt->http09_enable
++                          : base->http09_enable;
+ 
+-    if (virt->http_conformance != AP_HTTP_CONFORMANCE_UNSET)
+-        conf->http_conformance = virt->http_conformance;
++    conf->http_conformance = (virt->http_conformance != AP_HTTP_CONFORMANCE_UNSET)
++                             ? virt->http_conformance
++                             : base->http_conformance;
+ 
+-    if (virt->http_methods != AP_HTTP_METHODS_UNSET)
+-        conf->http_methods = virt->http_methods;
++    conf->http_methods = (virt->http_methods != AP_HTTP_METHODS_UNSET)
++                         ? virt->http_methods
++                         : base->http_methods;
+ 
+     AP_CORE_MERGE_FLAG(merge_slashes, conf, base, virt);
+ 

@@ -38,6 +38,11 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Bounded `RewriteMap prg:` discard loops while holding `RewriteLock`, flushed buffered data before metadata in `mod_charset_lite`, widened SSL session timestamp handling beyond 2038, bracketed IPv6 literals in proxy `CONNECT` requests, and clamped `RLimit*` soft limits to the hard limit.
 - Added report-only static analysis (`gcc -fanalyzer` and Clang `scan-build`) and an opt-in full-stack Clang MSan job (with OpenSSL `no-asm`) to the sanitizer workflow.
 - Documented intentional legacy DH parameter compatibility and accepted `mod_cgid` process-cleanup trade-offs.
+- Fixed `<VirtualHost>` inheritance for `HttpProtocolOptions` settings (`Allow0.9`, conformance mode, and allowed HTTP methods).
+- Deleted discarded data buckets after end-of-connection markers in the HTTP output error filter instead of leaking them.
+- Fixed `mod_mime_magic` content detection for files smaller than 64 bytes and rules near the end of a file by checking each magic entry's required field width.
+- Fixed `RedirectMatch` escaping so only the URI path is percent-encoded, preserving IPv6 literals, query strings, fragments, and authority fields.
+- Guarded HTTP method bitmask shifts in `mod_authz_host` and narrow column widths in `mod_autoindex` against undefined behavior and unsigned underflow.
 
 ## 2026-12-22
 
