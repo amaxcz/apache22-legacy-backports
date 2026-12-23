@@ -26,6 +26,14 @@ on:
         required: false
         type: boolean
         default: false
+      static_analysis:
+        required: false
+        type: boolean
+        default: true
+      fullstack_msan:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       deep_checks:
@@ -55,6 +63,16 @@ on:
         default: false
       fullstack_asan_ubsan:
         description: "Build and run the complete patched dependency stack with Clang ASan/UBSan"
+        required: false
+        type: boolean
+        default: false
+      static_analysis:
+        description: "Run fast report-only static analysis (gcc -fanalyzer and Clang scan-build)"
+        required: false
+        type: boolean
+        default: true
+      fullstack_msan:
+        description: "Build and run the complete patched dependency stack with Clang MSan (OpenSSL no-asm)"
         required: false
         type: boolean
         default: false
@@ -1331,4 +1349,192 @@ jobs:
             echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused suite: \`${FOCUSED_OUTCOME:-not reached}\`"
             echo "- Apache-Test under full-stack instrumentation: \`${APACHE_TEST_OUTCOME:-not reached}\`"
             echo '- Apache-Test artifact: `apache-test-fullstack` (when produced)'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  static-analysis:
+    name: Static analysis (gcc -fanalyzer + scan-build)
+    needs: [static-deps]
+    if: inputs.static_analysis != false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Install toolchain and static analyzers
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates gcc g++ clang clang-tools make autoconf libtool python3 \
+            libapr1-dev libaprutil1-dev libldap2-dev libdb-dev libexpat1-dev
+          rm -rf /var/lib/apt/lists/*
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+      - name: Read pinned patched-source revision
+        id: pins
+        run: |
+          src_sha=$(cat repo/patched-source.sha)
+          case "$src_sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#src_sha}" -eq 40 ]
+          echo "source_sha=$src_sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.source_sha }}
+          path: src
+      - name: Download freshly built sanitizer dependencies
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: sanitizer-dependencies
+          path: /tmp/san-deps
+      - name: Install freshly built sanitizer dependencies
+        run: |
+          set -e
+          tar -xzf /tmp/san-deps/san-static-deps.tar.gz -C /
+          rm -rf /tmp/san-deps
+      - name: Run gcc -fanalyzer (report-only)
+        continue-on-error: true
+        run: |
+          set -e
+          mkdir -p /tmp/sa-out /tmp/sa-gcc
+          cp -a src/. /tmp/sa-gcc/
+          cd /tmp/sa-gcc
+          touch modules/ssl/ssl_expr_parse.c modules/ssl/ssl_expr_parse.h modules/ssl/ssl_expr_scan.c
+          CC=gcc CFLAGS="-O1 -g -fanalyzer -Wno-analyzer-malloc-leak" \
+            ./configure --prefix=/tmp/prefix-sa-gcc --with-mpm=prefork \
+            --with-pcre=/opt/san-static/pcre --with-z=/opt/san-static/zlib \
+            --with-ssl=/opt/san-static/openssl --enable-so --enable-modules=all \
+            --enable-mods-shared=none --enable-ssl --enable-proxy \
+            --enable-proxy-http --enable-proxy-ajp --enable-proxy-balancer \
+            --enable-cache --enable-mem-cache --enable-disk-cache --enable-headers \
+            --enable-deflate --enable-dav --enable-dav-fs --enable-cgi \
+            --enable-usertrack --enable-unique-id --enable-substitute --enable-rewrite
+          make -j"$(nproc)" 2>&1 | tee /tmp/sa-out/gcc-fanalyzer.log || true
+      - name: Run Clang scan-build (report-only)
+        continue-on-error: true
+        run: |
+          set -e
+          mkdir -p /tmp/sa-out/scan-build-html /tmp/sa-clang
+          cp -a src/. /tmp/sa-clang/
+          cd /tmp/sa-clang
+          touch modules/ssl/ssl_expr_parse.c modules/ssl/ssl_expr_parse.h modules/ssl/ssl_expr_scan.c
+          CC=clang CFLAGS="-O1 -g" \
+            ./configure --prefix=/tmp/prefix-sa-clang --with-mpm=prefork \
+            --with-pcre=/opt/san-static/pcre --with-z=/opt/san-static/zlib \
+            --with-ssl=/opt/san-static/openssl --enable-so --enable-modules=all \
+            --enable-mods-shared=none --enable-ssl --enable-proxy \
+            --enable-proxy-http --enable-proxy-ajp --enable-proxy-balancer \
+            --enable-cache --enable-mem-cache --enable-disk-cache --enable-headers \
+            --enable-deflate --enable-dav --enable-dav-fs --enable-cgi \
+            --enable-usertrack --enable-unique-id --enable-substitute --enable-rewrite
+          scan-build -o /tmp/sa-out/scan-build-html --keep-empty \
+            make -j"$(nproc)" 2>&1 | tee /tmp/sa-out/scan-build.log || true
+      - name: Upload static analysis reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: static-analysis-reports
+          path: /tmp/sa-out
+          if-no-files-found: warn
+      - name: Summarize static analysis findings
+        if: always()
+        env:
+          SOURCE_SHA: ${{ steps.pins.outputs.source_sha }}
+        run: |
+          gcc_cnt=$(grep -cE 'warning:.*\[-Wanalyzer-' /tmp/sa-out/gcc-fanalyzer.log 2>/dev/null || echo 0)
+          sb_cnt=$(grep -cE 'warning:' /tmp/sa-out/scan-build.log 2>/dev/null || echo 0)
+          {
+            echo '## Static analysis (report-only)'
+            echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`"
+            echo "- \`gcc -fanalyzer\` analyzer warnings: \`$gcc_cnt\`"
+            echo "- \`scan-build\` warnings: \`$sb_cnt\`"
+            echo '- Artifact: `static-analysis-reports`'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fullstack-msan:
+    name: Full-stack Clang MSan (OpenSSL no-asm)
+    if: inputs.fullstack_msan == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: public.ecr.aws/lts/ubuntu:26.04
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Install Ubuntu 26.04 Clang MSan build and test toolchain
+        run: |
+          set -e
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates clang lld llvm make autoconf libtool dpkg-dev perl python3 \
+            libwww-perl liburi-perl libhttp-dav-perl libcrypt-ssleay-perl \
+            libio-socket-ssl-perl libnet-ssleay-perl libfcgi-perl curl
+          rm -rf /var/lib/apt/lists/*
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: repo
+      - name: Read pinned source and upstream revisions
+        id: pins
+        run: |
+          src_sha=$(cat repo/patched-source.sha)
+          up_sha=$(cat repo/upstream-tarballs.sha)
+          case "$src_sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          case "$up_sha" in *[!0-9a-f]*|'') exit 1 ;; esac
+          [ "${#src_sha}" -eq 40 ] && [ "${#up_sha}" -eq 40 ]
+          echo "source_sha=$src_sha" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$up_sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout patched-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.source_sha }}
+          path: src
+      - name: Checkout upstream tarballs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ steps.pins.outputs.upstream_sha }}
+          path: tarballs
+      - name: Build full-stack Clang MSan dependencies and httpd
+        id: build-msan
+        run: |
+          set -e
+          chmod +x repo/scripts/build_fullstack_msan.sh
+          TARBALL_DIR="$PWD/tarballs" repo/scripts/build_fullstack_msan.sh repo src /opt/fullstack-msan
+      - name: Run focused regression suite under Clang MSan
+        id: focused-tests
+        run: |
+          set -e
+          export MSAN_OPTIONS="halt_on_error=1:print_stats=1:symbolize=1"
+          setarch x86_64 -R python3 repo/scripts/test_sanitizers.py \
+            --prefix /opt/fullstack-msan/httpd --mpm prefork --session-cache shmcb \
+            --openssl-bin /opt/fullstack-msan/openssl/bin/openssl
+      - name: Run Apache-Test under full-stack Clang MSan
+        id: apache-test
+        uses: ./repo/.github/actions/apache-test
+        with:
+          prefix: /opt/fullstack-msan/httpd
+          mode: fullstack
+          artifact-name: fullstack-msan
+          openssl-cli: /opt/fullstack-msan/openssl/bin/openssl
+      - name: Summarize full-stack MSan job
+        if: always()
+        env:
+          SOURCE_SHA: ${{ steps.pins.outputs.source_sha }}
+          BUILD_OUTCOME: ${{ steps.build-msan.outcome }}
+          FOCUSED_OUTCOME: ${{ steps.focused-tests.outcome }}
+          APACHE_TEST_OUTCOME: ${{ steps.apache-test.outcome }}
+        run: |
+          {
+            echo '## Full-stack Clang MSan (OpenSSL no-asm)'
+            echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`"
+            echo "- Build: \`${BUILD_OUTCOME:-not reached}\`; focused suite: \`${FOCUSED_OUTCOME:-not reached}\`"
+            echo "- Apache-Test under full-stack MSan: \`${APACHE_TEST_OUTCOME:-not reached}\`"
+            echo '- Artifact: `apache-test-fullstack-msan` (when produced)'
           } >> "$GITHUB_STEP_SUMMARY"
