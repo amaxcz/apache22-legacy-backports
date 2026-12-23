@@ -67,6 +67,9 @@ build_aprutil() {
   dpkg-source -x "$TARBALL_DIR/apr-util_1.4.1-3+deb7u1.dsc" "$WORK_ROOT/apr-util"
   cd "$WORK_ROOT/apr-util"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/apr-util" "$PWD"
+  # openssl-1.1.1-support.patch updates build/crypto.m4 (BN_init -> BN_new)
+  # without regenerating configure; OpenSSL 1.1.1 removed BN_init.
+  sed -i 's/BN_init/BN_new/g' configure
   LIBS="-ldl -lpthread" ./configure --prefix="$PREFIX/apr-util" --with-apr="$PREFIX/apr" \
     --with-crypto \
     --disable-util-dso \
