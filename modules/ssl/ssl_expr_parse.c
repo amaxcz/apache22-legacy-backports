@@ -358,19 +358,17 @@ union yyalloc
 /* Copy COUNT objects from FROM to TO.  The source and destination do
    not overlap.  */
 # ifndef YYCOPY
-#  if defined __GNUC__ && 1 < __GNUC__
-#   define YYCOPY(To, From, Count) \
-      __builtin_memcpy (To, From, (Count) * sizeof (*(From)))
-#  else
-#   define YYCOPY(To, From, Count)		\
-      do					\
-	{					\
-	  YYSIZE_T yyi;				\
-	  for (yyi = 0; yyi < (Count); yyi++)	\
-	    (To)[yyi] = (From)[yyi];		\
-	}					\
-      while (YYID (0))
-#  endif
+#  define YYCOPY(To, From, Count)					\
+    do									\
+      {									\
+	if ((To) && (From) && (Count) > 0)				\
+	  {								\
+	    YYSIZE_T yyi;						\
+	    for (yyi = 0; yyi < (Count); yyi++)				\
+	      (To)[yyi] = (From)[yyi];					\
+	  }								\
+      }									\
+    while (YYID (0))
 # endif
 
 /* Relocate STACK from its old location to the new one.  The
@@ -382,8 +380,11 @@ union yyalloc
     do									\
       {									\
 	YYSIZE_T yynewbytes;						\
-	YYCOPY (&yyptr->Stack, Stack, yysize);				\
-	Stack = &yyptr->Stack;						\
+	if (yyptr && (Stack) && yysize <= yystacksize)			\
+	  {								\
+	    YYCOPY (&yyptr->Stack, Stack, yysize);			\
+	    Stack = &yyptr->Stack;					\
+	  }								\
 	yynewbytes = yystacksize * sizeof (*Stack) + YYSTACK_GAP_MAXIMUM; \
 	yyptr += yynewbytes / sizeof (*yyptr);				\
       }									\
