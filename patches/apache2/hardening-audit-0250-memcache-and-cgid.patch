@@ -1,0 +1,77 @@
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index 52dea1e..7140409 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -458,6 +458,21 @@ static int create_mem_entity(cache_handle_t *h, request_rec *r,
+ static int create_fd_entity(cache_handle_t *h, request_rec *r,
+                             const char *key, apr_off_t len)
+ {
++    int is_threaded = 0;
++
++    /* CACHE_TYPE_FILE shares a single OS file descriptor (and kernel file
++     * offset) per cached entry.  It is safe in non-threaded MPMs (prefork),
++     * where one process handles one request at a time and may intentionally
++     * keep serving a pinned inode across atomic renames.  Under threaded MPMs
++     * (worker/event), concurrent requests would race on the shared offset and
++     * corrupt responses, so disable CACHE_TYPE_FILE there. */
++    if (ap_mpm_query(AP_MPMQ_IS_THREADED, &is_threaded) == APR_SUCCESS &&
++        is_threaded) {
++        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                      "mem_cache: CACHE_TYPE_FILE disabled under threaded MPM "
++                      "to avoid shared fd offset races");
++        return DECLINED;
++    }
+     return create_entity(h, CACHE_TYPE_FILE, r, key, len);
+ }
+ 
+@@ -619,7 +634,8 @@ static apr_status_t recall_body(cache_handle_t *h, apr_pool_t *p, apr_bucket_bri
+     mem_cache_object_t *mobj = (mem_cache_object_t*) h->cache_obj->vobj;
+ 
+     if (mobj->type == CACHE_TYPE_FILE) {
+-        /* CACHE_TYPE_FILE */
++        /* CACHE_TYPE_FILE (only enabled under non-threaded MPMs such as
++         * prefork; rejected in create_fd_entity() when AP_MPMQ_IS_THREADED). */
+         apr_file_t *file;
+         apr_status_t rv = apr_os_file_put(&file, &mobj->fd, mobj->flags, p);
+         if (rv != APR_SUCCESS) {
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 79cdc4e..8f4018e 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -812,6 +812,13 @@ static int cgid_server(void *data)
+             }
+             continue;
+         }
++        {
++            struct timeval tv;
++            tv.tv_sec = 5;
++            tv.tv_usec = 0;
++            (void)setsockopt(sd2, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++            (void)setsockopt(sd2, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
++        }
+ 
+         r = apr_pcalloc(ptrans, sizeof(request_rec));
+         procnew = apr_pcalloc(ptrans, sizeof(*procnew));
+@@ -837,7 +844,7 @@ static int cgid_server(void *data)
+                              main_server,
+                              "Error writing pid %" APR_PID_T_FMT " to handler", pid);
+             }
+-            else if (script) {
++            if (script) {
+                 apr_hash_set(script_hash, &script->conn_id,
+                              sizeof(script->conn_id), NULL);
+                 apr_pool_destroy(script->pool);
+@@ -845,6 +852,13 @@ static int cgid_server(void *data)
+             close(sd2);
+             continue;
+         }
++        {
++            struct timeval tv;
++            tv.tv_sec = 0;
++            tv.tv_usec = 0;
++            (void)setsockopt(sd2, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++            (void)setsockopt(sd2, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
++        }
+ 
+         rc = apr_os_file_put(&r->server->error_log, &errfileno, 0, r->pool);
+         if (rc != APR_SUCCESS) {
