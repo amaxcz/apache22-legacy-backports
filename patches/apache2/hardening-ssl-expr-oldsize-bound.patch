@@ -1,0 +1,32 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index c752cbb..e628b89 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -1300,17 +1300,19 @@ int yynerrs;
+       goto yyexhaustedlab;
+ # else
+       /* Extend the stack our own way.  */
+-      if (YYMAXDEPTH <= yystacksize)
++      if (YYMAXDEPTH <= yystacksize || ! yyss || ! yyvs || yysize > yystacksize)
+ 	goto yyexhaustedlab;
+-      yystacksize *= 2;
+-      if (YYMAXDEPTH < yystacksize)
+-	yystacksize = YYMAXDEPTH;
+-
+       {
++	YYSIZE_T yyoldsize = yystacksize;
+ 	yytype_int16 *yyss1 = yyss;
+-	union yyalloc *yyptr =
+-	  (union yyalloc *) YYSTACK_ALLOC (YYSTACK_BYTES (yystacksize));
+-	if (! yyptr || ! yyss || ! yyvs || yysize > yystacksize)
++	union yyalloc *yyptr;
++
++	yystacksize *= 2;
++	if (YYMAXDEPTH < yystacksize)
++	  yystacksize = YYMAXDEPTH;
++
++	yyptr = (union yyalloc *) YYSTACK_ALLOC (YYSTACK_BYTES (yystacksize));
++	if (! yyptr || yysize > yyoldsize)
+ 	  goto yyexhaustedlab;
+ 	memset (yyptr, 0, YYSTACK_BYTES (yystacksize));
+ 	YYSTACK_RELOCATE (yyss);
