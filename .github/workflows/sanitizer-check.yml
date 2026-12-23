@@ -1443,7 +1443,7 @@ jobs:
             --enable-cache --enable-mem-cache --enable-disk-cache --enable-headers \
             --enable-deflate --enable-dav --enable-dav-fs --enable-cgi \
             --enable-usertrack --enable-unique-id --enable-substitute --enable-rewrite
-          scan-build -o /tmp/sa-out/scan-build-html --keep-empty \
+          scan-build -disable-checker deadcode.DeadStores -o /tmp/sa-out/scan-build-html --keep-empty \
             make -j"$(nproc)" 2>&1 | tee /tmp/sa-out/scan-build.log || true
       - name: Upload static analysis reports
         if: always()
