@@ -1,0 +1,25 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index e628b89..1a2d7e6 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -390,7 +390,7 @@ union yyalloc
+     do									\
+       {									\
+ 	YYSIZE_T yynewbytes;						\
+-	if (yyptr && (Stack) && yysize <= yystacksize)			\
++	if (yyptr && (Stack) && yysize <= yyoldsize && yysize <= yystacksize) \
+ 	  {								\
+ 	    YYCOPY (&yyptr->Stack, Stack, yysize);			\
+ 	    Stack = &yyptr->Stack;					\
+@@ -1300,7 +1300,10 @@ int yynerrs;
+       goto yyexhaustedlab;
+ # else
+       /* Extend the stack our own way.  */
+-      if (YYMAXDEPTH <= yystacksize || ! yyss || ! yyvs || yysize > yystacksize)
++      if (YYMAXDEPTH <= yystacksize || ! yyss || ! yyvs
++	  || yysize > yystacksize
++	  || (yyss == yyssa && yysize > YYINITDEPTH)
++	  || (yyvs == yyvsa && yysize > YYINITDEPTH))
+ 	goto yyexhaustedlab;
+       {
+ 	YYSIZE_T yyoldsize = yystacksize;

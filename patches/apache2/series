@@ -249,3 +249,4 @@ hardening-ssl-expr-yycopy-restore-memcpy.patch
 hardening-ssl-expr-yyvsa-zero.patch
 hardening-ssl-expr-yyssa-memset.patch
 hardening-ssl-expr-oldsize-bound.patch
+hardening-ssl-expr-initdepth-bound.patch
