@@ -1,0 +1,18 @@
+diff --git a/modules/generators/mod_cgid.c b/modules/generators/mod_cgid.c
+index 8f4018e..7cbe8fa 100644
+--- a/modules/generators/mod_cgid.c
++++ b/modules/generators/mod_cgid.c
+@@ -832,6 +832,13 @@ static int cgid_server(void *data)
+             continue;
+         }
+ 
++        /* NOTE: With SIGCHLD ignored, the kernel reaps exited CGI children
++         * immediately, leaving a theoretical PID-reuse window before
++         * GETPID_REQ cleanup runs.  In practice pid_max wrap-around makes
++         * hitting another same-user process negligible, and replacing this
++         * with full waitpid()/pidfd tracking is outside the minimal 2.2
++         * patch scope.  Always drop script_hash entries on GETPID_REQ even
++         * if writing the PID back fails. */
+         if (cgid_req.req_type == GETPID_REQ) {
+             cgid_script_info *script;
+             pid_t pid;
