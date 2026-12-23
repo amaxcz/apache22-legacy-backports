@@ -1211,7 +1211,7 @@ int yynerrs;
   yytype_int16 *yyssp;
 
   /* The semantic value stack.  */
-  YYSTYPE yyvsa[YYINITDEPTH] = { 0 };
+  YYSTYPE yyvsa[YYINITDEPTH] = { { 0 } };
   YYSTYPE *yyvs = yyvsa;
   YYSTYPE *yyvsp;
 
