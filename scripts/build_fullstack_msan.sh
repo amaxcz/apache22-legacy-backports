@@ -75,9 +75,9 @@ build_aprutil() {
     --disable-util-dso \
     --with-expat="$PREFIX/expat" --with-openssl="$PREFIX/openssl" \
     --disable-shared --enable-static
-  grep -q '^#define APU_HAVE_CRYPTO 1$' include/apu.h || {
+  grep -q '^#define APU_HAVE_CRYPTO[[:space:]]\+1$' include/apu.h || {
     echo "APR-util crypto support was not enabled" >&2
-    tail -n 60 config.log >&2 || true
+    grep -n 'APU_HAVE_CRYPTO\|APU_HAVE_OPENSSL' include/apu.h >&2 || true
     exit 1
   }
   make -j"$(nproc)"
