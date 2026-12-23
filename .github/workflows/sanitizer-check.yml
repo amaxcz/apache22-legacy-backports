@@ -1443,7 +1443,7 @@ jobs:
             --enable-cache --enable-mem-cache --enable-disk-cache --enable-headers \
             --enable-deflate --enable-dav --enable-dav-fs --enable-cgi \
             --enable-usertrack --enable-unique-id --enable-substitute --enable-rewrite
-          scan-build -disable-checker deadcode.DeadStores -o /tmp/sa-out/scan-build-html --keep-empty \
+          scan-build -o /tmp/sa-out/scan-build-html --keep-empty \
             make -j"$(nproc)" 2>&1 | tee /tmp/sa-out/scan-build.log || true
       - name: Upload static analysis reports
         if: always()
@@ -1458,12 +1458,15 @@ jobs:
           SOURCE_SHA: ${{ steps.pins.outputs.source_sha }}
         run: |
           gcc_cnt=$(grep -cE 'warning:.*\[-Wanalyzer-' /tmp/sa-out/gcc-fanalyzer.log 2>/dev/null || echo 0)
-          sb_cnt=$(grep -cE 'warning:' /tmp/sa-out/scan-build.log 2>/dev/null || echo 0)
+          sb_total=$(grep -cE 'warning:' /tmp/sa-out/scan-build.log 2>/dev/null || echo 0)
+          sb_dead=$(grep -cE 'warning:.*\[deadcode\.DeadStores\]' /tmp/sa-out/scan-build.log 2>/dev/null || echo 0)
+          sb_real=$((sb_total - sb_dead))
           {
             echo '## Static analysis (report-only)'
             echo "- Patched source: \`${SOURCE_SHA:-not resolved}\`"
             echo "- \`gcc -fanalyzer\` analyzer warnings: \`$gcc_cnt\`"
-            echo "- \`scan-build\` warnings: \`$sb_cnt\`"
+            echo "- \`scan-build\` warnings (excluding \`deadcode.DeadStores\`): \`$sb_real\`"
+            echo "- \`scan-build\` \`deadcode.DeadStores\` (informational): \`$sb_dead\`"
             echo '- Artifact: `static-analysis-reports`'
           } >> "$GITHUB_STEP_SUMMARY"
 
