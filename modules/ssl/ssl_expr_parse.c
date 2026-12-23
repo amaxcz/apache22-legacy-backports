@@ -1202,7 +1202,7 @@ int yynerrs;
      to reallocate them elsewhere.  */
 
   /* The state stack.  */
-  yytype_int16 yyssa[YYINITDEPTH];
+  yytype_int16 yyssa[YYINITDEPTH] = { 0 };
   yytype_int16 *yyss = yyssa;
   yytype_int16 *yyssp;
 

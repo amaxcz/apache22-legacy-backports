@@ -1893,6 +1893,9 @@ static void yy_load_buffer_state  (yyscan_t yyscanner)
 	int oerrno = errno;
     struct yyguts_t * yyg = (struct yyguts_t*)yyscanner;
 
+	if (!b)
+		return;
+
 	yy_flush_buffer( b , yyscanner);
 
 	b->yy_input_file = file;
