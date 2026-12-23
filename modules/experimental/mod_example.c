@@ -878,12 +878,7 @@ static int x_post_config(apr_pool_t *pconf, apr_pool_t *plog,
 {
 #if APR_HAS_THREADS
     apr_status_t rv;
-#endif
-    /*
-     * Log the call and exit.
-     */
-    trace_add(NULL, NULL, NULL, "x_post_config()");
-#if APR_HAS_THREADS
+    setup_module_cells();
     if (!trace_mutex) {
         rv = apr_thread_mutex_create(&trace_mutex, APR_THREAD_MUTEX_DEFAULT,
                                      x_pool);
@@ -894,6 +889,10 @@ static int x_post_config(apr_pool_t *pconf, apr_pool_t *plog,
         }
     }
 #endif
+    /*
+     * Log the call and exit.
+     */
+    trace_add(NULL, NULL, NULL, "x_post_config()");
     return OK;
 }
 

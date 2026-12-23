@@ -1837,7 +1837,9 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
     case DATE:
     case BEDATE:
     case LEDATE:
-        apr_ctime(time_str, apr_time_from_sec((time_t)p->l));
+        if (apr_ctime(time_str, apr_time_from_sec((time_t)p->l)) != APR_SUCCESS) {
+            time_str[0] = '\0';
+        }
         pp = time_str;
         if (m->desc_arg == MAGIC_DESC_STRING)
             (void) magic_rsl_printf(r, m->desc, pp);

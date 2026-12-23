@@ -470,6 +470,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
         /* make sure page intro gets sent out */
         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_flush_create(c->bucket_alloc));
         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
+            apr_brigade_cleanup(out);
             return rv;
         }
         apr_brigade_cleanup(out);
@@ -629,6 +630,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
                                                             c->bucket_alloc));
         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_flush_create(c->bucket_alloc));
         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
+            apr_brigade_cleanup(out);
             return rv;
         }
         apr_brigade_cleanup(out);
@@ -642,6 +644,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_flush_create(c->bucket_alloc));
         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_eos_create(c->bucket_alloc));
         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
+            apr_brigade_cleanup(out);
             return rv;
         }
         apr_brigade_cleanup(out);

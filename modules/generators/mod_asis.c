@@ -110,12 +110,14 @@ static int asis_handler(request_rec *r)
             b = apr_bucket_file_create(f, pos, AP_MAX_SENDFILE,
                                        r->pool, c->bucket_alloc);
             while (fsize > AP_MAX_SENDFILE) {
+                apr_bucket *next = NULL;
                 APR_BRIGADE_INSERT_TAIL(bb, b);
-                if (apr_bucket_copy(b, &b) != APR_SUCCESS) {
+                if (apr_bucket_copy(b, &next) != APR_SUCCESS) {
                     apr_brigade_destroy(bb);
                     apr_file_close(f);
                     return HTTP_INTERNAL_SERVER_ERROR;
                 }
+                b = next;
                 b->start += AP_MAX_SENDFILE;
                 fsize -= AP_MAX_SENDFILE;
             }
