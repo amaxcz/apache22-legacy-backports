@@ -1,0 +1,13 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index 86012af..55dd834 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -1211,7 +1211,7 @@ int yynerrs;
+   yytype_int16 *yyssp;
+ 
+   /* The semantic value stack.  */
+-  YYSTYPE yyvsa[YYINITDEPTH] = { 0 };
++  YYSTYPE yyvsa[YYINITDEPTH] = { { 0 } };
+   YYSTYPE *yyvs = yyvsa;
+   YYSTYPE *yyvsp;
+ 

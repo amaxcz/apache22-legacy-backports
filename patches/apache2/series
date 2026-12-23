@@ -253,3 +253,4 @@ hardening-ssl-expr-initdepth-bound.patch
 hardening-ssl-expr-calloc-realloc.patch
 hardening-ssl-expr-revert-and-yycopy-inline.patch
 hardening-ssl-expr-const-reloc-and-yyneed.patch
+hardening-ssl-expr-yyvsa-braces.patch
