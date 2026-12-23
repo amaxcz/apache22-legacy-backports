@@ -58,6 +58,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Added an unreachable `exit(1)` after `ssl_die()` in `ssl_pphrase_die()` and checked HTTP response header value pointers before entering the validation loop.
 - Added a `default` error exit in gzip header parsing (`mod_deflate`), guarded empty buffers in SSI argument parsing (`mod_include`), and saved the original header value pointer before rewriting folded headers (`http_filters`).
 - Zero-initialized relocated `mod_ssl` expression parser stacks before copying existing states.
+- Scoped a GCC 10+ analyzer diagnostic suppression solely to the zero-initialized Bison stack relocation call in `mod_ssl`.
 
 ## 2026-12-22
 
