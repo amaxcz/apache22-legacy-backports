@@ -1471,7 +1471,7 @@ jobs:
           set -e
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates clang lld llvm make autoconf libtool dpkg-dev perl python3 \
+            build-essential ca-certificates clang libclang-rt-dev lld llvm make autoconf libtool dpkg-dev patch perl python3 \
             libwww-perl liburi-perl libhttp-dav-perl libcrypt-ssleay-perl \
             libio-socket-ssl-perl libnet-ssleay-perl libfcgi-perl curl
           rm -rf /var/lib/apt/lists/*

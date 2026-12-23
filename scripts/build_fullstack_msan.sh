@@ -38,7 +38,10 @@ build_expat() {
   tar -xzf "$TARBALL_DIR/expat-2.11.0.tar.gz" -C "$WORK_ROOT"
   cd "$WORK_ROOT/expat-2.11.0"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/expat" "$PWD"
-  ./configure --prefix="$PREFIX/expat" --disable-shared --enable-static
+  ./configure --prefix="$PREFIX/expat" --disable-shared --enable-static || {
+    tail -n 60 config.log >&2 || true
+    exit 77
+  }
   make -j"$(nproc)"
   make install
 }
