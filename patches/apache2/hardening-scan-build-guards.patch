@@ -1,0 +1,124 @@
+diff --git a/modules/filters/mod_filter.c b/modules/filters/mod_filter.c
+index cf33710..b14fee7 100644
+--- a/modules/filters/mod_filter.c
++++ b/modules/filters/mod_filter.c
+@@ -432,6 +432,11 @@ static apr_status_t filter_harness(ap_filter_t *f, apr_bucket_brigade *bb)
+         }
+     }
+ 
++    if (!ctx->func) {
++        ap_remove_output_filter(f);
++        return ap_pass_brigade(f->next, bb);
++    }
++
+     /* call the content filter with its own context, then restore our
+      * context
+      */
+diff --git a/modules/generators/mod_autoindex.c b/modules/generators/mod_autoindex.c
+index db3a7e7..116bbcb 100644
+--- a/modules/generators/mod_autoindex.c
++++ b/modules/generators/mod_autoindex.c
+@@ -781,7 +781,9 @@ struct ent {
+ 
+ static char *find_item(request_rec *r, apr_array_header_t *list, int path_only)
+ {
+-    const char *content_type = ap_field_noparam(r->pool, r->content_type);
++    const char *content_type = r->content_type
++                               ? ap_field_noparam(r->pool, r->content_type)
++                               : NULL;
+     const char *content_encoding = r->content_encoding;
+     char *path = r->filename;
+ 
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index a5e9b7c..6c02548 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -1138,10 +1138,12 @@ static void basic_http_header(request_rec *r, apr_bucket_brigade *bb,
+ 
+ AP_DECLARE(void) ap_basic_http_header(request_rec *r, apr_bucket_brigade *bb)
+ {
+-    const char *protocol;
++    const char *protocol = NULL;
+ 
+     basic_http_header_check(r, &protocol);
+-    basic_http_header(r, bb, protocol);
++    if (protocol) {
++        basic_http_header(r, bb, protocol);
++    }
+ }
+ 
+ /* Navigator versions 2.x, 3.x and 4.0 betas up to and including 4.0b2
+diff --git a/modules/mappers/mod_negotiation.c b/modules/mappers/mod_negotiation.c
+index e0a76fb..0cb6694 100644
+--- a/modules/mappers/mod_negotiation.c
++++ b/modules/mappers/mod_negotiation.c
+@@ -2148,7 +2148,7 @@ static int is_variant_better_rvsa(negotiation_state *neg, var_rec *variant,
+         /* If the best variant's encoding is of lesser quality than
+          * this variant, then we prefer this variant
+          */
+-        if (variant->encoding_quality > best->encoding_quality) {
++        if (best && variant->encoding_quality > best->encoding_quality) {
+             *p_bestq = q;
+             return 1;
+         }
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index e31f109..c74501b 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -4166,7 +4166,7 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
+         /* Additionally we strip the physical path from the url to match
+          * it independent from the underlaying filesystem.
+          */
+-        if (!is_proxyreq && strlen(ctx->uri) >= dirlen &&
++        if (!is_proxyreq && ctx->uri && strlen(ctx->uri) >= dirlen &&
+             !strncmp(ctx->uri, ctx->perdir, dirlen)) {
+ 
+             rewritelog((r, 3, ctx->perdir, "strip per-dir prefix: %s -> %s",
+diff --git a/modules/metadata/mod_expires.c b/modules/metadata/mod_expires.c
+index 819887d..3c0a2c1 100644
+--- a/modules/metadata/mod_expires.c
++++ b/modules/metadata/mod_expires.c
+@@ -334,7 +334,7 @@ static const char *set_expiresbytype(cmd_parms *cmd, void *in_dir_config,
+                                      const char *mime, const char *code)
+ {
+     expires_dir_config *dir_config = in_dir_config;
+-    char *response, *real_code;
++    char *response, *real_code = NULL;
+     const char *check;
+ 
+     check = ap_strrchr_c(mime, '/');
+@@ -357,7 +357,7 @@ static const char *set_expiresdefault(cmd_parms *cmd, void *in_dir_config,
+                                       const char *code)
+ {
+     expires_dir_config * dir_config = in_dir_config;
+-    char *response, *real_code;
++    char *response, *real_code = NULL;
+ 
+     if ((response = check_code(cmd->pool, code, &real_code)) == NULL) {
+         dir_config->expiresdefault = real_code;
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index 4fd2ff2..046999d 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -50,7 +50,7 @@ static const char *long_res_header_for_sc(int sc)
+ 
+ static int sc_for_req_header(const char *header_name)
+ {
+-    char header[16];
++    char header[16] = {0};
+     apr_size_t len = strlen(header_name);
+     const char *p = header_name;
+     int i = 0;
+diff --git a/server/listen.c b/server/listen.c
+index 2f31558..866d032 100644
+--- a/server/listen.c
++++ b/server/listen.c
+@@ -619,7 +619,7 @@ AP_DECLARE(int) ap_setup_listeners(server_rec *s)
+         }
+     }
+ 
+-    if (open_listeners(s->process->pool)) {
++    if (!s || !s->process || open_listeners(s->process->pool)) {
+        return 0;
+     }
+ 
