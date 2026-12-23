@@ -1,0 +1,414 @@
+diff --git a/modules/aaa/mod_authnz_ldap.c b/modules/aaa/mod_authnz_ldap.c
+index 99753d9..dc0b876 100644
+--- a/modules/aaa/mod_authnz_ldap.c
++++ b/modules/aaa/mod_authnz_ldap.c
+@@ -936,7 +936,7 @@ static const char *mod_auth_ldap_parse_url(cmd_parms *cmd,
+ 
+     rc = apr_ldap_url_parse(cmd->pool, url, &(urld), &(result));
+     if (rc != APR_SUCCESS) {
+-        return result->reason;
++        return result && result->reason ? result->reason : "Invalid LDAP URL";
+     }
+     sec->url = apr_pstrdup(cmd->pool, url);
+ 
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index 93eef28..b7ffe47 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -597,6 +597,7 @@ static apr_status_t dbd_setup(server_rec *s, dbd_group_t *group)
+      * a second time.
+      */
+     group->reslist = NULL;
++    apr_pool_clear(group->pool);
+     rv = apr_reslist_create(&group->reslist,
+                             cfg->nmin, cfg->nkeep, cfg->nmax,
+                             apr_time_from_sec(cfg->exptime),
+diff --git a/modules/dav/fs/lock.c b/modules/dav/fs/lock.c
+index 467e75a..d1e09f8 100644
+--- a/modules/dav/fs/lock.c
++++ b/modules/dav/fs/lock.c
+@@ -1323,6 +1323,7 @@ static dav_error * dav_fs_append_locks(dav_lockdb *lockdb,
+                 /* ### shut off the const warning for now */
+                 newi->locktoken = (dav_locktoken *)lock->locktoken;
+                 newi->key       = lock->info->key;
++                newi->timeout   = lock->timeout;
+                 newi->next      = ip;
+                 ip              = newi;
+             }
+diff --git a/modules/dav/lock/locks.c b/modules/dav/lock/locks.c
+index 81bf564..7384bdd 100644
+--- a/modules/dav/lock/locks.c
++++ b/modules/dav/lock/locks.c
+@@ -1052,6 +1052,7 @@ static dav_error * dav_generic_append_locks(dav_lockdb *lockdb,
+                 /* ### shut off the const warning for now */
+                 newi->locktoken = (dav_locktoken *)lock->locktoken;
+                 newi->key       = lock->info->key;
++                newi->timeout   = lock->timeout;
+                 newi->next      = ip;
+                 ip              = newi;
+             }
+diff --git a/modules/dav/lock/mod_dav_lock.c b/modules/dav/lock/mod_dav_lock.c
+index c57e628..1c01656 100644
+--- a/modules/dav/lock/mod_dav_lock.c
++++ b/modules/dav/lock/mod_dav_lock.c
+@@ -36,7 +36,7 @@ const char *dav_generic_get_lockdb_path(const request_rec *r)
+     dav_lock_dir_conf *conf;
+ 
+     conf = ap_get_module_config(r->per_dir_config, &dav_lock_module);
+-    return conf->lockdb_path;
++    return conf ? conf->lockdb_path : NULL;
+ }
+ 
+ static void *dav_lock_create_dir_config(apr_pool_t *p, char *dir)
+diff --git a/modules/dav/main/mod_dav.c b/modules/dav/main/mod_dav.c
+index f261cca..3413523 100644
+--- a/modules/dav/main/mod_dav.c
++++ b/modules/dav/main/mod_dav.c
+@@ -3922,8 +3922,9 @@ static int dav_method_update(request_rec *r)
+         }
+         if (lookup.rnew->status != HTTP_OK) {
+             /* ### how best to report this... */
+-            return dav_error_response(r, lookup.rnew->status,
+-                                      "Version URI had an error.");
++            return dav_error_response_destroy_subreq(r, lookup.rnew,
++                                                     lookup.rnew->status,
++                                                     "Version URI had an error.");
+         }
+ 
+         /* resolve version resource */
+@@ -4407,8 +4408,9 @@ static int dav_method_merge(request_rec *r)
+     }
+     if (lookup.rnew->status != HTTP_OK) {
+         /* ### how best to report this... */
+-        return dav_error_response(r, lookup.rnew->status,
+-                                  "Merge source URI had an error.");
++        return dav_error_response_destroy_subreq(r, lookup.rnew,
++                                                 lookup.rnew->status,
++                                                 "Merge source URI had an error.");
+     }
+     err = dav_get_resource(lookup.rnew, 0 /* label_allowed */,
+                            0 /* use_checked_in */, &source_resource);
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index b661aa2..ffe88c2 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -725,6 +725,10 @@ DAV_DECLARE(dav_get_props_result) dav_get_props(dav_propdb *propdb,
+     apr_text_header hdr_ns = { 0 };
+     int have_good = 0;
+     dav_get_props_result result = { 0 };
++
++    if (!elem) {
++        return result;
++    }
+     char *marks_liveprop;
+     dav_xmlns_info *xi;
+     int xi_filled = 0;
+diff --git a/modules/dav/main/util_lock.c b/modules/dav/main/util_lock.c
+index 02f3c08..9c6a40a 100644
+--- a/modules/dav/main/util_lock.c
++++ b/modules/dav/main/util_lock.c
+@@ -254,6 +254,13 @@ DAV_DECLARE(dav_error *) dav_lock_parse_lockinfo(request_rec *r,
+                                          child->name));
+     }
+ 
++    if (lock->type == DAV_LOCKTYPE_UNKNOWN ||
++        lock->scope == DAV_LOCKSCOPE_UNKNOWN) {
++        return dav_new_error(p, HTTP_BAD_REQUEST, 0,
++                             "The DAV:lockinfo element must specify both "
++                             "locktype and lockscope.");
++    }
++
+     *lock_request = lock;
+     return NULL;
+ }
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index 693680f..d178c9d 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -723,6 +723,9 @@ static apr_status_t drain_available_output(ap_filter_t *f,
+             return rv;
+         }
+         b = apr_bucket_heap_create(buf, len, NULL, c->bucket_alloc);
++        if (!b) {
++            return APR_ENOMEM;
++        }
+         APR_BRIGADE_INSERT_TAIL(bb, b);
+         return APR_SUCCESS;
+     }
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index bea1055..5e9d4cb 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -2312,7 +2312,7 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
+     }
+ 
+     apr_pool_cleanup_register(p, s, util_ldap_cleanup_module,
+-                              util_ldap_cleanup_module);
++                              apr_pool_cleanup_null);
+ 
+     /*
+      * Initialize SSL support, and log the result for the benefit of the admin.
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index b9153a6..5b1ef30 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -2431,7 +2431,8 @@ static int is_tar(unsigned char *buf, apr_size_t nbytes)
+     if (sum != recsum)
+         return 0;   /* Not a tar archive */
+ 
+-    if (0 == strcmp(header->header.magic, TMAGIC))
++    if (0 == memcmp(header->header.magic, TMAGIC,
++                    sizeof(header->header.magic)))
+         return 2;   /* Unix Standard tar archive */
+ 
+     return 1;       /* Old fashioned tar archive */
+@@ -2486,6 +2487,9 @@ static int revision_suffix(request_rec *r)
+ #endif /* MIME_MAGIC_DEBUG */
+ 
+     /* check for recognized revision suffix */
++    if (!r->filename || !r->filename[0]) {
++        return 0;
++    }
+     suffix_pos = strlen(r->filename) - 1;
+     if (!apr_isdigit(r->filename[suffix_pos])) {
+         return 0;
+diff --git a/modules/proxy/ajp_msg.c b/modules/proxy/ajp_msg.c
+index 6efbe72..c94e4ca 100644
+--- a/modules/proxy/ajp_msg.c
++++ b/modules/proxy/ajp_msg.c
+@@ -224,7 +224,7 @@ apr_status_t ajp_msg_append_uint32(ajp_msg_t *msg, apr_uint32_t value)
+ {
+     apr_size_t len = msg->len;
+ 
+-    if ((len + 4) > msg->max_size) {
++    if (len > msg->max_size || msg->max_size - len < 4) {
+         return ajp_log_overflow(msg, "ajp_msg_append_uint32");
+     }
+ 
+@@ -249,7 +249,7 @@ apr_status_t ajp_msg_append_uint16(ajp_msg_t *msg, apr_uint16_t value)
+ {
+     apr_size_t len = msg->len;
+ 
+-    if ((len + 2) > msg->max_size) {
++    if (len > msg->max_size || msg->max_size - len < 2) {
+         return ajp_log_overflow(msg, "ajp_msg_append_uint16");
+     }
+ 
+@@ -272,7 +272,7 @@ apr_status_t ajp_msg_append_uint8(ajp_msg_t *msg, apr_byte_t value)
+ {
+     apr_size_t len = msg->len;
+ 
+-    if ((len + 1) > msg->max_size) {
++    if (len > msg->max_size || msg->max_size - len < 1) {
+         return ajp_log_overflow(msg, "ajp_msg_append_uint8");
+     }
+ 
+@@ -337,7 +337,7 @@ apr_status_t ajp_msg_append_bytes(ajp_msg_t *msg, const apr_byte_t *value,
+         return APR_SUCCESS; /* Shouldn't we indicate an error ? */
+     }
+ 
+-    if ((msg->len + valuelen) > msg->max_size) {
++    if (msg->len > msg->max_size || valuelen > msg->max_size - msg->len) {
+         return ajp_log_overflow(msg, "ajp_msg_append_bytes");
+     }
+ 
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index fabf2df..1b5c151 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -608,7 +608,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+         }
+         /* Try a fallback for listings in the format of "ls -s1" */
+         else if (0 == ap_regexec(ctx->ls_regex, ctx->buffer, LS_REG_MATCH,
+-                                 re_result, 0)) {
++                                 re_result, 0)
++                 && re_result[2].rm_so >= 0
++                 && re_result[2].rm_eo >= re_result[2].rm_so) {
+ 
+             filename = apr_pstrndup(p, &ctx->buffer[re_result[2].rm_so], re_result[2].rm_eo - re_result[2].rm_so);
+ 
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index f210d99..2457748 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -1603,7 +1603,7 @@ PROXY_DECLARE(const char *) ap_proxy_add_worker(proxy_worker **worker,
+     ap_str_tolower(uri.scheme);
+     *worker = apr_array_push(conf->workers);
+     memset(*worker, 0, sizeof(proxy_worker));
+-    (*worker)->name = apr_uri_unparse(p, &uri, APR_URI_UNP_REVEALPASSWORD);
++    (*worker)->name = apr_uri_unparse(p, &uri, APR_URI_UNP_OMITPASSWORD);
+     (*worker)->scheme = uri.scheme;
+     (*worker)->hostname = uri.hostname;
+     (*worker)->port = uri.port;
+@@ -2107,10 +2107,11 @@ PROXY_DECLARE(apr_status_t) ap_proxy_initialize_worker(proxy_worker *worker, ser
+                                 worker->hmax, worker->ttl,
+                                 connection_constructor, connection_destructor,
+                                 worker, worker->cp->pool);
+-
+-        apr_pool_cleanup_register(worker->cp->pool, (void *)worker,
+-                                  conn_pool_cleanup,
+-                                  apr_pool_cleanup_null);
++        if (rv == APR_SUCCESS) {
++            apr_pool_cleanup_register(worker->cp->pool, (void *)worker,
++                                      conn_pool_cleanup,
++                                      apr_pool_cleanup_null);
++        }
+ 
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+             "proxy: initialized worker %d in child %" APR_PID_T_FMT " for (%s) min=%d max=%d smax=%d",
+diff --git a/server/mpm/experimental/event/pod.c b/server/mpm/experimental/event/pod.c
+index 86abc83..3f189f9 100644
+--- a/server/mpm/experimental/event/pod.c
++++ b/server/mpm/experimental/event/pod.c
+@@ -23,12 +23,14 @@
+ AP_DECLARE(apr_status_t) ap_mpm_pod_open(apr_pool_t * p, ap_pod_t ** pod)
+ {
+     apr_status_t rv;
++    ap_pod_t *new_pod;
+ 
+-    *pod = apr_palloc(p, sizeof(**pod));
+-    rv = apr_file_pipe_create(&((*pod)->pod_in), &((*pod)->pod_out), p);
++    new_pod = apr_pcalloc(p, sizeof(*new_pod));
++    rv = apr_file_pipe_create(&(new_pod->pod_in), &(new_pod->pod_out), p);
+     if (rv != APR_SUCCESS) {
+         return rv;
+     }
++    *pod = new_pod;
+ /*
+     apr_file_pipe_timeout_set((*pod)->pod_in, 0);
+ */
+@@ -68,18 +70,12 @@ AP_DECLARE(int) ap_mpm_pod_check(ap_pod_t * pod)
+ 
+ AP_DECLARE(apr_status_t) ap_mpm_pod_close(ap_pod_t * pod)
+ {
+-    apr_status_t rv;
+-
+-    rv = apr_file_close(pod->pod_out);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
++    apr_status_t rv_out;
++    apr_status_t rv_in;
+ 
+-    rv = apr_file_close(pod->pod_in);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
+-    return rv;
++    rv_out = apr_file_close(pod->pod_out);
++    rv_in = apr_file_close(pod->pod_in);
++    return rv_out != APR_SUCCESS ? rv_out : rv_in;
+ }
+ 
+ static apr_status_t pod_signal_internal(ap_pod_t * pod, int graceful)
+diff --git a/server/mpm/worker/pod.c b/server/mpm/worker/pod.c
+index 1e690fc..f1d4a41 100644
+--- a/server/mpm/worker/pod.c
++++ b/server/mpm/worker/pod.c
+@@ -23,12 +23,14 @@
+ AP_DECLARE(apr_status_t) ap_mpm_pod_open(apr_pool_t *p, ap_pod_t **pod)
+ {
+     apr_status_t rv;
++    ap_pod_t *new_pod;
+ 
+-    *pod = apr_palloc(p, sizeof(**pod));
+-    rv = apr_file_pipe_create(&((*pod)->pod_in), &((*pod)->pod_out), p);
++    new_pod = apr_pcalloc(p, sizeof(*new_pod));
++    rv = apr_file_pipe_create(&(new_pod->pod_in), &(new_pod->pod_out), p);
+     if (rv != APR_SUCCESS) {
+         return rv;
+     }
++    *pod = new_pod;
+ /*
+     apr_file_pipe_timeout_set((*pod)->pod_in, 0);
+ */
+@@ -68,18 +70,12 @@ AP_DECLARE(int) ap_mpm_pod_check(ap_pod_t *pod)
+ 
+ AP_DECLARE(apr_status_t) ap_mpm_pod_close(ap_pod_t *pod)
+ {
+-    apr_status_t rv;
+-
+-    rv = apr_file_close(pod->pod_out);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
++    apr_status_t rv_out;
++    apr_status_t rv_in;
+ 
+-    rv = apr_file_close(pod->pod_in);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
+-    return rv;
++    rv_out = apr_file_close(pod->pod_out);
++    rv_in = apr_file_close(pod->pod_in);
++    return rv_out != APR_SUCCESS ? rv_out : rv_in;
+ }
+ 
+ static apr_status_t pod_signal_internal(ap_pod_t *pod, int graceful)
+diff --git a/server/mpm_common.c b/server/mpm_common.c
+index f5e3b5c..e22bd4d 100644
+--- a/server/mpm_common.c
++++ b/server/mpm_common.c
+@@ -628,12 +628,14 @@ int initgroups(const char *name, gid_t basegid)
+ AP_DECLARE(apr_status_t) ap_mpm_pod_open(apr_pool_t *p, ap_pod_t **pod)
+ {
+     apr_status_t rv;
++    ap_pod_t *new_pod;
+ 
+-    *pod = apr_palloc(p, sizeof(**pod));
+-    rv = apr_file_pipe_create(&((*pod)->pod_in), &((*pod)->pod_out), p);
++    new_pod = apr_pcalloc(p, sizeof(*new_pod));
++    rv = apr_file_pipe_create(&(new_pod->pod_in), &(new_pod->pod_out), p);
+     if (rv != APR_SUCCESS) {
+         return rv;
+     }
++    *pod = new_pod;
+ 
+     apr_file_pipe_timeout_set((*pod)->pod_in, 0);
+     (*pod)->p = p;
+@@ -666,19 +668,12 @@ AP_DECLARE(apr_status_t) ap_mpm_pod_check(ap_pod_t *pod)
+ 
+ AP_DECLARE(apr_status_t) ap_mpm_pod_close(ap_pod_t *pod)
+ {
+-    apr_status_t rv;
+-
+-    rv = apr_file_close(pod->pod_out);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
+-
+-    rv = apr_file_close(pod->pod_in);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
++    apr_status_t rv_out;
++    apr_status_t rv_in;
+ 
+-    return APR_SUCCESS;
++    rv_out = apr_file_close(pod->pod_out);
++    rv_in = apr_file_close(pod->pod_in);
++    return rv_out != APR_SUCCESS ? rv_out : rv_in;
+ }
+ 
+ static apr_status_t pod_signal_internal(ap_pod_t *pod)
+@@ -710,6 +705,9 @@ static apr_status_t dummy_connection(ap_pod_t *pod)
+     apr_size_t len;
+ 
+     /* create a temporary pool for the socket.  pconf stays around too long */
++    if (!ap_listeners || !ap_listeners->bind_addr) {
++        return APR_EGENERAL;
++    }
+     rv = apr_pool_create(&p, pod->p);
+     if (rv != APR_SUCCESS) {
+         return rv;
+@@ -753,6 +751,9 @@ static apr_status_t dummy_connection(ap_pod_t *pod)
+ 
+         ap_log_error(APLOG_MARK, log_level, rv, ap_server_conf,
+                      "connect to listener on %pI", ap_listeners->bind_addr);
++        apr_socket_close(sock);
++        apr_pool_destroy(p);
++        return rv;
+     }
+ 
+     /* Create the request string. We include a User-Agent so that

@@ -225,3 +225,4 @@ hardening-audit-0250-p0-and-ssl-guards.patch
 hardening-audit-0250-memcache-and-cgid.patch
 hardening-audit-0250-ssl-dh-comment.patch
 hardening-audit-0250-cgid-pid-comment.patch
+hardening-audit-0250-p1-guards.patch
