@@ -868,6 +868,8 @@ static int dav_method_get(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -915,6 +917,8 @@ static int dav_method_post(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* Note: depth == 0. Implies no need for a multistatus response. */
     if ((err = dav_validate_request(r, resource, 0, NULL, NULL,
@@ -951,6 +955,8 @@ static int dav_method_put(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* If not a file or collection resource, PUT not allowed */
     if (resource->type != DAV_RESOURCE_TYPE_REGULAR
@@ -1229,6 +1235,8 @@ static int dav_method_delete(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
         return HTTP_NOT_FOUND;
@@ -1590,6 +1598,8 @@ static int dav_method_search(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -1655,6 +1665,8 @@ static int dav_method_options(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* parse any request body */
     if ((result = ap_xml_parse_input(r, &doc)) != OK) {
@@ -2030,6 +2042,8 @@ static int dav_method_propfind(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (dav_get_resource_state(r, resource) == DAV_RESOURCE_NULL) {
         /* Apache will supply a default error for this. */
@@ -2313,6 +2327,8 @@ static int dav_method_proppatch(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
         return HTTP_NOT_FOUND;
@@ -2546,6 +2562,8 @@ static int dav_method_mkcol(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (resource->exists) {
         /* oops. something was already there! */
@@ -2666,6 +2684,8 @@ static int dav_method_copymove(request_rec *r, int is_move)
                            0 /* use_checked_in */, &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -2733,6 +2753,10 @@ static int dav_method_copymove(request_rec *r, int is_move)
                            0 /* use_checked_in */, &resnew);
     if (err != NULL)
         return dav_handle_err_destroy_subreq(r, lookup.rnew, err, NULL);
+    if (resnew == NULL) {
+        ap_destroy_sub_req(lookup.rnew);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
 
     /* are the two resources handled by the same repository? */
     if (resource->hooks != resnew->hooks) {
@@ -3094,6 +3118,8 @@ static int dav_method_lock(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* Check if parent collection exists */
     if ((err = resource->hooks->get_parent_resource(resource, &parent)) != NULL) {
@@ -3302,6 +3328,8 @@ static int dav_method_unlock(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     resource_state = dav_get_resource_state(r, resource);
 
@@ -3361,6 +3389,8 @@ static int dav_method_vsn_control(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* remember the pre-creation resource state */
     resource_state = dav_get_resource_state(r, resource);
@@ -3614,6 +3644,8 @@ static int dav_method_checkout(request_rec *r)
     err = dav_get_resource(r, 1 /*label_allowed*/, apply_to_vsn, &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -3690,6 +3722,8 @@ static int dav_method_uncheckout(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -3767,6 +3801,8 @@ static int dav_method_checkin(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -3888,6 +3924,8 @@ static int dav_method_update(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -4040,6 +4078,8 @@ static int dav_method_label(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
         return HTTP_NOT_FOUND;
@@ -4173,6 +4213,8 @@ static int dav_method_report(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -4226,6 +4268,8 @@ static int dav_method_make_workspace(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* parse the request body (must be a mkworkspace element) */
     if ((result = ap_xml_parse_input(r, &doc)) != OK) {
@@ -4290,6 +4334,8 @@ static int dav_method_make_activity(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* MKACTIVITY does not have a defined request body. */
     if ((result = ap_discard_request_body(r)) != OK) {
@@ -4416,6 +4462,8 @@ static int dav_method_merge(request_rec *r)
                            0 /* use_checked_in */, &source_resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (source_resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     no_auto_merge = dav_find_child(doc->root, "no-auto-merge") != NULL;
     no_checkout = dav_find_child(doc->root, "no-checkout") != NULL;
@@ -4434,6 +4482,8 @@ static int dav_method_merge(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
         return HTTP_NOT_FOUND;
@@ -4500,6 +4550,8 @@ static int dav_method_bind(request_rec *r)
                            &resource);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (resource == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     if (!resource->exists) {
         /* Apache will supply a default error for this. */
@@ -4550,6 +4602,8 @@ static int dav_method_bind(request_rec *r)
                            0 /* use_checked_in */, &binding);
     if (err != NULL)
         return dav_handle_err(r, err, NULL);
+    if (binding == NULL)
+        return HTTP_INTERNAL_SERVER_ERROR;
 
     /* are the two resources handled by the same repository? */
     if (resource->hooks != binding->hooks) {
