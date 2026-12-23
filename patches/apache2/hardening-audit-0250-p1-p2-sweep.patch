@@ -1,0 +1,254 @@
+diff --git a/modules/filters/mod_include.c b/modules/filters/mod_include.c
+index e9f3026..d6ed595 100644
+--- a/modules/filters/mod_include.c
++++ b/modules/filters/mod_include.c
+@@ -903,7 +903,7 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
+     else {
+         const char *ep;
+ 
+-        if (length && outlen > length) {
++        if (length && outlen >= length) {
+             outlen = length - 1;
+         }
+ 
+diff --git a/modules/generators/mod_info.c b/modules/generators/mod_info.c
+index 42a997f..05a5821 100644
+--- a/modules/generators/mod_info.c
++++ b/modules/generators/mod_info.c
+@@ -341,7 +341,7 @@ static const char *find_more_info(server_rec * s, const char *module_name)
+ static int show_server_settings(request_rec * r)
+ {
+     server_rec *serv = r->server;
+-    int max_daemons, forked, threaded;
++    int max_daemons = 0, forked = 0, threaded = 0;
+ 
+     ap_rputs("<h2><a name=\"server\">Server Settings</a></h2>", r);
+     ap_rprintf(r,
+diff --git a/modules/http/byterange_filter.c b/modules/http/byterange_filter.c
+index 91f746f..62ced25 100644
+--- a/modules/http/byterange_filter.c
++++ b/modules/http/byterange_filter.c
+@@ -155,7 +155,7 @@ static apr_status_t copy_brigade_range(apr_bucket_brigade *bb,
+                 off_last += start64 - off_first;
+                 copy = out_first;
+             }
+-            if (end64 - off_last != (apr_uint64_t)e->length) {
++            if (end64 + 1 - off_last != (apr_uint64_t)copy->length) {
+                 rv = apr_bucket_split(copy, (apr_size_t)(end64 + 1 - off_last));
+                 if (rv != APR_SUCCESS) {
+                     apr_brigade_cleanup(bbout);
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 270fa86..4997eac 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1955,6 +1955,9 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
+                         ap_destroy_sub_req(rr);
+                     }
+ 
++                    if (!result) {
++                        result = "";
++                    }
+                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
+                                 "-> val=%s", path, var+5, result));
+ 
+@@ -1997,6 +2000,9 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
+                         ap_destroy_sub_req(rr);
+                     }
+ 
++                    if (!result) {
++                        result = "";
++                    }
+                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
+                                 "-> val=%s", path, var+5, result));
+ 
+@@ -4698,7 +4704,7 @@ static int hook_uri2file(request_rec *r)
+         return DECLINED;
+     }
+ 
+-    if ((r->unparsed_uri[0] == '*' && r->unparsed_uri[1] == '\0')
++    if ((r->unparsed_uri && r->unparsed_uri[0] == '*' && r->unparsed_uri[1] == '\0')
+         || !r->uri || r->uri[0] != '/') {
+         return DECLINED;
+     }
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index 2a23f31..6049bc8 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -246,6 +246,11 @@ static apr_status_t ajp_marshal_into_msgb(ajp_msg_t *msg,
+ 
+     ajp_msg_reset(msg);
+ 
++    if (num_headers > 0xFFFF) {
++        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++               "ajp_marshal_into_msgb: too many request headers");
++        return AJP_EOVERFLOW;
++    }
+     if (ajp_msg_append_uint8(msg, CMD_AJP13_FORWARD_REQUEST)     ||
+         ajp_msg_append_uint8(msg, method)                        ||
+         ajp_msg_append_string(msg, r->protocol)                  ||
+diff --git a/modules/proxy/ajp_link.c b/modules/proxy/ajp_link.c
+index b00eb7a..2c46582 100644
+--- a/modules/proxy/ajp_link.c
++++ b/modules/proxy/ajp_link.c
+@@ -23,9 +23,9 @@ apr_status_t ajp_ilink_send(apr_socket_t *sock, ajp_msg_t *msg)
+     apr_status_t status;
+     apr_size_t   length;
+ 
+-    if (sock == NULL) {
++    if (sock == NULL || msg == NULL) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+-                      "ajp_ilink_send(): NULL socket provided");
++                      "ajp_ilink_send(): NULL socket or message provided");
+         return AJP_EINVAL;
+     }
+ 
+diff --git a/modules/proxy/ajp_utils.c b/modules/proxy/ajp_utils.c
+index 780aeb4..b736041 100644
+--- a/modules/proxy/ajp_utils.c
++++ b/modules/proxy/ajp_utils.c
+@@ -96,7 +96,7 @@ cleanup:
+     if (rc != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                "ajp_handle_cping_cpong: apr_socket_timeout_set failed");
+-        return rc;
++        return rv != APR_SUCCESS ? rv : rc;
+     }
+ 
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 0fae004..6f50031 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -442,10 +442,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
+ #endif
+                     && passphrase_entered
+                     && nPassPhraseRetry < BUILTIN_DIALOG_RETRIES ) {
+-                    apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
+-                            "(%d more retr%s permitted).\n",
+-                            (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry),
+-                            (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry) == 1 ? "y" : "ies");
++                    if (writetty) {
++                        apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
++                                "(%d more retr%s permitted).\n",
++                                (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry),
++                                (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry) == 1 ? "y" : "ies");
++                    }
+                     nPassPhraseRetry++;
+                     if (nPassPhraseRetry > BUILTIN_DIALOG_BACKOFF)
+                         apr_sleep((nPassPhraseRetry-BUILTIN_DIALOG_BACKOFF)
+diff --git a/modules/ssl/ssl_expr_eval.c b/modules/ssl/ssl_expr_eval.c
+index 4dbffbe..e43a765 100644
+--- a/modules/ssl/ssl_expr_eval.c
++++ b/modules/ssl/ssl_expr_eval.c
+@@ -88,12 +88,22 @@ static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node, const char **erro
+         case op_EQ: {
+             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
+             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
+-            return (strcmp(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) == 0);
++            const char *w1 = ssl_expr_eval_word(r, e1, error);
++            const char *w2 = ssl_expr_eval_word(r, e2, error);
++            if (*error || !w1 || !w2) {
++                return FALSE;
++            }
++            return (strcmp(w1, w2) == 0);
+         }
+         case op_NE: {
+             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
+             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
+-            return (strcmp(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) != 0);
++            const char *w1 = ssl_expr_eval_word(r, e1, error);
++            const char *w2 = ssl_expr_eval_word(r, e2, error);
++            if (*error || !w1 || !w2) {
++                return FALSE;
++            }
++            return (strcmp(w1, w2) != 0);
+         }
+         case op_LT: {
+             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
+@@ -135,7 +145,11 @@ static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node, const char **erro
+                     break;
+                 }
+ 
+-                if (strcmp(w1, ssl_expr_eval_word(r, e3, error)) == 0) {
++                const char *w2 = ssl_expr_eval_word(r, e3, error);
++                if (*error || !w1 || !w2) {
++                    return FALSE;
++                }
++                if (strcmp(w1, w2) == 0) {
+                     found = TRUE;
+                     break;
+                 }
+diff --git a/server/log.c b/server/log.c
+index a6b3c69..29c87af 100644
+--- a/server/log.c
++++ b/server/log.c
+@@ -1178,6 +1178,10 @@ AP_DECLARE(piped_log *) ap_open_piped_log(apr_pool_t *p,
+ {
+     apr_cmdtype_e cmdtype = APR_SHELLCMD_ENV;
+ 
++    if (!program) {
++        return NULL;
++    }
++
+     /* In 2.4 favor PROGRAM_ENV, accept "||prog" syntax for compatibility
+      * and "|$cmd" to override the default.
+      * Any 2.2 backport would continue to favor SHELLCMD_ENV so there 
+diff --git a/support/ab.c b/support/ab.c
+index ceb7e49..89e8c22 100644
+--- a/support/ab.c
++++ b/support/ab.c
+@@ -1336,6 +1336,7 @@ static void start_connect(struct connection * c)
+             }
+ #endif
+             apr_socket_close(c->aprsock);
++        c->aprsock = NULL;
+             err_conn++;
+             if (bad++ > 10) {
+                 fprintf(stderr,
+@@ -1410,6 +1411,7 @@ static void close_connection(struct connection * c)
+         }
+ #endif
+         apr_socket_close(c->aprsock);
++        c->aprsock = NULL;
+     }
+     c->state = STATE_UNCONNECTED;
+ #ifdef USE_SSL
+@@ -1561,6 +1563,7 @@ static int read_connection(struct connection * c)
+                 }
+ #endif
+                 apr_socket_close(c->aprsock);
++        c->aprsock = NULL;
+                 err_response++;
+                 if (bad++ > 10) {
+                     err("\nTest aborted after 10 failures\n\n");
+@@ -1950,6 +1953,7 @@ static void test(void)
+                 }
+ #endif
+                 apr_socket_close(c->aprsock);
++        c->aprsock = NULL;
+                 c->state = STATE_UNCONNECTED;
+                 bad++;
+                 err_except++;
+@@ -1971,6 +1975,7 @@ static void test(void)
+                         }
+ #endif
+                         apr_socket_close(c->aprsock);
++        c->aprsock = NULL;
+                         err_conn++;
+                         if (bad++ > 10) {
+                             fprintf(stderr,
+diff --git a/support/rotatelogs.c b/support/rotatelogs.c
+index a9c7f28..3c25cfd 100644
+--- a/support/rotatelogs.c
++++ b/support/rotatelogs.c
+@@ -364,8 +364,10 @@ int main (int argc, const char * const argv[])
+             }
+             else if (nLogFDprev) {
+                 apr_file_close(nLogFDprev);
++                nLogFDprev = NULL;
+                 if (pfile_prev) {
+                     apr_pool_destroy(pfile_prev);
++                    pfile_prev = NULL;
+                 }
+             }
+             nMessCount = 0;
