@@ -51,6 +51,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Added explicit initializers and defensive guards in listener removal, PCRE match copying, filter-chain insertion, core output filtering, URI scheme comparison, SSL verify configuration handling, and `mod_so` DSO path tracking.
 - Zero-initialized AJP header normalization buffers and `mod_expires` output pointers, and added defensive `NULL` guards in `mod_filter`, `mod_autoindex`, `mod_rewrite`, `mod_negotiation`, HTTP basic header emission, and listener setup.
 - Checked `dav_fs_dir_file_name()` errors in WebDAV filesystem copy/move/delete state handling, guarded `dav_fs_do_refresh()` and `mod_negotiation`/`mod_ssl` initialization against `NULL`, and explicitly `NULL`-initialized resource pointers in `mod_dav`.
+- Added explicit `NULL` checks after `dav_get_resource()` calls in `mod_dav`, cleaning up the destination subrequest on failure.
 
 ## 2026-12-22
 
