@@ -162,6 +162,15 @@ typedef struct dav_lock_indirect
                                  + sizeof(time_t) \
                                  + sizeof((a)->key.dsize) + (a)->key.dsize)
 
+static int dav_lock_size_add(apr_size_t *size, apr_size_t amount)
+{
+    if (amount > APR_SIZE_MAX - *size) {
+        return 0;
+    }
+    *size += amount;
+    return 1;
+}
+
 /*
 ** The lockdb structure.
 **
@@ -417,6 +426,7 @@ static dav_error * dav_fs_save_lock_record(dav_lockdb *lockdb, apr_datum_t key,
 {
     dav_error *err;
     apr_datum_t val = { 0 };
+    apr_size_t item_size;
     char *ptr;
     dav_lock_discovery *dp = direct;
     dav_lock_indirect *ip = indirect;
@@ -445,11 +455,26 @@ static dav_error * dav_fs_save_lock_record(dav_lockdb *lockdb, apr_datum_t key,
     }
 
     while(dp) {
-        val.dsize += dav_size_direct(dp);
+        item_size = 1 + sizeof(dav_lock_discovery_fixed) + sizeof(apr_uuid_t) + 2;
+        if ((dp->owner && !dav_lock_size_add(&item_size, strlen(dp->owner))) ||
+            (dp->auth_user &&
+             !dav_lock_size_add(&item_size, strlen(dp->auth_user))) ||
+            !dav_lock_size_add(&val.dsize, item_size)) {
+            return dav_new_error(lockdb->info->pool,
+                                 HTTP_INTERNAL_SERVER_ERROR, 0,
+                                 "Lock record size overflow.");
+        }
         dp = dp->next;
     }
     while(ip) {
-        val.dsize += dav_size_indirect(ip);
+        item_size = 1 + sizeof(apr_uuid_t) + sizeof(time_t) +
+                    sizeof(ip->key.dsize);
+        if (!dav_lock_size_add(&item_size, ip->key.dsize) ||
+            !dav_lock_size_add(&val.dsize, item_size)) {
+            return dav_new_error(lockdb->info->pool,
+                                 HTTP_INTERNAL_SERVER_ERROR, 0,
+                                 "Lock record size overflow.");
+        }
         ip = ip->next;
     }
 

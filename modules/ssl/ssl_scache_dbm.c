@@ -154,10 +154,10 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
         return FALSE;
     }
 #else
-    if ((idlen + nData) >= 950 /* at least less than approx. 1KB */) {
+    if ((idlen + nData + (int)sizeof(time_t)) >= 950 /* at least less than approx. 1KB */) {
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "data size too large for DBM session cache: %d >= %d",
-                 (idlen + nData), 950);
+                 (idlen + nData + (int)sizeof(time_t)), 950);
         return FALSE;
     }
 #endif

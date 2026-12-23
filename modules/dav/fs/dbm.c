@@ -472,11 +472,6 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
         if (value.dsize < sizeof(m)) {
             goto invalid_namespaces;
         }
-
-        if (value.dsize < sizeof(m)) {
-            dav_dbm_freedatum(db, value);
-            goto invalid_namespaces;
-        }
         dav_set_bufsize(pool, &db->ns_table, value.dsize);
         if (!db->ns_table.buf || db->ns_table.cur_len != value.dsize) {
             goto invalid_namespaces;
@@ -495,7 +490,7 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
         }
         db->version = m.minor;
         db->ns_count = ntohs(m.ns_count);
-        if (db->ns_count > DAV_PROPDB_NS_MAX) {
+        if (db->ns_count < 0 || db->ns_count > DAV_PROPDB_NS_MAX) {
             goto invalid_namespaces;
         }
 

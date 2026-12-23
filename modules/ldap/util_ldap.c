@@ -306,7 +306,11 @@ static int uldap_connection_init(request_rec *r,
     }
 
     if (result->rc) {
-        ldc->reason = result->reason;
+        if (result->reason) {
+            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                          "LDAP: ldap_init failed: %s", result->reason);
+        }
+        ldc->reason = "LDAP: ldap initialization failed";
     }
 
     if (NULL == ldc->ldap)
@@ -314,9 +318,6 @@ static int uldap_connection_init(request_rec *r,
         ldc->bound = 0;
         if (NULL == ldc->reason) {
             ldc->reason = "LDAP: ldap initialization failed";
-        }
-        else {
-            ldc->reason = result->reason;
         }
         return(result->rc ? result->rc : LDAP_OTHER);
     }
@@ -330,7 +331,12 @@ static int uldap_connection_init(request_rec *r,
                             ldc->client_certs, &(result));
         if (LDAP_SUCCESS != result->rc) {
             uldap_connection_unbind( ldc );
-            ldc->reason = result->reason;
+            if (result->reason) {
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                              "LDAP: TLS client cert setup failed: %s",
+                              result->reason);
+            }
+            ldc->reason = "LDAP: failed to set TLS client certificate";
             return(result->rc);
         }
     }
@@ -341,7 +347,12 @@ static int uldap_connection_init(request_rec *r,
                             APR_LDAP_OPT_TLS, &ldc->secure, &(result));
         if (LDAP_SUCCESS != result->rc) {
             uldap_connection_unbind( ldc );
-            ldc->reason = result->reason;
+            if (result->reason) {
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                              "LDAP: TLS mode setup failed: %s",
+                              result->reason);
+            }
+            ldc->reason = "LDAP: failed to set TLS mode";
             return(result->rc);
         }
     }

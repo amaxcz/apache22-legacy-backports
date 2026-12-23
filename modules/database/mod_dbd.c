@@ -827,6 +827,7 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
         if (dbd_check(pool, s, rec) != APR_SUCCESS) {
             apr_pool_destroy(rec->pool);
             rec = NULL;
+            group->rec = NULL;
         }
     }
 

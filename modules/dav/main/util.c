@@ -1076,8 +1076,12 @@ static dav_error * dav_validate_resource_state(apr_pool_t *p,
     */
     uri = resource->uri;
     uri_len = strlen(uri);
-    if (uri[uri_len - 1] == '/') {
+    if (uri_len > 0 && uri[uri_len - 1] == '/') {
         dav_set_bufsize(p, pbuf, uri_len);
+        if (pbuf->buf == NULL) {
+            return dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
+                                 "Could not allocate URI buffer.");
+        }
         memcpy(pbuf->buf, uri, uri_len);
         pbuf->buf[--uri_len] = '\0';
         uri = pbuf->buf;
@@ -1085,6 +1089,9 @@ static dav_error * dav_validate_resource_state(apr_pool_t *p,
 
     /* get the resource's etag; we may need it during the checks */
     etag = (*resource->hooks->getetag)(resource);
+    if (etag == NULL) {
+        etag = "";
+    }
 
     /* how many state_lists apply to this URI? */
     num_that_apply = 0;
@@ -1258,7 +1265,7 @@ static dav_error * dav_validate_resource_state(apr_pool_t *p,
                         const char *errmsg;
 
                         errmsg = apr_pstrcat(p, "User \"",
-                                            r->user,
+                                            r->user ? r->user : "(anonymous)",
                                             "\" submitted a locktoken created "
                                             "by user \"",
                                             lock->auth_user, "\".", NULL);

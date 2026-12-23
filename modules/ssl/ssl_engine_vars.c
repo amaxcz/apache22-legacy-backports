@@ -376,9 +376,11 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
     }
     else if (strcEQ(var, "S_DN")) {
         xsname = X509_get_subject_name(xs);
-        cp = X509_NAME_oneline(xsname, NULL, 0);
-        result = apr_pstrdup(p, cp);
-        modssl_free(cp);
+        cp = xsname ? X509_NAME_oneline(xsname, NULL, 0) : NULL;
+        result = cp ? apr_pstrdup(p, cp) : NULL;
+        if (cp) {
+            modssl_free(cp);
+        }
         resdup = FALSE;
     }
     else if (strlen(var) > 5 && strcEQn(var, "S_DN_", 5)) {
@@ -388,9 +390,11 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
     }
     else if (strcEQ(var, "I_DN")) {
         xsname = X509_get_issuer_name(xs);
-        cp = X509_NAME_oneline(xsname, NULL, 0);
-        result = apr_pstrdup(p, cp);
-        modssl_free(cp);
+        cp = xsname ? X509_NAME_oneline(xsname, NULL, 0) : NULL;
+        result = cp ? apr_pstrdup(p, cp) : NULL;
+        if (cp) {
+            modssl_free(cp);
+        }
         resdup = FALSE;
     }
     else if (strlen(var) > 5 && strcEQn(var, "I_DN_", 5)) {
@@ -417,7 +421,10 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
         nid = OBJ_obj2nid((ASN1_OBJECT *)X509_get_key_algorithm(xs));
 #else
         ASN1_OBJECT *paoid = NULL;
-        X509_PUBKEY_get0_param(&paoid, NULL, NULL, NULL, X509_get_X509_PUBKEY(xs));
+        X509_PUBKEY *pubkey = X509_get_X509_PUBKEY(xs);
+        if (pubkey) {
+            X509_PUBKEY_get0_param(&paoid, NULL, NULL, NULL, pubkey);
+        }
         nid = paoid ? OBJ_obj2nid(paoid) : NID_undef;
 #endif
         result = apr_pstrdup(p,

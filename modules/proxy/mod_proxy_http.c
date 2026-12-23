@@ -327,7 +327,8 @@ static int stream_reqbody_chunked(apr_pool_t *p,
         char chunk_hdr[20];  /* must be here due to transient bucket. */
 
         /* If this brigade contains EOS, either stop or remove it. */
-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+        if (!APR_BRIGADE_EMPTY(input_brigade) &&
+            APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
             seen_eos = 1;
 
             /* We can't pass this EOS to the output_filters. */
@@ -493,7 +494,8 @@ static int stream_reqbody_cl(apr_pool_t *p,
         bytes_streamed += bytes;
 
         /* If this brigade contains EOS, either stop or remove it. */
-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+        if (!APR_BRIGADE_EMPTY(input_brigade) &&
+            APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
             seen_eos = 1;
 
             /* We can't pass this EOS to the output_filters. */
@@ -602,7 +604,8 @@ static int spool_reqbody_cl(apr_pool_t *p,
     while (!APR_BUCKET_IS_EOS(APR_BRIGADE_FIRST(input_brigade)))
     {
         /* If this brigade contains EOS, either stop or remove it. */
-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+        if (!APR_BRIGADE_EMPTY(input_brigade) &&
+            APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
             seen_eos = 1;
 
             /* We can't pass this EOS to the output_filters. */
@@ -1133,7 +1136,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
      * (an arbitrary value.)
      */
     } while ((bytes_read < MAX_MEM_SPOOL - 80)
-              && !APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade)));
+              && (APR_BRIGADE_EMPTY(input_brigade)
+                  || !APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))));
 
     /* Use chunked request body encoding or send a content-length body?
      *
@@ -1170,7 +1174,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
      * is absent, and the filters are unchanged (the body won't
      * be resized by another content filter).
      */
-    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+    if (!APR_BRIGADE_EMPTY(input_brigade) &&
+        APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
         /* The whole thing fit, so our decision is trivial, use
          * the filtered bytes read from the client for the request
          * body Content-Length.
@@ -2001,7 +2006,8 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
                     }
 
                     /* found the last brigade? */
-                    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {
+                    if (!APR_BRIGADE_EMPTY(bb) &&
+                        APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {
                         /* signal that we must leave */
                         finish = TRUE;
                     }

@@ -527,6 +527,12 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
         ptr = apr_pstrdup(r->pool, ptr);
         ap_xlate_proto_from_ascii(ptr, strlen(ptr));
 #endif
+        if (strpbrk(ptr, "\r\n") != NULL ||
+            *ap_scan_http_field_content(ptr) != '\0') {
+            ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+                         "ajp_unmarshal_response: invalid status line reason");
+            return AJP_EBAD_HEADER;
+        }
         r->status_line = apr_psprintf(r->pool, "%d %s", status, ptr);
     } else {
         r->status_line = NULL;

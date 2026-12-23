@@ -3974,7 +3974,11 @@ static int default_handler(request_rec *r)
                                            c->bucket_alloc);
                 while (fsize > AP_MAX_SENDFILE) {
                     apr_bucket *ce;
-                    apr_bucket_copy(e, &ce);
+                    if (apr_bucket_copy(e, &ce) != APR_SUCCESS) {
+                        apr_brigade_destroy(bb);
+                        apr_file_close(fd);
+                        return HTTP_INTERNAL_SERVER_ERROR;
+                    }
                     APR_BRIGADE_INSERT_TAIL(bb, ce);
                     e->start += AP_MAX_SENDFILE;
                     fsize -= AP_MAX_SENDFILE;

@@ -260,7 +260,8 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
      * this avoids the cases where it is expensive to perform
      * byteranging (i.e. may require arbitrary amounts of memory).
      */
-    if (!APR_BUCKET_IS_EOS(e) || clength <= 0) {
+    if (e == APR_BRIGADE_SENTINEL(bb) || !APR_BUCKET_IS_EOS(e)
+        || clength <= 0) {
         ap_remove_output_filter(f);
         return ap_pass_brigade(f->next, bb);
     }
