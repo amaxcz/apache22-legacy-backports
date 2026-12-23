@@ -67,11 +67,16 @@ build_aprutil() {
   dpkg-source -x "$TARBALL_DIR/apr-util_1.4.1-3+deb7u1.dsc" "$WORK_ROOT/apr-util"
   cd "$WORK_ROOT/apr-util"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/apr-util" "$PWD"
-  ./configure --prefix="$PREFIX/apr-util" --with-apr="$PREFIX/apr" \
+  LIBS="-ldl -lpthread" ./configure --prefix="$PREFIX/apr-util" --with-apr="$PREFIX/apr" \
     --with-crypto \
     --disable-util-dso \
     --with-expat="$PREFIX/expat" --with-openssl="$PREFIX/openssl" \
     --disable-shared --enable-static
+  grep -q '^#define APU_HAVE_CRYPTO 1$' include/apu.h || {
+    echo "APR-util crypto support was not enabled" >&2
+    tail -n 60 config.log >&2 || true
+    exit 1
+  }
   make -j"$(nproc)"
   mkdir -p "$PREFIX/apr-util/build-1"
   make install installbuilddir="$PREFIX/apr-util/build-1"
