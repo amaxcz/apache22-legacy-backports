@@ -53,6 +53,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Checked `dav_fs_dir_file_name()` errors in WebDAV filesystem copy/move/delete state handling, guarded `dav_fs_do_refresh()` and `mod_negotiation`/`mod_ssl` initialization against `NULL`, and explicitly `NULL`-initialized resource pointers in `mod_dav`.
 - Added explicit `NULL` checks after `dav_get_resource()` calls in `mod_dav`, cleaning up the destination subrequest on failure.
 - Added remaining `NULL` guards for WebDAV error/document/response pointers and fixed a `const` qualifier assignment in `rotatelogs`.
+- Zero-initialized the `mod_ssl` expression parser state stack and added a `NULL` buffer guard in the expression scanner.
 
 ## 2026-12-22
 

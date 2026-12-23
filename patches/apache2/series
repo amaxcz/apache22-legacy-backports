@@ -237,3 +237,4 @@ hardening-scan-build-guards.patch
 hardening-dav-and-scan-build-inits.patch
 hardening-mod-dav-resource-guards.patch
 hardening-final-static-analysis-guards.patch
+hardening-ssl-expr-generated-guards.patch

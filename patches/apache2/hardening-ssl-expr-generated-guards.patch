@@ -1,0 +1,27 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index 754e1ec..a284489 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -1202,7 +1202,7 @@ int yynerrs;
+      to reallocate them elsewhere.  */
+ 
+   /* The state stack.  */
+-  yytype_int16 yyssa[YYINITDEPTH];
++  yytype_int16 yyssa[YYINITDEPTH] = { 0 };
+   yytype_int16 *yyss = yyssa;
+   yytype_int16 *yyssp;
+ 
+diff --git a/modules/ssl/ssl_expr_scan.c b/modules/ssl/ssl_expr_scan.c
+index 464e7cc..5800280 100644
+--- a/modules/ssl/ssl_expr_scan.c
++++ b/modules/ssl/ssl_expr_scan.c
+@@ -1893,6 +1893,9 @@ static void yy_load_buffer_state  (yyscan_t yyscanner)
+ 	int oerrno = errno;
+     struct yyguts_t * yyg = (struct yyguts_t*)yyscanner;
+ 
++	if (!b)
++		return;
++
+ 	yy_flush_buffer( b , yyscanner);
+ 
+ 	b->yy_input_file = file;
