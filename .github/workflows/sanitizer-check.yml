@@ -34,6 +34,10 @@ on:
         required: false
         type: boolean
         default: false
+      base_matrix:
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       deep_checks:
@@ -76,6 +80,11 @@ on:
         required: false
         type: boolean
         default: false
+      base_matrix:
+        description: "Run the 7-lane base sanitizer matrix"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -303,6 +312,7 @@ jobs:
     # when the caller did not select another profile.
     # Apache-Test is part of every selected lane.
     if: >-
+      inputs.base_matrix != false &&
       inputs.deep_checks != true &&
       inputs.massif_profile != true &&
       inputs.heaptrack_profile != true && inputs.fullstack_asan_ubsan != true
