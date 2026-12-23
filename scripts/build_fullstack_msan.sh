@@ -71,8 +71,10 @@ build_aprutil() {
   # without regenerating configure; OpenSSL 1.1.1 removed BN_init.
   sed -i 's/BN_init/BN_new/g' configure
   # Upstream apr-util 1.4.1 typo in static-driver path (--disable-util-dso):
-  # apr_crypto_init(pool) references undeclared 'params' in DRIVER_LOAD.
+  # apr_crypto_init(pool) references undeclared 'params' in DRIVER_LOAD, and
+  # driver.init expects 3 args (pool, params, result).
   sed -i 's/DRIVER_LOAD(\([^,]*,[^,]*,[^,]*\), params)/DRIVER_LOAD(\1, NULL)/g' crypto/apr_crypto.c
+  sed -i 's/driver\.init(pool, params);/driver.init(pool, params, NULL);/g' crypto/apr_crypto.c
   LIBS="-ldl -lpthread" ./configure --prefix="$PREFIX/apr-util" --with-apr="$PREFIX/apr" \
     --with-crypto \
     --disable-util-dso \
