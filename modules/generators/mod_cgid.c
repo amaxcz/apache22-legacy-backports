@@ -812,6 +812,13 @@ static int cgid_server(void *data)
             }
             continue;
         }
+        {
+            struct timeval tv;
+            tv.tv_sec = 5;
+            tv.tv_usec = 0;
+            (void)setsockopt(sd2, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            (void)setsockopt(sd2, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
 
         r = apr_pcalloc(ptrans, sizeof(request_rec));
         procnew = apr_pcalloc(ptrans, sizeof(*procnew));
@@ -837,13 +844,20 @@ static int cgid_server(void *data)
                              main_server,
                              "Error writing pid %" APR_PID_T_FMT " to handler", pid);
             }
-            else if (script) {
+            if (script) {
                 apr_hash_set(script_hash, &script->conn_id,
                              sizeof(script->conn_id), NULL);
                 apr_pool_destroy(script->pool);
             }
             close(sd2);
             continue;
+        }
+        {
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 0;
+            (void)setsockopt(sd2, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            (void)setsockopt(sd2, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         }
 
         rc = apr_os_file_put(&r->server->error_log, &errfileno, 0, r->pool);

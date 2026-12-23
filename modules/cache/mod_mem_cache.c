@@ -458,6 +458,21 @@ static int create_mem_entity(cache_handle_t *h, request_rec *r,
 static int create_fd_entity(cache_handle_t *h, request_rec *r,
                             const char *key, apr_off_t len)
 {
+    int is_threaded = 0;
+
+    /* CACHE_TYPE_FILE shares a single OS file descriptor (and kernel file
+     * offset) per cached entry.  It is safe in non-threaded MPMs (prefork),
+     * where one process handles one request at a time and may intentionally
+     * keep serving a pinned inode across atomic renames.  Under threaded MPMs
+     * (worker/event), concurrent requests would race on the shared offset and
+     * corrupt responses, so disable CACHE_TYPE_FILE there. */
+    if (ap_mpm_query(AP_MPMQ_IS_THREADED, &is_threaded) == APR_SUCCESS &&
+        is_threaded) {
+        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                      "mem_cache: CACHE_TYPE_FILE disabled under threaded MPM "
+                      "to avoid shared fd offset races");
+        return DECLINED;
+    }
     return create_entity(h, CACHE_TYPE_FILE, r, key, len);
 }
 
@@ -619,7 +634,8 @@ static apr_status_t recall_body(cache_handle_t *h, apr_pool_t *p, apr_bucket_bri
     mem_cache_object_t *mobj = (mem_cache_object_t*) h->cache_obj->vobj;
 
     if (mobj->type == CACHE_TYPE_FILE) {
-        /* CACHE_TYPE_FILE */
+        /* CACHE_TYPE_FILE (only enabled under non-threaded MPMs such as
+         * prefork; rejected in create_fd_entity() when AP_MPMQ_IS_THREADED). */
         apr_file_t *file;
         apr_status_t rv = apr_os_file_put(&file, &mobj->fd, mobj->flags, p);
         if (rv != APR_SUCCESS) {
