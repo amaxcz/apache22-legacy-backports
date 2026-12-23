@@ -625,6 +625,10 @@ static void dav_log_err(request_rec *r, dav_error *err, int level)
 static int dav_handle_err(request_rec *r, dav_error *err,
                           dav_response *response)
 {
+    if (err == NULL) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
     /* log the errors */
     dav_log_err(r, err, APLOG_ERR);
 
@@ -1951,10 +1955,14 @@ static void dav_cache_badprops(dav_walker_ctx *ctx)
                     "<D:propstat>" DEBUG_CR
                     "<D:prop>" DEBUG_CR);
 
-    elem = dav_find_child(ctx->doc->root, "prop");
-    for (elem = elem->first_child; elem; elem = elem->next) {
-        apr_text_append(ctx->w.pool, &hdr,
-                        apr_xml_empty_elem(ctx->w.pool, elem));
+    if (ctx->doc != NULL && ctx->doc->root != NULL) {
+        elem = dav_find_child(ctx->doc->root, "prop");
+        if (elem != NULL) {
+            for (elem = elem->first_child; elem; elem = elem->next) {
+                apr_text_append(ctx->w.pool, &hdr,
+                                apr_xml_empty_elem(ctx->w.pool, elem));
+            }
+        }
     }
 
     apr_text_append(ctx->w.pool, &hdr,
@@ -2220,11 +2228,11 @@ static apr_text * dav_failed_proppatch(apr_pool_t *p,
                          "<D:status>"
                          "HTTP/1.1 %d (status)"
                          "</D:status>" DEBUG_CR,
-                         ctx->err->status);
+                         ctx->err ? ctx->err->status : HTTP_INTERNAL_SERVER_ERROR);
         apr_text_append(p, &hdr, s);
 
         /* ### we should use compute_desc if necessary... */
-        if (ctx->err->desc != NULL) {
+        if (ctx->err && ctx->err->desc != NULL) {
             apr_text_append(p, &hdr, "<D:responsedescription>" DEBUG_CR);
             apr_text_append(p, &hdr, ctx->err->desc);
             apr_text_append(p, &hdr, "</D:responsedescription>" DEBUG_CR);

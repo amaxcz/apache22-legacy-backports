@@ -1686,7 +1686,7 @@ DAV_DECLARE(dav_error *) dav_validate_request(request_rec *r,
 
     /* (2) Validate the parent resource if requested */
     if (err == NULL && (flags & DAV_VALIDATE_PARENT)) {
-        dav_resource *parent_resource;
+        dav_resource *parent_resource = NULL;
 
         err = (*repos_hooks->get_parent_resource)(resource, &parent_resource);
 
@@ -1723,8 +1723,10 @@ DAV_DECLARE(dav_error *) dav_validate_request(request_rec *r,
                 }
 
                 /* assert: DAV_VALIDATE_PARENT implies response != NULL */
-                new_response->next = *response;
-                *response = new_response;
+                if (response != NULL) {
+                    new_response->next = *response;
+                    *response = new_response;
+                }
 
                 err = NULL;
             }

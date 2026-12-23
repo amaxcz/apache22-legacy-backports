@@ -159,7 +159,7 @@ int main (int argc, const char * const argv[])
     apr_status_t rv;
     char c;
     const char *optarg;
-    char *ptr = NULL;
+    const char *ptr = NULL;
 
     apr_app_initialize(&argc, &argv, NULL);
     atexit(apr_terminate);
