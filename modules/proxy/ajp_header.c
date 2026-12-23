@@ -50,7 +50,7 @@ static const char *long_res_header_for_sc(int sc)
 
 static int sc_for_req_header(const char *header_name)
 {
-    char header[16];
+    char header[16] = {0};
     apr_size_t len = strlen(header_name);
     const char *p = header_name;
     int i = 0;

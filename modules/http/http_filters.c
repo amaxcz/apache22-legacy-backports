@@ -1138,10 +1138,12 @@ static void basic_http_header(request_rec *r, apr_bucket_brigade *bb,
 
 AP_DECLARE(void) ap_basic_http_header(request_rec *r, apr_bucket_brigade *bb)
 {
-    const char *protocol;
+    const char *protocol = NULL;
 
     basic_http_header_check(r, &protocol);
-    basic_http_header(r, bb, protocol);
+    if (protocol) {
+        basic_http_header(r, bb, protocol);
+    }
 }
 
 /* Navigator versions 2.x, 3.x and 4.0 betas up to and including 4.0b2

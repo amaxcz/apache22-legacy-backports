@@ -2148,7 +2148,7 @@ static int is_variant_better_rvsa(negotiation_state *neg, var_rec *variant,
         /* If the best variant's encoding is of lesser quality than
          * this variant, then we prefer this variant
          */
-        if (variant->encoding_quality > best->encoding_quality) {
+        if (best && variant->encoding_quality > best->encoding_quality) {
             *p_bestq = q;
             return 1;
         }

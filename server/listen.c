@@ -619,7 +619,7 @@ AP_DECLARE(int) ap_setup_listeners(server_rec *s)
         }
     }
 
-    if (open_listeners(s->process->pool)) {
+    if (!s || !s->process || open_listeners(s->process->pool)) {
        return 0;
     }
 

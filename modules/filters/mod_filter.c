@@ -432,6 +432,11 @@ static apr_status_t filter_harness(ap_filter_t *f, apr_bucket_brigade *bb)
         }
     }
 
+    if (!ctx->func) {
+        ap_remove_output_filter(f);
+        return ap_pass_brigade(f->next, bb);
+    }
+
     /* call the content filter with its own context, then restore our
      * context
      */

@@ -4166,7 +4166,7 @@ static rule_return_type apply_rewrite_rule(rewriterule_entry *p, rewrite_ctx *ct
         /* Additionally we strip the physical path from the url to match
          * it independent from the underlaying filesystem.
          */
-        if (!is_proxyreq && strlen(ctx->uri) >= dirlen &&
+        if (!is_proxyreq && ctx->uri && strlen(ctx->uri) >= dirlen &&
             !strncmp(ctx->uri, ctx->perdir, dirlen)) {
 
             rewritelog((r, 3, ctx->perdir, "strip per-dir prefix: %s -> %s",
