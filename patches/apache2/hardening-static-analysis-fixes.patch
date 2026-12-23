@@ -1,0 +1,135 @@
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index 0136a27..eba314c 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -226,8 +226,9 @@ static int uri_meets_conditions(const apr_uri_t filter, const int pathlen,
+                 const size_t fhostlen = strlen(filter.hostname);
+                 const size_t uhostlen = url.hostname ? strlen(url.hostname) : 0;
+ 
+-                if (fhostlen > uhostlen || strcasecmp(filter.hostname,
+-                        url.hostname + uhostlen - fhostlen)) {
++                if (!url.hostname || fhostlen > uhostlen ||
++                    strcasecmp(filter.hostname,
++                               url.hostname + uhostlen - fhostlen)) {
+                     return 0;
+                 }
+             }
+diff --git a/modules/filters/mod_include.c b/modules/filters/mod_include.c
+index d6ed595..ae447ee 100644
+--- a/modules/filters/mod_include.c
++++ b/modules/filters/mod_include.c
+@@ -2289,7 +2289,7 @@ static apr_status_t handle_if(include_ctx_t *ctx, ap_filter_t *f,
+ 
+     ap_ssi_get_tag_and_value(ctx, &tag, &expr, SSI_VALUE_RAW);
+ 
+-    if (strcmp(tag, "expr")) {
++    if (!tag || strcmp(tag, "expr")) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, "unknown parameter \"%s\" "
+                       "to tag if in %s", tag, r->filename);
+         SSI_CREATE_ERROR_BUCKET(ctx, f, bb);
+@@ -2357,7 +2357,7 @@ static apr_status_t handle_elif(include_ctx_t *ctx, ap_filter_t *f,
+ 
+     ap_ssi_get_tag_and_value(ctx, &tag, &expr, SSI_VALUE_RAW);
+ 
+-    if (strcmp(tag, "expr")) {
++    if (!tag || strcmp(tag, "expr")) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, "unknown parameter \"%s\" "
+                       "to tag if in %s", tag, r->filename);
+         SSI_CREATE_ERROR_BUCKET(ctx, f, bb);
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index f8c70a7..a5e9b7c 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -1439,6 +1439,7 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_http_header_filter(ap_filter_t *f,
+             apr_brigade_cleanup(b);
+             return APR_SUCCESS;
+         }
++        return ap_pass_brigade(f->next, b);
+     }
+     else if (!ctx->headers_error) {
+         merge_response_headers(r, &protocol);
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index 6049bc8..4fd2ff2 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -68,7 +68,7 @@ static int sc_for_req_header(const char *header_name)
+ 
+     switch (header[0]) {
+         case 'A':
+-            if (memcmp(p, "CCEPT", 5) == 0) {
++            if (len >= 6 && memcmp(p, "CCEPT", 5) == 0) {
+                 if (!header[6])
+                     return SC_ACCEPT;
+                 else if (header[6] == '-') {
+diff --git a/modules/proxy/mod_proxy_balancer.c b/modules/proxy/mod_proxy_balancer.c
+index 060a304..6b94ab1 100644
+--- a/modules/proxy/mod_proxy_balancer.c
++++ b/modules/proxy/mod_proxy_balancer.c
+@@ -313,7 +313,8 @@ static proxy_worker *find_session_route(proxy_balancer *balancer,
+     }
+     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
+                             "proxy: BALANCER: Found value %s for "
+-                            "stickysession %s", *route, balancer->sticky);
++                            "stickysession %s",
++                            *route ? *route : "(null)", balancer->sticky);
+     /*
+      * If we found a value for sticksession, find the first '.' within.
+      * Everything after '.' (if present) is our route.
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index 860fcae..900a610 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -539,7 +539,7 @@ PROXY_DECLARE(int) ap_proxyerror(request_rec *r, int statuscode, const char *mes
+ static const char *
+      proxy_get_host_of_request(request_rec *r)
+ {
+-    char *url, *user = NULL, *password = NULL, *err, *host;
++    char *url, *user = NULL, *password = NULL, *err, *host = NULL;
+     apr_port_t port;
+ 
+     if (r->hostname != NULL) {
+@@ -557,6 +557,7 @@ static const char *
+ 
+     if (err != NULL) {
+         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, "%s", err);
++        return NULL;
+     }
+ 
+     r->hostname = host;
+diff --git a/modules/ssl/ssl_util.c b/modules/ssl/ssl_util.c
+index 11abf4a..90664b9 100644
+--- a/modules/ssl/ssl_util.c
++++ b/modules/ssl/ssl_util.c
+@@ -130,6 +130,7 @@ BOOL ssl_util_path_check(ssl_pathcheck_t pcm, const char *path, apr_pool_t *p)
+ 
+     if (path == NULL)
+         return FALSE;
++    memset(&finfo, 0, sizeof(finfo));
+     if (pcm & SSL_PCM_EXISTS && apr_stat(&finfo, path,
+                                 APR_FINFO_TYPE|APR_FINFO_SIZE, p) != 0)
+         return FALSE;
+diff --git a/server/config.c b/server/config.c
+index aa3c325..22b9223 100644
+--- a/server/config.c
++++ b/server/config.c
+@@ -1697,12 +1697,15 @@ AP_DECLARE(const char *) ap_process_resource_config(server_rec *s,
+ 
+     /* don't require conf/httpd.conf if we have a -C or -c switch */
+     if ((ap_server_pre_read_config->nelts
+-        || ap_server_post_read_config->nelts)
+-        && !(strcmp(fname, ap_server_root_relative(p, SERVER_CONFIG_FILE)))) {
+-        apr_finfo_t finfo;
++        || ap_server_post_read_config->nelts)) {
++        const char *default_cfg = ap_server_root_relative(p, SERVER_CONFIG_FILE);
+ 
+-        if (apr_stat(&finfo, fname, APR_FINFO_LINK | APR_FINFO_TYPE, p) != APR_SUCCESS)
+-            return NULL;
++        if (default_cfg && !strcmp(fname, default_cfg)) {
++            apr_finfo_t finfo;
++
++            if (apr_stat(&finfo, fname, APR_FINFO_LINK | APR_FINFO_TYPE, p) != APR_SUCCESS)
++                return NULL;
++        }
+     }
+ 
+     if (!apr_fnmatch_test(fname)) {

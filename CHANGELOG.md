@@ -43,6 +43,10 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Fixed `mod_mime_magic` content detection for files smaller than 64 bytes and rules near the end of a file by checking each magic entry's required field width.
 - Fixed `RedirectMatch` escaping so only the URI path is percent-encoded, preserving IPv6 literals, query strings, fragments, and authority fields.
 - Guarded HTTP method bitmask shifts in `mod_authz_host` and narrow column widths in `mod_autoindex` against undefined behavior and unsigned underflow.
+- Fixed an uninitialized stack read for short AJP request header names starting with `A`.
+- Zero-initialized file metadata before SSL path checks and returned `NULL` on failed proxy request host parsing instead of leaving uninitialized values.
+- Guarded against `NULL` tag names in SSI `if`/`elif` directives, `NULL` route strings in balancer debug logging, and missing hostnames in `mod_cache` leading-dot host matching.
+- Guarded default config path resolution in `-C`/`-c` startup handling against `NULL` and passed through subsequent brigades in the HTTP header filter after headers have already been sent.
 
 ## 2026-12-22
 
