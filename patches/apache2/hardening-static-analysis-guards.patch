@@ -1,0 +1,178 @@
+diff --git a/modules/mappers/mod_so.c b/modules/mappers/mod_so.c
+index f13a8cb..b5bccde 100644
+--- a/modules/mappers/mod_so.c
++++ b/modules/mappers/mod_so.c
+@@ -189,7 +189,7 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
+     apr_dso_handle_t *modhandle;
+     apr_dso_handle_sym_t modsym;
+     module *modp;
+-    const char *module_file;
++    const char *module_file = NULL;
+     so_server_conf *sconf;
+     ap_module_symbol_t *modi;
+     ap_module_symbol_t *modie;
+@@ -333,7 +333,7 @@ static const char *load_module(cmd_parms *cmd, void *dummy,
+ static const char *load_file(cmd_parms *cmd, void *dummy, const char *filename)
+ {
+     apr_dso_handle_t *handle;
+-    const char *used_file, *error;
++    const char *used_file = NULL, *error;
+ 
+     error = dso_load(cmd, &handle, filename, &used_file);
+     if (error)
+diff --git a/modules/ssl/ssl_engine_config.c b/modules/ssl/ssl_engine_config.c
+index 0e79afe..016d367 100644
+--- a/modules/ssl/ssl_engine_config.c
++++ b/modules/ssl/ssl_engine_config.c
+@@ -822,6 +822,10 @@ static const char *ssl_cmd_check_aidx_max(cmd_parms *parms,
+         desc = "private keys";
+         files = sc->server->pks->key_files;
+         break;
++      default:
++        return apr_psprintf(parms->pool,
++                            "%s: unknown certificate index",
++                            parms->cmd->name);
+     }
+ 
+     for (i = 0; i < SSL_AIDX_MAX; i++) {
+@@ -1027,7 +1031,7 @@ const char *ssl_cmd_SSLVerifyClient(cmd_parms *cmd,
+ {
+     SSLDirConfigRec *dc = (SSLDirConfigRec *)dcfg;
+     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+-    ssl_verify_t mode;
++    ssl_verify_t mode = SSL_VERIFY_NONE;
+     const char *err;
+ 
+     if ((err = ssl_cmd_verify_parse(cmd, arg, &mode))) {
+@@ -1073,7 +1077,7 @@ const char *ssl_cmd_SSLVerifyDepth(cmd_parms *cmd,
+ {
+     SSLDirConfigRec *dc = (SSLDirConfigRec *)dcfg;
+     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+-    int depth;
++    int depth = 0;
+     const char *err;
+ 
+     if ((err = ssl_cmd_verify_depth_parse(cmd, arg, &depth))) {
+@@ -1434,7 +1438,7 @@ const char *ssl_cmd_SSLProxyVerify(cmd_parms *cmd,
+                                    const char *arg)
+ {
+     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+-    ssl_verify_t mode;
++    ssl_verify_t mode = SSL_VERIFY_NONE;
+     const char *err;
+ 
+     if ((err = ssl_cmd_verify_parse(cmd, arg, &mode))) {
+@@ -1451,7 +1455,7 @@ const char *ssl_cmd_SSLProxyVerifyDepth(cmd_parms *cmd,
+                                         const char *arg)
+ {
+     SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+-    int depth;
++    int depth = 0;
+     const char *err;
+ 
+     if ((err = ssl_cmd_verify_depth_parse(cmd, arg, &depth))) {
+diff --git a/server/core_filters.c b/server/core_filters.c
+index afb60a1..bef7e13 100644
+--- a/server/core_filters.c
++++ b/server/core_filters.c
+@@ -808,7 +808,7 @@ apr_status_t ap_core_output_filter(ap_filter_t *f, apr_bucket_brigade *b)
+             }
+             return APR_EGENERAL;
+         }
+-        if (nbytes + flen < AP_MIN_BYTES_TO_WRITE
++        if (last_e && nbytes + flen < AP_MIN_BYTES_TO_WRITE
+             && !AP_BUCKET_IS_EOC(last_e)
+             && ((!fd && !more && !APR_BUCKET_IS_FLUSH(last_e))
+                 || (APR_BUCKET_IS_EOS(last_e)
+diff --git a/server/listen.c b/server/listen.c
+index 7365d99..2f31558 100644
+--- a/server/listen.c
++++ b/server/listen.c
+@@ -488,10 +488,12 @@ static int open_listeners(apr_pool_t *pool)
+                         && v6only_setting == 0) {
+ 
+                         /* Remove the current listener from the list */
+-                        previous->next = lr->next;
+-                        lr = previous; /* maintain current value of previous after
+-                                        * post-loop expression is evaluated
+-                                        */
++                        if (previous) {
++                            previous->next = lr->next;
++                            lr = previous; /* maintain current value of previous after
++                                            * post-loop expression is evaluated
++                                            */
++                        }
+                         skip = 1;
+                         break;
+                     }
+diff --git a/server/protocol.c b/server/protocol.c
+index c02b601..ed14ae1 100644
+--- a/server/protocol.c
++++ b/server/protocol.c
+@@ -561,6 +561,7 @@ AP_CORE_DECLARE(void) ap_parse_uri(request_rec *r, const char *uri)
+     if (status == APR_SUCCESS) {
+         /* if it has a scheme we may need to do absoluteURI vhost stuff */
+         if (r->parsed_uri.scheme
++            && ap_http_scheme(r)
+             && !strcasecmp(r->parsed_uri.scheme, ap_http_scheme(r))) {
+             r->hostname = r->parsed_uri.hostname;
+         }
+diff --git a/server/util_filter.c b/server/util_filter.c
+index 614d16d..d8ca8c6 100644
+--- a/server/util_filter.c
++++ b/server/util_filter.c
+@@ -357,7 +357,8 @@ static ap_filter_t *add_any_filter_handle(ap_filter_rec_t *frec, void *ctx,
+         fscan->next = f;
+     }
+ 
+-    if (frec->ftype < AP_FTYPE_CONNECTION && (*r_filters == *c_filters)) {
++    if (frec->ftype < AP_FTYPE_CONNECTION && r_filters && c_filters &&
++        (*r_filters == *c_filters)) {
+         *r_filters = *p_filters;
+     }
+     return f;
+diff --git a/server/util_pcre.c b/server/util_pcre.c
+index fbf5539..d595c15 100644
+--- a/server/util_pcre.c
++++ b/server/util_pcre.c
+@@ -225,11 +225,14 @@ if (rc == 0) rc = nmatch;    /* All captured slots were filled in */
+ 
+ if (rc >= 0)
+   {
+-  apr_size_t i;
+-  for (i = 0; i < (apr_size_t)rc; i++)
++  apr_size_t i = 0;
++  if (ovector != NULL)
+     {
+-    pmatch[i].rm_so = ovector[i*2];
+-    pmatch[i].rm_eo = ovector[i*2+1];
++    for (; i < (apr_size_t)rc; i++)
++      {
++      pmatch[i].rm_so = ovector[i*2];
++      pmatch[i].rm_eo = ovector[i*2+1];
++      }
+     }
+   if (allocated_ovector) free(ovector);
+   for (; i < nmatch; i++) pmatch[i].rm_so = pmatch[i].rm_eo = -1;
+diff --git a/support/htdigest.c b/support/htdigest.c
+index e227b67..3419d4c 100644
+--- a/support/htdigest.c
++++ b/support/htdigest.c
+@@ -101,7 +101,7 @@ static apr_status_t read_entry(apr_file_t *file, char *line, apr_size_t capacity
+ {
+     char ch;
+     apr_size_t len = 0;
+-    apr_status_t rv;
++    apr_status_t rv = APR_SUCCESS;
+ 
+     while (!interrupted && (rv = apr_file_getc(&ch, file)) == APR_SUCCESS) {
+         if (ch == '\0' || len == capacity - 1) {
+@@ -215,7 +215,7 @@ int main(int argc, const char * const argv[])
+     apr_file_t *temp;
+     apr_finfo_t info;
+     apr_fileperms_t permissions = APR_FPROT_UREAD | APR_FPROT_UWRITE;
+-    apr_status_t rv;
++    apr_status_t rv = APR_SUCCESS;
+     const char *target;
+     const char *user;
+     const char *realm;

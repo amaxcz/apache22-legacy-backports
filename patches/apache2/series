@@ -232,3 +232,4 @@ hardening-audit-0524-fixes.patch
 hardening-audit-0524-remaining.patch
 hardening-audit-raw-regressions.patch
 hardening-static-analysis-fixes.patch
+hardening-static-analysis-guards.patch

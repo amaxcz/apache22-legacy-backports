@@ -47,6 +47,8 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Zero-initialized file metadata before SSL path checks and returned `NULL` on failed proxy request host parsing instead of leaving uninitialized values.
 - Guarded against `NULL` tag names in SSI `if`/`elif` directives, `NULL` route strings in balancer debug logging, and missing hostnames in `mod_cache` leading-dot host matching.
 - Guarded default config path resolution in `-C`/`-c` startup handling against `NULL` and passed through subsequent brigades in the HTTP header filter after headers have already been sent.
+- Initialized status handling in `htdigest` before reading entries so an early interrupt cannot inspect an uninitialized status code.
+- Added explicit initializers and defensive guards in listener removal, PCRE match copying, filter-chain insertion, core output filtering, URI scheme comparison, SSL verify configuration handling, and `mod_so` DSO path tracking.
 
 ## 2026-12-22
 
