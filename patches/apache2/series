@@ -241,3 +241,4 @@ hardening-ssl-expr-generated-guards.patch
 hardening-last-analyzer-guards.patch
 hardening-noreturn-and-deref-order.patch
 hardening-zero-analyzer-warnings.patch
+hardening-ssl-expr-yyptr-zero.patch

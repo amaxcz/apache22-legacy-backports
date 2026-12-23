@@ -1,0 +1,12 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index a284489..d21bd8e 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -1298,6 +1298,7 @@ int yynerrs;
+ 	  (union yyalloc *) YYSTACK_ALLOC (YYSTACK_BYTES (yystacksize));
+ 	if (! yyptr)
+ 	  goto yyexhaustedlab;
++	memset (yyptr, 0, YYSTACK_BYTES (yystacksize));
+ 	YYSTACK_RELOCATE (yyss);
+ 	YYSTACK_RELOCATE (yyvs);
+ 
