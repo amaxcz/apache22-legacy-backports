@@ -858,16 +858,18 @@ static int ef_unified_filter(ap_filter_t *f, apr_bucket_brigade *bb)
         /* close the child's stdin to signal that no more data is coming;
          * that will cause the child to finish generating output
          */
-        if ((rv = apr_file_close(ctx->proc->in)) != APR_SUCCESS) {
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
-                          "apr_file_close(child input)");
-            if (error) {
-                APR_BRIGADE_INSERT_TAIL(bb, error);
-                return AP_FILTER_ERROR;
+        if (ctx->proc->in) {
+            if ((rv = apr_file_close(ctx->proc->in)) != APR_SUCCESS) {
+                ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, r,
+                              "apr_file_close(child input)");
+                if (error) {
+                    APR_BRIGADE_INSERT_TAIL(bb, error);
+                    return AP_FILTER_ERROR;
+                }
+                return rv;
             }
-            return rv;
+            ctx->proc->in = NULL;
         }
-        ctx->proc->in = NULL;
         /* since we've seen eos and closed the child's stdin, set the proper pipe
          * timeout; we don't care if we don't return from apr_file_read() for a while...
          */
