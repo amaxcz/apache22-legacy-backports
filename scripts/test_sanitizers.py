@@ -480,8 +480,12 @@ def run_tests(prefix: str, use_valgrind: bool = False, mpm: str = "prefork",
         # Test CLI tools + password files
         htpasswd_bin = os.path.join(prefix, "bin/htpasswd")
         htdbm_bin = os.path.join(prefix, "bin/htdbm")
-        subprocess.run([htpasswd_bin, "-cb", os.path.join(work, "basic.htpasswd"), "testuser", "testpass"],
-                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
+        htpasswd_res = subprocess.run(
+            [htpasswd_bin, "-cb", os.path.join(work, "basic.htpasswd"), "testuser", "testpass"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
+        if htpasswd_res.returncode != 0:
+            sys.stderr.write(htpasswd_res.stderr.decode("utf-8", "replace"))
+            htpasswd_res.check_returncode()
         update_file = os.path.join(work, "update.htpasswd")
         subprocess.run([htpasswd_bin, "-cb", update_file, "updateuser", "oldpass"],
                        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cli_env)
