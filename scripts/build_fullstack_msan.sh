@@ -155,4 +155,16 @@ setarch x86_64 -R ./configure --prefix="$PREFIX/httpd" --with-mpm=prefork \
 make -j"$(nproc)"
 make install
 
+mkdir -p "$WORK_ROOT/rpaf"
+tar -xzf "$TARBALL_DIR/mod_rpaf-0.8.4.tar.gz" -C "$WORK_ROOT/rpaf"
+cd "$WORK_ROOT/rpaf/mod_rpaf-0.8.4"
+"$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/mod_rpaf" "$PWD"
+read -r -a RPAF_CFLAGS <<< "$CFLAGS"
+read -r -a RPAF_LDFLAGS <<< "$LDFLAGS"
+clang -shared -fPIC "${RPAF_CFLAGS[@]}" "${RPAF_LDFLAGS[@]}" \
+  -D_REENTRANT -D_GNU_SOURCE \
+  -I"$PREFIX/httpd/include" -I"$PREFIX/apr/include/apr-1" -I"$PREFIX/apr/include/apr-1.0" \
+  -I"$PREFIX/apr-util/include/apr-1" -I"$PREFIX/apr-util/include/apr-1.0" \
+  -I"$PREFIX/expat/include" -o "$PREFIX/httpd/modules/mod_rpaf.so" mod_rpaf.c
+
 echo "Full-stack Clang MSan httpd installed at $PREFIX/httpd"
