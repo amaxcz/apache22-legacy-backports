@@ -234,3 +234,4 @@ hardening-audit-raw-regressions.patch
 hardening-static-analysis-fixes.patch
 hardening-static-analysis-guards.patch
 hardening-scan-build-guards.patch
+hardening-dav-and-scan-build-inits.patch
