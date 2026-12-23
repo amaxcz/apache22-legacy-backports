@@ -936,7 +936,7 @@ static const char *mod_auth_ldap_parse_url(cmd_parms *cmd,
 
     rc = apr_ldap_url_parse(cmd->pool, url, &(urld), &(result));
     if (rc != APR_SUCCESS) {
-        return result->reason;
+        return result && result->reason ? result->reason : "Invalid LDAP URL";
     }
     sec->url = apr_pstrdup(cmd->pool, url);
 

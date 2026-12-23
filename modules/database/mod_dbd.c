@@ -597,6 +597,7 @@ static apr_status_t dbd_setup(server_rec *s, dbd_group_t *group)
      * a second time.
      */
     group->reslist = NULL;
+    apr_pool_clear(group->pool);
     rv = apr_reslist_create(&group->reslist,
                             cfg->nmin, cfg->nkeep, cfg->nmax,
                             apr_time_from_sec(cfg->exptime),

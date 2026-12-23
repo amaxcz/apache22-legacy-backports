@@ -608,7 +608,9 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
         }
         /* Try a fallback for listings in the format of "ls -s1" */
         else if (0 == ap_regexec(ctx->ls_regex, ctx->buffer, LS_REG_MATCH,
-                                 re_result, 0)) {
+                                 re_result, 0)
+                 && re_result[2].rm_so >= 0
+                 && re_result[2].rm_eo >= re_result[2].rm_so) {
 
             filename = apr_pstrndup(p, &ctx->buffer[re_result[2].rm_so], re_result[2].rm_eo - re_result[2].rm_so);
 

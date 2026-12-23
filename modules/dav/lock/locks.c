@@ -1052,6 +1052,7 @@ static dav_error * dav_generic_append_locks(dav_lockdb *lockdb,
                 /* ### shut off the const warning for now */
                 newi->locktoken = (dav_locktoken *)lock->locktoken;
                 newi->key       = lock->info->key;
+                newi->timeout   = lock->timeout;
                 newi->next      = ip;
                 ip              = newi;
             }

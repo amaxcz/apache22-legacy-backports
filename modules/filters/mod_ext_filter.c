@@ -723,6 +723,9 @@ static apr_status_t drain_available_output(ap_filter_t *f,
             return rv;
         }
         b = apr_bucket_heap_create(buf, len, NULL, c->bucket_alloc);
+        if (!b) {
+            return APR_ENOMEM;
+        }
         APR_BRIGADE_INSERT_TAIL(bb, b);
         return APR_SUCCESS;
     }

@@ -224,7 +224,7 @@ apr_status_t ajp_msg_append_uint32(ajp_msg_t *msg, apr_uint32_t value)
 {
     apr_size_t len = msg->len;
 
-    if ((len + 4) > msg->max_size) {
+    if (len > msg->max_size || msg->max_size - len < 4) {
         return ajp_log_overflow(msg, "ajp_msg_append_uint32");
     }
 
@@ -249,7 +249,7 @@ apr_status_t ajp_msg_append_uint16(ajp_msg_t *msg, apr_uint16_t value)
 {
     apr_size_t len = msg->len;
 
-    if ((len + 2) > msg->max_size) {
+    if (len > msg->max_size || msg->max_size - len < 2) {
         return ajp_log_overflow(msg, "ajp_msg_append_uint16");
     }
 
@@ -272,7 +272,7 @@ apr_status_t ajp_msg_append_uint8(ajp_msg_t *msg, apr_byte_t value)
 {
     apr_size_t len = msg->len;
 
-    if ((len + 1) > msg->max_size) {
+    if (len > msg->max_size || msg->max_size - len < 1) {
         return ajp_log_overflow(msg, "ajp_msg_append_uint8");
     }
 
@@ -337,7 +337,7 @@ apr_status_t ajp_msg_append_bytes(ajp_msg_t *msg, const apr_byte_t *value,
         return APR_SUCCESS; /* Shouldn't we indicate an error ? */
     }
 
-    if ((msg->len + valuelen) > msg->max_size) {
+    if (msg->len > msg->max_size || valuelen > msg->max_size - msg->len) {
         return ajp_log_overflow(msg, "ajp_msg_append_bytes");
     }
 

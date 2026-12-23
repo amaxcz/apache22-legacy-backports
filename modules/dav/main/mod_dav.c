@@ -3922,8 +3922,9 @@ static int dav_method_update(request_rec *r)
         }
         if (lookup.rnew->status != HTTP_OK) {
             /* ### how best to report this... */
-            return dav_error_response(r, lookup.rnew->status,
-                                      "Version URI had an error.");
+            return dav_error_response_destroy_subreq(r, lookup.rnew,
+                                                     lookup.rnew->status,
+                                                     "Version URI had an error.");
         }
 
         /* resolve version resource */
@@ -4407,8 +4408,9 @@ static int dav_method_merge(request_rec *r)
     }
     if (lookup.rnew->status != HTTP_OK) {
         /* ### how best to report this... */
-        return dav_error_response(r, lookup.rnew->status,
-                                  "Merge source URI had an error.");
+        return dav_error_response_destroy_subreq(r, lookup.rnew,
+                                                 lookup.rnew->status,
+                                                 "Merge source URI had an error.");
     }
     err = dav_get_resource(lookup.rnew, 0 /* label_allowed */,
                            0 /* use_checked_in */, &source_resource);

@@ -254,6 +254,13 @@ DAV_DECLARE(dav_error *) dav_lock_parse_lockinfo(request_rec *r,
                                          child->name));
     }
 
+    if (lock->type == DAV_LOCKTYPE_UNKNOWN ||
+        lock->scope == DAV_LOCKSCOPE_UNKNOWN) {
+        return dav_new_error(p, HTTP_BAD_REQUEST, 0,
+                             "The DAV:lockinfo element must specify both "
+                             "locktype and lockscope.");
+    }
+
     *lock_request = lock;
     return NULL;
 }

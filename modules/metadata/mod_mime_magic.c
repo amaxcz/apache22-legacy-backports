@@ -2431,7 +2431,8 @@ static int is_tar(unsigned char *buf, apr_size_t nbytes)
     if (sum != recsum)
         return 0;   /* Not a tar archive */
 
-    if (0 == strcmp(header->header.magic, TMAGIC))
+    if (0 == memcmp(header->header.magic, TMAGIC,
+                    sizeof(header->header.magic)))
         return 2;   /* Unix Standard tar archive */
 
     return 1;       /* Old fashioned tar archive */
@@ -2486,6 +2487,9 @@ static int revision_suffix(request_rec *r)
 #endif /* MIME_MAGIC_DEBUG */
 
     /* check for recognized revision suffix */
+    if (!r->filename || !r->filename[0]) {
+        return 0;
+    }
     suffix_pos = strlen(r->filename) - 1;
     if (!apr_isdigit(r->filename[suffix_pos])) {
         return 0;

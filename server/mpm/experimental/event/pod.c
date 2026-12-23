@@ -23,12 +23,14 @@
 AP_DECLARE(apr_status_t) ap_mpm_pod_open(apr_pool_t * p, ap_pod_t ** pod)
 {
     apr_status_t rv;
+    ap_pod_t *new_pod;
 
-    *pod = apr_palloc(p, sizeof(**pod));
-    rv = apr_file_pipe_create(&((*pod)->pod_in), &((*pod)->pod_out), p);
+    new_pod = apr_pcalloc(p, sizeof(*new_pod));
+    rv = apr_file_pipe_create(&(new_pod->pod_in), &(new_pod->pod_out), p);
     if (rv != APR_SUCCESS) {
         return rv;
     }
+    *pod = new_pod;
 /*
     apr_file_pipe_timeout_set((*pod)->pod_in, 0);
 */
@@ -68,18 +70,12 @@ AP_DECLARE(int) ap_mpm_pod_check(ap_pod_t * pod)
 
 AP_DECLARE(apr_status_t) ap_mpm_pod_close(ap_pod_t * pod)
 {
-    apr_status_t rv;
+    apr_status_t rv_out;
+    apr_status_t rv_in;
 
-    rv = apr_file_close(pod->pod_out);
-    if (rv != APR_SUCCESS) {
-        return rv;
-    }
-
-    rv = apr_file_close(pod->pod_in);
-    if (rv != APR_SUCCESS) {
-        return rv;
-    }
-    return rv;
+    rv_out = apr_file_close(pod->pod_out);
+    rv_in = apr_file_close(pod->pod_in);
+    return rv_out != APR_SUCCESS ? rv_out : rv_in;
 }
 
 static apr_status_t pod_signal_internal(ap_pod_t * pod, int graceful)

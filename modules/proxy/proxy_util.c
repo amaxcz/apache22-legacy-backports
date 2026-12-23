@@ -1603,7 +1603,7 @@ PROXY_DECLARE(const char *) ap_proxy_add_worker(proxy_worker **worker,
     ap_str_tolower(uri.scheme);
     *worker = apr_array_push(conf->workers);
     memset(*worker, 0, sizeof(proxy_worker));
-    (*worker)->name = apr_uri_unparse(p, &uri, APR_URI_UNP_REVEALPASSWORD);
+    (*worker)->name = apr_uri_unparse(p, &uri, APR_URI_UNP_OMITPASSWORD);
     (*worker)->scheme = uri.scheme;
     (*worker)->hostname = uri.hostname;
     (*worker)->port = uri.port;
@@ -2107,10 +2107,11 @@ PROXY_DECLARE(apr_status_t) ap_proxy_initialize_worker(proxy_worker *worker, ser
                                 worker->hmax, worker->ttl,
                                 connection_constructor, connection_destructor,
                                 worker, worker->cp->pool);
-
-        apr_pool_cleanup_register(worker->cp->pool, (void *)worker,
-                                  conn_pool_cleanup,
-                                  apr_pool_cleanup_null);
+        if (rv == APR_SUCCESS) {
+            apr_pool_cleanup_register(worker->cp->pool, (void *)worker,
+                                      conn_pool_cleanup,
+                                      apr_pool_cleanup_null);
+        }
 
         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
             "proxy: initialized worker %d in child %" APR_PID_T_FMT " for (%s) min=%d max=%d smax=%d",

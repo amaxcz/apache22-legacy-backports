@@ -2312,7 +2312,7 @@ static int util_ldap_post_config(apr_pool_t *p, apr_pool_t *plog,
     }
 
     apr_pool_cleanup_register(p, s, util_ldap_cleanup_module,
-                              util_ldap_cleanup_module);
+                              apr_pool_cleanup_null);
 
     /*
      * Initialize SSL support, and log the result for the benefit of the admin.
