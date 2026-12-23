@@ -364,8 +364,10 @@ int main (int argc, const char * const argv[])
             }
             else if (nLogFDprev) {
                 apr_file_close(nLogFDprev);
+                nLogFDprev = NULL;
                 if (pfile_prev) {
                     apr_pool_destroy(pfile_prev);
+                    pfile_prev = NULL;
                 }
             }
             nMessCount = 0;

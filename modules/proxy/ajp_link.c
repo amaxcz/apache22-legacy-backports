@@ -23,9 +23,9 @@ apr_status_t ajp_ilink_send(apr_socket_t *sock, ajp_msg_t *msg)
     apr_status_t status;
     apr_size_t   length;
 
-    if (sock == NULL) {
+    if (sock == NULL || msg == NULL) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
-                      "ajp_ilink_send(): NULL socket provided");
+                      "ajp_ilink_send(): NULL socket or message provided");
         return AJP_EINVAL;
     }
 

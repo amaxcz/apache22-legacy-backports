@@ -155,7 +155,7 @@ static apr_status_t copy_brigade_range(apr_bucket_brigade *bb,
                 off_last += start64 - off_first;
                 copy = out_first;
             }
-            if (end64 - off_last != (apr_uint64_t)e->length) {
+            if (end64 + 1 - off_last != (apr_uint64_t)copy->length) {
                 rv = apr_bucket_split(copy, (apr_size_t)(end64 + 1 - off_last));
                 if (rv != APR_SUCCESS) {
                     apr_brigade_cleanup(bbout);

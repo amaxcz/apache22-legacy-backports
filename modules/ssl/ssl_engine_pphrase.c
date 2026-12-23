@@ -442,10 +442,12 @@ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
 #endif
                     && passphrase_entered
                     && nPassPhraseRetry < BUILTIN_DIALOG_RETRIES ) {
-                    apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
-                            "(%d more retr%s permitted).\n",
-                            (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry),
-                            (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry) == 1 ? "y" : "ies");
+                    if (writetty) {
+                        apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
+                                "(%d more retr%s permitted).\n",
+                                (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry),
+                                (BUILTIN_DIALOG_RETRIES-nPassPhraseRetry) == 1 ? "y" : "ies");
+                    }
                     nPassPhraseRetry++;
                     if (nPassPhraseRetry > BUILTIN_DIALOG_BACKOFF)
                         apr_sleep((nPassPhraseRetry-BUILTIN_DIALOG_BACKOFF)

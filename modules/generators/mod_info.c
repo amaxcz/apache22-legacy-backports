@@ -341,7 +341,7 @@ static const char *find_more_info(server_rec * s, const char *module_name)
 static int show_server_settings(request_rec * r)
 {
     server_rec *serv = r->server;
-    int max_daemons, forked, threaded;
+    int max_daemons = 0, forked = 0, threaded = 0;
 
     ap_rputs("<h2><a name=\"server\">Server Settings</a></h2>", r);
     ap_rprintf(r,

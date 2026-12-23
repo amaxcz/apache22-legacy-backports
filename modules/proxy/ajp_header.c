@@ -246,6 +246,11 @@ static apr_status_t ajp_marshal_into_msgb(ajp_msg_t *msg,
 
     ajp_msg_reset(msg);
 
+    if (num_headers > 0xFFFF) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
+               "ajp_marshal_into_msgb: too many request headers");
+        return AJP_EOVERFLOW;
+    }
     if (ajp_msg_append_uint8(msg, CMD_AJP13_FORWARD_REQUEST)     ||
         ajp_msg_append_uint8(msg, method)                        ||
         ajp_msg_append_string(msg, r->protocol)                  ||

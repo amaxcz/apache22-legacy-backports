@@ -1178,6 +1178,10 @@ AP_DECLARE(piped_log *) ap_open_piped_log(apr_pool_t *p,
 {
     apr_cmdtype_e cmdtype = APR_SHELLCMD_ENV;
 
+    if (!program) {
+        return NULL;
+    }
+
     /* In 2.4 favor PROGRAM_ENV, accept "||prog" syntax for compatibility
      * and "|$cmd" to override the default.
      * Any 2.2 backport would continue to favor SHELLCMD_ENV so there 

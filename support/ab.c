@@ -1336,6 +1336,7 @@ static void start_connect(struct connection * c)
             }
 #endif
             apr_socket_close(c->aprsock);
+        c->aprsock = NULL;
             err_conn++;
             if (bad++ > 10) {
                 fprintf(stderr,
@@ -1410,6 +1411,7 @@ static void close_connection(struct connection * c)
         }
 #endif
         apr_socket_close(c->aprsock);
+        c->aprsock = NULL;
     }
     c->state = STATE_UNCONNECTED;
 #ifdef USE_SSL
@@ -1561,6 +1563,7 @@ static int read_connection(struct connection * c)
                 }
 #endif
                 apr_socket_close(c->aprsock);
+        c->aprsock = NULL;
                 err_response++;
                 if (bad++ > 10) {
                     err("\nTest aborted after 10 failures\n\n");
@@ -1950,6 +1953,7 @@ static void test(void)
                 }
 #endif
                 apr_socket_close(c->aprsock);
+        c->aprsock = NULL;
                 c->state = STATE_UNCONNECTED;
                 bad++;
                 err_except++;
@@ -1971,6 +1975,7 @@ static void test(void)
                         }
 #endif
                         apr_socket_close(c->aprsock);
+        c->aprsock = NULL;
                         err_conn++;
                         if (bad++ > 10) {
                             fprintf(stderr,

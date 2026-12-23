@@ -88,12 +88,22 @@ static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node, const char **erro
         case op_EQ: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (strcmp(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) == 0);
+            const char *w1 = ssl_expr_eval_word(r, e1, error);
+            const char *w2 = ssl_expr_eval_word(r, e2, error);
+            if (*error || !w1 || !w2) {
+                return FALSE;
+            }
+            return (strcmp(w1, w2) == 0);
         }
         case op_NE: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
             ssl_expr *e2 = (ssl_expr *)node->node_arg2;
-            return (strcmp(ssl_expr_eval_word(r, e1, error), ssl_expr_eval_word(r, e2, error)) != 0);
+            const char *w1 = ssl_expr_eval_word(r, e1, error);
+            const char *w2 = ssl_expr_eval_word(r, e2, error);
+            if (*error || !w1 || !w2) {
+                return FALSE;
+            }
+            return (strcmp(w1, w2) != 0);
         }
         case op_LT: {
             ssl_expr *e1 = (ssl_expr *)node->node_arg1;
@@ -135,7 +145,11 @@ static BOOL ssl_expr_eval_comp(request_rec *r, ssl_expr *node, const char **erro
                     break;
                 }
 
-                if (strcmp(w1, ssl_expr_eval_word(r, e3, error)) == 0) {
+                const char *w2 = ssl_expr_eval_word(r, e3, error);
+                if (*error || !w1 || !w2) {
+                    return FALSE;
+                }
+                if (strcmp(w1, w2) == 0) {
                     found = TRUE;
                     break;
                 }

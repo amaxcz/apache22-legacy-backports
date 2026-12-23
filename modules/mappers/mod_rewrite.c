@@ -1955,6 +1955,9 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
                         ap_destroy_sub_req(rr);
                     }
 
+                    if (!result) {
+                        result = "";
+                    }
                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
                                 "-> val=%s", path, var+5, result));
 
@@ -1997,6 +2000,9 @@ static char *lookup_variable(char *var, rewrite_ctx *ctx)
                         ap_destroy_sub_req(rr);
                     }
 
+                    if (!result) {
+                        result = "";
+                    }
                     rewritelog((r, 5, ctx->perdir, "lookahead: path=%s var=%s "
                                 "-> val=%s", path, var+5, result));
 
@@ -4698,7 +4704,7 @@ static int hook_uri2file(request_rec *r)
         return DECLINED;
     }
 
-    if ((r->unparsed_uri[0] == '*' && r->unparsed_uri[1] == '\0')
+    if ((r->unparsed_uri && r->unparsed_uri[0] == '*' && r->unparsed_uri[1] == '\0')
         || !r->uri || r->uri[0] != '/') {
         return DECLINED;
     }

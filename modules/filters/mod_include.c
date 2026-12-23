@@ -903,7 +903,7 @@ static char *ap_ssi_parse_string(include_ctx_t *ctx, const char *in, char *out,
     else {
         const char *ep;
 
-        if (length && outlen > length) {
+        if (length && outlen >= length) {
             outlen = length - 1;
         }
 

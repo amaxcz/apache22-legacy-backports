@@ -96,7 +96,7 @@ cleanup:
     if (rc != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
                "ajp_handle_cping_cpong: apr_socket_timeout_set failed");
-        return rc;
+        return rv != APR_SUCCESS ? rv : rc;
     }
 
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, r->server,
