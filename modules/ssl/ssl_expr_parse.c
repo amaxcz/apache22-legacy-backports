@@ -359,21 +359,8 @@ union yyalloc
    not overlap.  */
 # ifndef YYCOPY
 #  if defined __GNUC__ && 1 < __GNUC__
-#   if __GNUC__ >= 10
-#    pragma GCC diagnostic push
-#    pragma GCC diagnostic ignored "-Wanalyzer-use-of-uninitialized-value"
-#   endif
-static inline void
-yycopy_bytes (void *to, const void *from, YYSIZE_T nbytes)
-{
-  if (to && from && nbytes > 0)
-    __builtin_memcpy (to, from, nbytes);
-}
-#   if __GNUC__ >= 10
-#    pragma GCC diagnostic pop
-#   endif
 #   define YYCOPY(To, From, Count) \
-      yycopy_bytes ((To), (From), (Count) * sizeof (*(From)))
+      __builtin_memcpy (To, From, (Count) * sizeof (*(From)))
 #  else
 #   define YYCOPY(To, From, Count)		\
       do					\
@@ -391,13 +378,17 @@ yycopy_bytes (void *to, const void *from, YYSIZE_T nbytes)
    elements in the stack, and YYPTR gives the new location of the
    stack.  Advance YYPTR to a properly aligned location for the next
    stack.  */
-# define YYSTACK_RELOCATE(Stack)					\
+# define YYSTACK_RELOCATE(Stack, InitStack)				\
     do									\
       {									\
 	YYSIZE_T yynewbytes;						\
-	YYCOPY (&yyptr->Stack, Stack, yysize);				\
-	Stack = &yyptr->Stack;						\
-	yynewbytes = yystacksize * sizeof (*Stack) + YYSTACK_GAP_MAXIMUM; \
+	if ((Stack) == (InitStack))					\
+	  __builtin_memcpy (&yyptr->Stack, (InitStack),			\
+			    sizeof (InitStack));			\
+	else								\
+	  YYCOPY (&yyptr->Stack, (Stack), yysize);			\
+	(Stack) = &yyptr->Stack;					\
+	yynewbytes = yystacksize * sizeof (*(Stack)) + YYSTACK_GAP_MAXIMUM; \
 	yyptr += yynewbytes / sizeof (*yyptr);				\
       }									\
     while (YYID (0))
@@ -1215,12 +1206,12 @@ int yynerrs;
      to reallocate them elsewhere.  */
 
   /* The state stack.  */
-  yytype_int16 yyssa[YYINITDEPTH];
+  yytype_int16 yyssa[YYINITDEPTH] = { 0 };
   yytype_int16 *yyss = yyssa;
   yytype_int16 *yyssp;
 
   /* The semantic value stack.  */
-  YYSTYPE yyvsa[YYINITDEPTH];
+  YYSTYPE yyvsa[YYINITDEPTH] = { 0 };
   YYSTYPE *yyvs = yyvsa;
   YYSTYPE *yyvsp;
 
@@ -1299,20 +1290,25 @@ int yynerrs;
       goto yyexhaustedlab;
 # else
       /* Extend the stack our own way.  */
-      if (YYMAXDEPTH <= yystacksize)
+      if (YYMAXDEPTH <= yystacksize || yysize > yystacksize)
 	goto yyexhaustedlab;
-      yystacksize *= 2;
-      if (YYMAXDEPTH < yystacksize)
-	yystacksize = YYMAXDEPTH;
-
       {
+	YYSIZE_T yyoldsize = yystacksize;
 	yytype_int16 *yyss1 = yyss;
-	union yyalloc *yyptr =
-	  (union yyalloc *) YYSTACK_ALLOC (YYSTACK_BYTES (yystacksize));
-	if (! yyptr)
-	  goto yyexhaustedlab;
-	YYSTACK_RELOCATE (yyss);
-	YYSTACK_RELOCATE (yyvs);
+	union yyalloc *yyptr;
+
+	yystacksize *= 2;
+	if (YYMAXDEPTH < yystacksize)
+	  yystacksize = YYMAXDEPTH;
+
+	yyptr = (union yyalloc *) calloc (1, YYSTACK_BYTES (yystacksize));
+	if (! yyptr || yysize > yyoldsize)
+	  {
+	    YYSTACK_FREE (yyptr);
+	    goto yyexhaustedlab;
+	  }
+	YYSTACK_RELOCATE (yyss, yyssa);
+	YYSTACK_RELOCATE (yyvs, yyvsa);
 
 #  undef YYSTACK_RELOCATE
 	if (yyss1 != yyssa)
@@ -1429,14 +1425,20 @@ yyreduce:
      users should not rely upon it.  Assigning to YYVAL
      unconditionally makes the parser a bit smaller, and it avoids a
      GCC warning that YYVAL may be used uninitialized.  */
-  yyval = yyvsp[1-yylen];
+#define YY_NEED(N) \
+  do { \
+    if (yyvsp < yyvs + (N) || yyssp < yyss + (N)) \
+      goto yyabortlab; \
+  } while (YYID (0))
+
+  yyval.exVal = NULL;
 
 
   YY_REDUCE_PRINT (yyn);
   switch (yyn)
     {
         case 2:
-
+    YY_NEED (1);
     { info->expr = (yyvsp[(1) - (1)].exVal); ;}
     break;
 
@@ -1451,117 +1453,117 @@ yyreduce:
     break;
 
   case 5:
-
+    YY_NEED (2);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_Not,   (yyvsp[(2) - (2)].exVal),   NULL); ;}
     break;
 
   case 6:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_Or,    (yyvsp[(1) - (3)].exVal),   (yyvsp[(3) - (3)].exVal));   ;}
     break;
 
   case 7:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_And,   (yyvsp[(1) - (3)].exVal),   (yyvsp[(3) - (3)].exVal));   ;}
     break;
 
   case 8:
-
+    YY_NEED (1);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_Comp,  (yyvsp[(1) - (1)].exVal),   NULL); ;}
     break;
 
   case 9:
-
+    YY_NEED (3);
     { (yyval.exVal) = (yyvsp[(2) - (3)].exVal); ;}
     break;
 
   case 10:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_EQ,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 11:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_NE,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 12:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_LT,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 13:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_LE,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 14:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_GT,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 15:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_GE,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 16:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_IN,  (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 17:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_REG, (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 18:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_NRE, (yyvsp[(1) - (3)].exVal), (yyvsp[(3) - (3)].exVal)); ;}
     break;
 
   case 19:
-
+    YY_NEED (4);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_OidListElement, (yyvsp[(3) - (4)].exVal), NULL); ;}
     break;
 
   case 20:
-
+    YY_NEED (3);
     { (yyval.exVal) = (yyvsp[(2) - (3)].exVal) ; ;}
     break;
 
   case 21:
-
+    YY_NEED (1);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_ListElement, (yyvsp[(1) - (1)].exVal), NULL); ;}
     break;
 
   case 22:
-
+    YY_NEED (3);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_ListElement, (yyvsp[(3) - (3)].exVal), (yyvsp[(1) - (3)].exVal));   ;}
     break;
 
   case 23:
-
+    YY_NEED (1);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_Digit,  (yyvsp[(1) - (1)].cpVal), NULL); ;}
     break;
 
   case 24:
-
+    YY_NEED (1);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_String, (yyvsp[(1) - (1)].cpVal), NULL); ;}
     break;
 
   case 25:
-
+    YY_NEED (4);
     { (yyval.exVal) = ssl_expr_make(info->pool, op_Var,    (yyvsp[(3) - (4)].cpVal), NULL); ;}
     break;
 
   case 26:
-
+    YY_NEED (1);
     { (yyval.exVal) = (yyvsp[(1) - (1)].exVal); ;}
     break;
 
   case 27:
-
+    YY_NEED (1);
     {
                 ap_regex_t *regex;
                 if ((regex = ap_pregcomp(info->pool, (yyvsp[(1) - (1)].cpVal),
@@ -1574,7 +1576,7 @@ yyreduce:
     break;
 
   case 28:
-
+    YY_NEED (1);
     {
                 ap_regex_t *regex;
                 if ((regex = ap_pregcomp(info->pool, (yyvsp[(1) - (1)].cpVal),
@@ -1587,7 +1589,7 @@ yyreduce:
     break;
 
   case 29:
-
+    YY_NEED (4);
     {
                ssl_expr *args = ssl_expr_make(info->pool, op_ListElement, (yyvsp[(3) - (4)].cpVal), NULL);
                (yyval.exVal) = ssl_expr_make(info->pool, op_Func, "file", args);
