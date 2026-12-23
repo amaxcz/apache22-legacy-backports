@@ -572,14 +572,17 @@ static void *merge_core_server_configs(apr_pool_t *p, void *basev, void *virtv)
                            ? virt->merge_trailers
                            : base->merge_trailers;
 
-    if (virt->http09_enable != AP_HTTP09_UNSET)
-        conf->http09_enable = virt->http09_enable;
+    conf->http09_enable = (virt->http09_enable != AP_HTTP09_UNSET)
+                          ? virt->http09_enable
+                          : base->http09_enable;
 
-    if (virt->http_conformance != AP_HTTP_CONFORMANCE_UNSET)
-        conf->http_conformance = virt->http_conformance;
+    conf->http_conformance = (virt->http_conformance != AP_HTTP_CONFORMANCE_UNSET)
+                             ? virt->http_conformance
+                             : base->http_conformance;
 
-    if (virt->http_methods != AP_HTTP_METHODS_UNSET)
-        conf->http_methods = virt->http_methods;
+    conf->http_methods = (virt->http_methods != AP_HTTP_METHODS_UNSET)
+                         ? virt->http_methods
+                         : base->http_methods;
 
     AP_CORE_MERGE_FLAG(merge_slashes, conf, base, virt);
 

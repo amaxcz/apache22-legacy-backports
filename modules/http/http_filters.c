@@ -1890,12 +1890,13 @@ apr_status_t ap_http_outerror_filter(ap_filter_t *f,
      */
     if (ctx->seen_eoc) {
         for (e = APR_BRIGADE_FIRST(b);
-             e != APR_BRIGADE_SENTINEL(b);
-             e = APR_BUCKET_NEXT(e))
+             e != APR_BRIGADE_SENTINEL(b); )
         {
+            apr_bucket *next = APR_BUCKET_NEXT(e);
             if (!APR_BUCKET_IS_METADATA(e)) {
-                APR_BUCKET_REMOVE(e);
+                apr_bucket_delete(e);
             }
+            e = next;
         }
     }
 

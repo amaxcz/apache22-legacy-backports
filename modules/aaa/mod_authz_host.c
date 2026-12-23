@@ -209,7 +209,8 @@ static int find_allowdeny(request_rec *r, apr_array_header_t *a, int method)
 {
 
     allowdeny *ap = (allowdeny *) a->elts;
-    apr_int64_t mmask = (AP_METHOD_BIT << method);
+    apr_int64_t mmask = (method >= 0 && method < 64)
+                        ? (apr_int64_t)(APR_UINT64_C(1) << method) : 0;
     int i;
     int gothost = 0;
     const char *remotehost = NULL;

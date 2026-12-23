@@ -1767,7 +1767,7 @@ static void output_directories(struct ent **ar, int n,
             }
             else {
                 nwidth = strlen(t2);
-                if (nwidth > name_width) {
+                if (name_width >= 4 && nwidth > name_width) {
                   memcpy(name_scratch, t2, name_width - 3);
                   name_scratch[name_width - 3] = '.';
                   name_scratch[name_width - 2] = '.';
@@ -1857,7 +1857,7 @@ static void output_directories(struct ent **ar, int n,
                 }
             }
             nwidth = strlen(t2);
-            if (nwidth > name_width) {
+            if (name_width >= 4 && nwidth > name_width) {
                 memcpy(name_scratch, t2, name_width - 3);
                 name_scratch[name_width - 3] = '.';
                 name_scratch[name_width - 2] = '.';

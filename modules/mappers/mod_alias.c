@@ -379,18 +379,12 @@ static char *try_alias_list(request_rec *r, apr_array_header_t *aliases,
                             *status = HTTP_INTERNAL_SERVER_ERROR;
                             return NULL;
                         }
-                        /* Do not escape the query string or fragment. */
+                        /* Escape only the path; keep authority, query, and fragment intact. */
+                        if (uri.path) {
+                            uri.path = ap_escape_uri(r->pool, uri.path);
+                        }
                         found = apr_uri_unparse(r->pool, &uri,
-                                                APR_URI_UNP_OMITQUERY);
-                        found = ap_escape_uri(r->pool, found);
-                        if (uri.query) {
-                            found = apr_pstrcat(r->pool, found, "?",
-                                                uri.query, NULL);
-                        }
-                        if (uri.fragment) {
-                            found = apr_pstrcat(r->pool, found, "#",
-                                                uri.fragment, NULL);
-                        }
+                                                APR_URI_UNP_REVEALPASSWORD);
                     }
                 }
                 else {

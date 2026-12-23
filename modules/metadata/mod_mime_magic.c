@@ -1938,23 +1938,64 @@ static int mconvert(request_rec *r, union VALUETYPE *p, struct magic *m)
 }
 
 
-static int magic_offset_valid(long offset, apr_size_t nbytes)
+static apr_size_t magic_type_width(int type)
 {
-    apr_size_t width = sizeof(union VALUETYPE);
+    switch (type) {
+    case BYTE:
+        return sizeof(unsigned char);
+    case SHORT:
+        return sizeof(short);
+    case BESHORT:
+    case LESHORT:
+        return 2;
+    case LONG:
+    case DATE:
+        return sizeof(long);
+    case BELONG:
+    case LELONG:
+    case BEDATE:
+    case LEDATE:
+        return 4;
+    case STRING:
+        return 1;
+    default:
+        return sizeof(union VALUETYPE);
+    }
+}
 
-    return offset >= 0 && width <= nbytes &&
-           (apr_size_t)offset <= nbytes - width;
+static int magic_copy_value(union VALUETYPE *p, const unsigned char *s,
+                            long offset, apr_size_t nbytes, apr_size_t min_width)
+{
+    apr_size_t avail;
+
+    if (offset < 0 || (apr_size_t)offset >= nbytes)
+        return 0;
+
+    avail = nbytes - (apr_size_t)offset;
+    if (avail < min_width)
+        return 0;
+
+    memset(p, 0, sizeof(*p));
+    memcpy(p, s + offset,
+           avail < sizeof(union VALUETYPE) ? avail : sizeof(union VALUETYPE));
+    return 1;
 }
 
 static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
                 struct magic *m, apr_size_t nbytes)
 {
     long offset = m->offset;
+    apr_size_t min_width = magic_type_width(m->type);
+    apr_size_t first_width = min_width;
 
-    if (!magic_offset_valid(offset, nbytes))
+    if (m->flag & INDIR) {
+        apr_size_t in_width = magic_type_width(m->in.type);
+        if (in_width > first_width)
+            first_width = in_width;
+    }
+
+    if (!magic_copy_value(p, s, offset, nbytes, first_width))
         return 0;
-
-    memcpy(p, s + offset, sizeof(union VALUETYPE));
 
     if (!mconvert(r, p, m))
         return 0;
@@ -1981,10 +2022,8 @@ static int mget(request_rec *r, union VALUETYPE *p, unsigned char *s,
             (m->in.offset < 0 && offset < LONG_MIN - m->in.offset))
             return 0;
         offset += m->in.offset;
-        if (!magic_offset_valid(offset, nbytes))
+        if (!magic_copy_value(p, s, offset, nbytes, min_width))
             return 0;
-
-        memcpy(p, s + offset, sizeof(union VALUETYPE));
 
         if (!mconvert(r, p, m))
             return 0;
