@@ -56,6 +56,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Zero-initialized the `mod_ssl` expression parser state stack and added a `NULL` buffer guard in the expression scanner.
 - Annotated `ssl_pphrase_die()` as `noreturn`, zero-initialized `mod_imagemap` coordinate arrays, and added remaining `NULL` guards in `mod_mem_cache`, `mod_substitute`, `mod_ssl` DBM cache setup, and HTTP response header checking.
 - Added an unreachable `exit(1)` after `ssl_die()` in `ssl_pphrase_die()` and checked HTTP response header value pointers before entering the validation loop.
+- Added a `default` error exit in gzip header parsing (`mod_deflate`), guarded empty buffers in SSI argument parsing (`mod_include`), and saved the original header value pointer before rewriting folded headers (`http_filters`).
 
 ## 2026-12-22
 
