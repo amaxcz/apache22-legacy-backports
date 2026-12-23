@@ -230,7 +230,11 @@ Additional diagnostic and profiling builds (each running the same complete Apach
 - GCC ASan/UBSan at `-O0` and `-O2`, using `prefork`;
 - GCC Valgrind Memcheck at `-O0`, using `prefork`;
 - Valgrind Massif and Heaptrack memory profiling, each using `prefork`;
-- full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using `prefork`.
+- full-stack Clang ASan/UBSan with LeakSanitizer and use-after-scope checks, instrumenting Apache, APR with pool debugging, APR-util, Expat, PCRE, zlib, and OpenSSL, using `prefork`;
+- full-stack Clang MSan (MemorySanitizer with origin tracking and OpenSSL `no-asm`), opt-in via workflow input, using `prefork`;
+- report-only static analysis (`gcc -fanalyzer` and Clang `scan-build`) on the Apache build, retaining the raw logs and HTML reports as workflow artifacts.
+
+Running modern GCC/Clang static analyzers and sanitizers on Ubuntu 26.04 is a deliberate safeguard for the legacy production builds: Debian Wheezy (GCC 4.7) and Ubuntu Precise (GCC 4.6) do not detect or warn on many uninitialized reads, missing error checks, or subtle undefined-behavior paths. Finding and fixing those issues with newer compilers makes the code compiled by the older production toolchains substantially safer and more predictable.
 
 The Wheezy and Precise workflows also test the actual production packages. After installing each package set in its target chroot, the workflow runs the same complete pinned Apache-Test suite against that installed prefork binary, with the target distribution's Perl and test modules and without sanitizer instrumentation. Separate package checks cover ABI, ELF, all-MPM configuration, live HTTP, shared-`mod_ssl` TLS, graceful restart, worker recycling, and effective UID/GID for both `AssignUserID nobody:nogroup` and `AssignUserID www-data:www-data` under packaged ITK. Each package suite has its own retained log artifact.
 
