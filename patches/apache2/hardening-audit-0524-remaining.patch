@@ -1,0 +1,291 @@
+diff --git a/modules/cache/mod_file_cache.c b/modules/cache/mod_file_cache.c
+index 05d19c8..6bfe236 100644
+--- a/modules/cache/mod_file_cache.c
++++ b/modules/cache/mod_file_cache.c
+@@ -157,8 +157,11 @@ static void cache_the_file(cmd_parms *cmd, const char *filename, int mmap)
+         return;
+     }
+ 
+-    rc = apr_file_open(&fd, fspec, APR_READ | APR_BINARY | APR_XTHREAD,
+-                       APR_OS_DEFAULT, cmd->pool);
++    rc = apr_file_open(&fd, fspec, APR_READ | APR_BINARY | APR_XTHREAD
++#if APR_HAS_SENDFILE
++                       | (!mmap ? APR_SENDFILE_ENABLED : 0)
++#endif
++                       , APR_OS_DEFAULT, cmd->pool);
+     if (rc != APR_SUCCESS) {
+         ap_log_error(APLOG_MARK, APLOG_WARNING, rc, cmd->server,
+                      "mod_file_cache: unable to open(%s, O_RDONLY), skipping", fspec);
+diff --git a/modules/dav/main/props.c b/modules/dav/main/props.c
+index ffe88c2..f9407b7 100644
+--- a/modules/dav/main/props.c
++++ b/modules/dav/main/props.c
+@@ -725,13 +725,13 @@ DAV_DECLARE(dav_get_props_result) dav_get_props(dav_propdb *propdb,
+     apr_text_header hdr_ns = { 0 };
+     int have_good = 0;
+     dav_get_props_result result = { 0 };
++    char *marks_liveprop;
++    dav_xmlns_info *xi;
++    int xi_filled = 0;
+ 
+     if (!elem) {
+         return result;
+     }
+-    char *marks_liveprop;
+-    dav_xmlns_info *xi;
+-    int xi_filled = 0;
+ 
+     /* ### NOTE: we should pass in TWO buffers -- one for keys, one for
+        the marks */
+diff --git a/modules/filters/mod_charset_lite.c b/modules/filters/mod_charset_lite.c
+index 344ebfc..cb0b1c4 100644
+--- a/modules/filters/mod_charset_lite.c
++++ b/modules/filters/mod_charset_lite.c
+@@ -917,6 +917,14 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
+             }
+             if (APR_BUCKET_IS_METADATA(dptr)) {
+                 apr_bucket *metadata_bucket;
++                if (space_avail < sizeof(tmp)) {
++                    rv = send_downstream(f, tmp, sizeof(tmp) - space_avail);
++                    space_avail = sizeof(tmp);
++                    if (rv != APR_SUCCESS) {
++                        done = 1;
++                        break;
++                    }
++                }
+                 metadata_bucket = dptr;
+                 dptr = APR_BUCKET_NEXT(dptr);
+                 APR_BUCKET_REMOVE(metadata_bucket);
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index 1fab64c..89468ec 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -1056,20 +1056,28 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
+         return ap_get_brigade(f->next, bb, mode, block, readbytes);
+     }
+ 
+-    rv = ap_get_brigade(f->next, bb, mode, block, readbytes);
+-    if (rv != APR_SUCCESS) {
+-        return rv;
+-    }
++    do {
++        rv = ap_get_brigade(f->next, bb, mode, block, readbytes);
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
++        if (APR_BRIGADE_EMPTY(bb)) {
++            return block == APR_BLOCK_READ ? APR_EAGAIN : APR_SUCCESS;
++        }
+ 
+-    rv = ef_unified_filter(f, bb);
+-    if (rv != APR_SUCCESS && rv != AP_FILTER_ERROR &&
+-        ctx->dc->onfail == 1) {
+-        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
+-                      "ef_unified_filter() failed; removing input filter");
+-        ap_remove_input_filter(f);
+-        return ap_get_brigade(f->next, bb, mode, block, readbytes);
+-    }
+-    return rv;
++        rv = ef_unified_filter(f, bb);
++        if (rv != APR_SUCCESS && rv != AP_FILTER_ERROR &&
++            ctx->dc->onfail == 1) {
++            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
++                          "ef_unified_filter() failed; removing input filter");
++            ap_remove_input_filter(f);
++            return ap_get_brigade(f->next, bb, mode, block, readbytes);
++        }
++        if (rv != APR_SUCCESS) {
++            return rv;
++        }
++    } while (block == APR_BLOCK_READ && APR_BRIGADE_EMPTY(bb));
++    return APR_SUCCESS;
+ }
+ 
+ module AP_MODULE_DECLARE_DATA ext_filter_module =
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index f85323a..7fac853 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -1859,14 +1859,9 @@ apr_status_t ap_http_outerror_filter(ap_filter_t *f,
+          e = APR_BUCKET_NEXT(e))
+     {
+         if (AP_BUCKET_IS_ERROR(e)) {
+-            /*
+-             * Start of error handling state tree. Just one condition
+-             * right now :)
+-             */
+-            if (((ap_bucket_error *)(e->data))->status == HTTP_BAD_GATEWAY) {
+-                /* stream aborted and we have not ended it yet */
+-                r->connection->keepalive = AP_CONN_CLOSE;
+-            }
++            /* Close the connection on any post-header error bucket so the
++             * client cannot mistake an aborted chunked stream for complete. */
++            r->connection->keepalive = AP_CONN_CLOSE;
+             continue;
+         }
+         /* Detect EOC buckets and memorize this in the context. */
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 0721254..e31f109 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -1351,13 +1351,18 @@ static apr_status_t rewrite_map_discard_line(apr_file_t *fpout, char current)
+ {
+     apr_status_t rv;
+     apr_size_t nbytes;
++    apr_size_t discarded = 0;
+ 
+     while (current != '\n') {
++        if (discarded >= REWRITE_PRG_MAP_MAX_OUTPUT) {
++            return APR_ENOSPC;
++        }
+         nbytes = 1;
+         rv = apr_file_read(fpout, &current, &nbytes);
+         if (rv != APR_SUCCESS || nbytes != 1) {
+             return rv == APR_SUCCESS ? APR_EOF : rv;
+         }
++        discarded++;
+     }
+ 
+     return APR_SUCCESS;
+diff --git a/modules/proxy/proxy_util.c b/modules/proxy/proxy_util.c
+index 2457748..860fcae 100644
+--- a/modules/proxy/proxy_util.c
++++ b/modules/proxy/proxy_util.c
+@@ -2552,35 +2552,41 @@ static apr_status_t send_http_connect(proxy_conn_rec *backend,
+     /* Size the complete request first so a long Host/Auth header cannot be
+      * silently truncated into a malformed CONNECT request. */
+     if (forward->proxy_auth != NULL) {
++        int is_ipv6 = (strchr(forward->target_host, ':') != NULL);
+         request_len = apr_snprintf(NULL, 0,
+-                                   "CONNECT %s:%d HTTP/1.0" CRLF
++                                   "CONNECT %s%s%s:%d HTTP/1.0" CRLF
+                                    "Proxy-Authorization: %s" CRLF
+                                    "Proxy-agent: %s" CRLF CRLF,
+-                                   forward->target_host, forward->target_port,
++                                   is_ipv6 ? "[" : "", forward->target_host,
++                                   is_ipv6 ? "]" : "", forward->target_port,
+                                    forward->proxy_auth, ap_get_server_banner());
+         if (request_len < 0 || (apr_size_t)request_len >= sizeof(buffer)) {
+             return APR_ENOSPC;
+         }
+         written = apr_snprintf(buffer, sizeof(buffer),
+-                               "CONNECT %s:%d HTTP/1.0" CRLF
++                               "CONNECT %s%s%s:%d HTTP/1.0" CRLF
+                                "Proxy-Authorization: %s" CRLF
+                                "Proxy-agent: %s" CRLF CRLF,
+-                               forward->target_host, forward->target_port,
++                               is_ipv6 ? "[" : "", forward->target_host,
++                               is_ipv6 ? "]" : "", forward->target_port,
+                                forward->proxy_auth, ap_get_server_banner());
+     }
+     else {
++        int is_ipv6 = (strchr(forward->target_host, ':') != NULL);
+         request_len = apr_snprintf(NULL, 0,
+-                                   "CONNECT %s:%d HTTP/1.0" CRLF
++                                   "CONNECT %s%s%s:%d HTTP/1.0" CRLF
+                                    "Proxy-agent: %s" CRLF CRLF,
+-                                   forward->target_host, forward->target_port,
++                                   is_ipv6 ? "[" : "", forward->target_host,
++                                   is_ipv6 ? "]" : "", forward->target_port,
+                                    ap_get_server_banner());
+         if (request_len < 0 || (apr_size_t)request_len >= sizeof(buffer)) {
+             return APR_ENOSPC;
+         }
+         written = apr_snprintf(buffer, sizeof(buffer),
+-                               "CONNECT %s:%d HTTP/1.0" CRLF
++                               "CONNECT %s%s%s:%d HTTP/1.0" CRLF
+                                "Proxy-agent: %s" CRLF CRLF,
+-                               forward->target_host, forward->target_port,
++                               is_ipv6 ? "[" : "", forward->target_host,
++                               is_ipv6 ? "]" : "", forward->target_port,
+                                ap_get_server_banner());
+     }
+     if (written != request_len) {
+diff --git a/modules/ssl/ssl_util_ssl.c b/modules/ssl/ssl_util_ssl.c
+index 8e1ef79..aa52f01 100644
+--- a/modules/ssl/ssl_util_ssl.c
++++ b/modules/ssl/ssl_util_ssl.c
+@@ -585,7 +585,7 @@ char *SSL_SESSION_id2sz(unsigned char *id, int idlen,
+ 
+ /* sslc+OpenSSL compat */
+ 
+-int modssl_session_get_time(SSL_SESSION *session)
++long modssl_session_get_time(SSL_SESSION *session)
+ {
+ #ifdef OPENSSL_VERSION_NUMBER
+     return SSL_SESSION_get_time(session);
+diff --git a/modules/ssl/ssl_util_ssl.h b/modules/ssl/ssl_util_ssl.h
+index 15535eb..f23c438 100644
+--- a/modules/ssl/ssl_util_ssl.h
++++ b/modules/ssl/ssl_util_ssl.h
+@@ -96,7 +96,7 @@ int         SSL_CTX_use_certificate_chain(SSL_CTX *, char *, int, modssl_read_bi
+ char       *SSL_SESSION_id2sz(unsigned char *, int, char *, int);
+ 
+ /** util functions for OpenSSL+sslc compat */
+-int modssl_session_get_time(SSL_SESSION *session);
++long modssl_session_get_time(SSL_SESSION *session);
+ 
+ DH *modssl_dh_configure(const unsigned char *p, int plen,
+                         const unsigned char *g, int glen);
+diff --git a/os/unix/unixd.c b/os/unix/unixd.c
+index ec61042..0c0fb67 100644
+--- a/os/unix/unixd.c
++++ b/os/unix/unixd.c
+@@ -419,6 +419,9 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
+             limit->rlim_max = max;
+         }
+     }
++    if (limit->rlim_cur > limit->rlim_max) {
++        limit->rlim_cur = limit->rlim_max;
++    }
+ #else
+ 
+     ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,
+diff --git a/server/mpm/experimental/event/event.c b/server/mpm/experimental/event/event.c
+index 58666f4..2fea76f 100644
+--- a/server/mpm/experimental/event/event.c
++++ b/server/mpm/experimental/event/event.c
+@@ -1034,6 +1034,15 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
+                     signal_threads(ST_GRACEFUL);
+                     goto listener_shutdown;
+                 }
++                if (pt->status == 1) {
++                    apr_thread_mutex_unlock(timeout_mutex);
++                    if (ap_queue_info_set_idle(worker_queue_info, NULL) == APR_SUCCESS) {
++                        have_idle_worker = 0;
++                    }
++                    out_pfd++;
++                    num--;
++                    continue;
++                }
+                 switch (cs->state) {
+                 case CONN_STATE_CHECK_REQUEST_LINE_READABLE:
+                     cs->state = CONN_STATE_READ_REQUEST_LINE;
+diff --git a/server/mpm/prefork/prefork.c b/server/mpm/prefork/prefork.c
+index f7ccfe6..e09443a 100644
+--- a/server/mpm/prefork/prefork.c
++++ b/server/mpm/prefork/prefork.c
+@@ -683,6 +683,10 @@ static void child_main(int child_num_arg)
+         /* if we accept() something we don't want to die, so we have to
+          * defer the exit
+          */
++        if (die_now) {
++            SAFE_ACCEPT(accept_mutex_off());
++            clean_child_exit(0);
++        }
+         status = lr->accept_func(&csd, lr, ptrans);
+ 
+         SAFE_ACCEPT(accept_mutex_off());      /* unlock after "accept" */
+diff --git a/server/mpm/worker/worker.c b/server/mpm/worker/worker.c
+index 143f2cd..e2fd4b6 100644
+--- a/server/mpm/worker/worker.c
++++ b/server/mpm/worker/worker.c
+@@ -1895,7 +1895,7 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
+                 apr_proc_mutex_name(accept_mutex),
+                 apr_proc_mutex_defname());
+ #endif
+-    restart_pending = shutdown_pending = 0;
++    restart_pending = 0;
+     apr_atomic_xchg32(&mpm_state, AP_MPMQ_RUNNING);
+ 
+     server_main_loop(remaining_children_to_start);

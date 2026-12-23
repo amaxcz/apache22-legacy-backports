@@ -31,6 +31,11 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Initialized SSL mutex child-init failure state before use, preventing silent failures in session-cache locking.
 - Zero-initialized worker status buffers before copying them to the shared scoreboard and fixed cache-lock cleanup ordering to avoid a self-deadlock on error paths.
 - Fixed `CacheLockMaxAge` integer validation, `RewriteLog` timezone formatting, `htpasswd -n` trailing newlines, and `htcacheclean` error-logging guards in daemon mode.
+- Closed connections cleanly on any post-header error bucket so clients cannot mistake aborted chunked responses for complete ones.
+- Fixed blocking input reads in `mod_ext_filter` so buffered external filters do not truncate proxied request bodies.
+- Enabled sendfile for `CacheFile` handles in `mod_file_cache` to avoid concurrent file-offset races under emulated sendfile.
+- Fixed duplicate poll-event handling in the `event` MPM, graceful-stop exit checks in `prefork`, and preserved pending shutdown signals across restarts in `worker`.
+- Bounded `RewriteMap prg:` discard loops while holding `RewriteLock`, flushed buffered data before metadata in `mod_charset_lite`, widened SSL session timestamp handling beyond 2038, bracketed IPv6 literals in proxy `CONNECT` requests, and clamped `RLimit*` soft limits to the hard limit.
 - Added report-only static analysis (`gcc -fanalyzer` and Clang `scan-build`) and an opt-in full-stack Clang MSan job (with OpenSSL `no-asm`) to the sanitizer workflow.
 - Documented intentional legacy DH parameter compatibility and accepted `mod_cgid` process-cleanup trade-offs.
 
