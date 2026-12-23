@@ -1394,8 +1394,9 @@ jobs:
           path: /tmp/san-deps
       - name: Install freshly built sanitizer dependencies
         run: |
-          set -e
-          tar -xzf /tmp/san-deps/san-static-deps.tar.gz -C /
+          set -euo pipefail
+          tar -C /opt -xzf /tmp/san-deps/sanitizer-dependencies.tar.gz
+          test -s /opt/san-static/openssl/lib/libcrypto.a
           rm -rf /tmp/san-deps
       - name: Run gcc -fanalyzer (report-only)
         continue-on-error: true
