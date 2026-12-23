@@ -251,3 +251,4 @@ hardening-ssl-expr-yyssa-memset.patch
 hardening-ssl-expr-oldsize-bound.patch
 hardening-ssl-expr-initdepth-bound.patch
 hardening-ssl-expr-calloc-realloc.patch
+hardening-ssl-expr-revert-and-yycopy-inline.patch
