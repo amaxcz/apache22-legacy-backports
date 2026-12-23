@@ -1,0 +1,36 @@
+diff --git a/modules/http/http_filters.c b/modules/http/http_filters.c
+index f01e739..e23c223 100644
+--- a/modules/http/http_filters.c
++++ b/modules/http/http_filters.c
+@@ -729,6 +729,10 @@ static int check_header(struct check_header_ctx *ctx,
+         return 0;
+     }
+ 
++    if (!val || !*val) {
++        return 0;
++    }
++
+     for (pos = *val; *pos; pos = end) {
+         end = ap_scan_http_field_content(pos);
+         if (*end) {
+@@ -741,7 +745,7 @@ static int check_header(struct check_header_ctx *ctx,
+                               ap_escape_logitem(ctx->r->pool, pos));
+                 return 0;
+             }
+-            if (!dst && *val) {
++            if (!dst) {
+                 *val = dst = apr_palloc(ctx->r->pool, strlen(*val) + 1);
+             }
+         }
+diff --git a/modules/ssl/ssl_engine_pphrase.c b/modules/ssl/ssl_engine_pphrase.c
+index 12c5b1b..075e022 100644
+--- a/modules/ssl/ssl_engine_pphrase.c
++++ b/modules/ssl/ssl_engine_pphrase.c
+@@ -160,6 +160,7 @@ ssl_pphrase_die(apr_array_header_t *arr, char **current)
+         pphrase_array_clear(arr);
+     }
+     ssl_die();
++    exit(1);
+ }
+ 
+ void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)

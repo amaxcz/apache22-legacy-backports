@@ -55,6 +55,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Added remaining `NULL` guards for WebDAV error/document/response pointers and fixed a `const` qualifier assignment in `rotatelogs`.
 - Zero-initialized the `mod_ssl` expression parser state stack and added a `NULL` buffer guard in the expression scanner.
 - Annotated `ssl_pphrase_die()` as `noreturn`, zero-initialized `mod_imagemap` coordinate arrays, and added remaining `NULL` guards in `mod_mem_cache`, `mod_substitute`, `mod_ssl` DBM cache setup, and HTTP response header checking.
+- Added an unreachable `exit(1)` after `ssl_die()` in `ssl_pphrase_die()` and checked HTTP response header value pointers before entering the validation loop.
 
 ## 2026-12-22
 

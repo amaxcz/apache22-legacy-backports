@@ -239,3 +239,4 @@ hardening-mod-dav-resource-guards.patch
 hardening-final-static-analysis-guards.patch
 hardening-ssl-expr-generated-guards.patch
 hardening-last-analyzer-guards.patch
+hardening-noreturn-and-deref-order.patch
