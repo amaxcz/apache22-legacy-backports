@@ -221,3 +221,4 @@ hardening-audit-2325-example-trace-and-info.patch
 hardening-audit-2325-cgi-core-worker.patch
 hardening-audit-2325-error-path-guards.patch
 hardening-audit-2325-ssl-mutex-init.patch
+hardening-audit-0250-p0-and-ssl-guards.patch

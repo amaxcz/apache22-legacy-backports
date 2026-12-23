@@ -1,0 +1,402 @@
+diff --git a/modules/aaa/mod_authn_alias.c b/modules/aaa/mod_authn_alias.c
+index e669fd3..6640f7b 100644
+--- a/modules/aaa/mod_authn_alias.c
++++ b/modules/aaa/mod_authn_alias.c
+@@ -187,8 +187,7 @@ static const char *authaliassection(cmd_parms *cmd, void *mconfig, const char *a
+     }
+ 
+     /* Look up the alias provider to make sure that it hasn't already been registered. */
+-    provider = ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_alias, "0");
+-    if (provider) {
++    if (ap_lookup_provider(AUTHN_PROVIDER_GROUP, provider_alias, "0")) {
+         return apr_pstrcat(cmd->pool, "The alias provider ", provider_alias,
+                            " has already be registered previously as either a base provider or an alias provider.",
+                            NULL);
+diff --git a/modules/cache/mod_disk_cache.c b/modules/cache/mod_disk_cache.c
+index 5c203ab..fbc31b2 100644
+--- a/modules/cache/mod_disk_cache.c
++++ b/modules/cache/mod_disk_cache.c
+@@ -1167,7 +1167,7 @@ static apr_status_t store_body(cache_handle_t *h, request_rec *r,
+     /* Was this the final bucket? If yes, close the temp file and perform
+      * sanity checks.
+      */
+-    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {
++    if (!APR_BRIGADE_EMPTY(bb) && APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {
+         const char *cl_header = apr_table_get(r->headers_out, "Content-Length");
+ 
+         if (r->connection->aborted || r->no_cache) {
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index 48aa823..93eef28 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -827,6 +827,7 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+         if (dbd_check(pool, s, rec) != APR_SUCCESS) {
+             apr_pool_destroy(rec->pool);
+             rec = NULL;
++            group->rec = NULL;
+         }
+     }
+ 
+diff --git a/modules/dav/fs/dbm.c b/modules/dav/fs/dbm.c
+index d65a28f..7f2c220 100644
+--- a/modules/dav/fs/dbm.c
++++ b/modules/dav/fs/dbm.c
+@@ -472,11 +472,6 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+         if (value.dsize < sizeof(m)) {
+             goto invalid_namespaces;
+         }
+-
+-        if (value.dsize < sizeof(m)) {
+-            dav_dbm_freedatum(db, value);
+-            goto invalid_namespaces;
+-        }
+         dav_set_bufsize(pool, &db->ns_table, value.dsize);
+         if (!db->ns_table.buf || db->ns_table.cur_len != value.dsize) {
+             goto invalid_namespaces;
+@@ -495,7 +490,7 @@ static dav_error * dav_propdb_open(apr_pool_t *pool,
+         }
+         db->version = m.minor;
+         db->ns_count = ntohs(m.ns_count);
+-        if (db->ns_count > DAV_PROPDB_NS_MAX) {
++        if (db->ns_count < 0 || db->ns_count > DAV_PROPDB_NS_MAX) {
+             goto invalid_namespaces;
+         }
+ 
+diff --git a/modules/dav/fs/lock.c b/modules/dav/fs/lock.c
+index 4a27212..467e75a 100644
+--- a/modules/dav/fs/lock.c
++++ b/modules/dav/fs/lock.c
+@@ -162,6 +162,15 @@ typedef struct dav_lock_indirect
+                                  + sizeof(time_t) \
+                                  + sizeof((a)->key.dsize) + (a)->key.dsize)
+ 
++static int dav_lock_size_add(apr_size_t *size, apr_size_t amount)
++{
++    if (amount > APR_SIZE_MAX - *size) {
++        return 0;
++    }
++    *size += amount;
++    return 1;
++}
++
+ /*
+ ** The lockdb structure.
+ **
+@@ -417,6 +426,7 @@ static dav_error * dav_fs_save_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+ {
+     dav_error *err;
+     apr_datum_t val = { 0 };
++    apr_size_t item_size;
+     char *ptr;
+     dav_lock_discovery *dp = direct;
+     dav_lock_indirect *ip = indirect;
+@@ -445,11 +455,26 @@ static dav_error * dav_fs_save_lock_record(dav_lockdb *lockdb, apr_datum_t key,
+     }
+ 
+     while(dp) {
+-        val.dsize += dav_size_direct(dp);
++        item_size = 1 + sizeof(dav_lock_discovery_fixed) + sizeof(apr_uuid_t) + 2;
++        if ((dp->owner && !dav_lock_size_add(&item_size, strlen(dp->owner))) ||
++            (dp->auth_user &&
++             !dav_lock_size_add(&item_size, strlen(dp->auth_user))) ||
++            !dav_lock_size_add(&val.dsize, item_size)) {
++            return dav_new_error(lockdb->info->pool,
++                                 HTTP_INTERNAL_SERVER_ERROR, 0,
++                                 "Lock record size overflow.");
++        }
+         dp = dp->next;
+     }
+     while(ip) {
+-        val.dsize += dav_size_indirect(ip);
++        item_size = 1 + sizeof(apr_uuid_t) + sizeof(time_t) +
++                    sizeof(ip->key.dsize);
++        if (!dav_lock_size_add(&item_size, ip->key.dsize) ||
++            !dav_lock_size_add(&val.dsize, item_size)) {
++            return dav_new_error(lockdb->info->pool,
++                                 HTTP_INTERNAL_SERVER_ERROR, 0,
++                                 "Lock record size overflow.");
++        }
+         ip = ip->next;
+     }
+ 
+diff --git a/modules/dav/main/util.c b/modules/dav/main/util.c
+index de710b9..d9a6e29 100644
+--- a/modules/dav/main/util.c
++++ b/modules/dav/main/util.c
+@@ -1076,8 +1076,12 @@ static dav_error * dav_validate_resource_state(apr_pool_t *p,
+     */
+     uri = resource->uri;
+     uri_len = strlen(uri);
+-    if (uri[uri_len - 1] == '/') {
++    if (uri_len > 0 && uri[uri_len - 1] == '/') {
+         dav_set_bufsize(p, pbuf, uri_len);
++        if (pbuf->buf == NULL) {
++            return dav_new_error(p, HTTP_INTERNAL_SERVER_ERROR, 0,
++                                 "Could not allocate URI buffer.");
++        }
+         memcpy(pbuf->buf, uri, uri_len);
+         pbuf->buf[--uri_len] = '\0';
+         uri = pbuf->buf;
+@@ -1085,6 +1089,9 @@ static dav_error * dav_validate_resource_state(apr_pool_t *p,
+ 
+     /* get the resource's etag; we may need it during the checks */
+     etag = (*resource->hooks->getetag)(resource);
++    if (etag == NULL) {
++        etag = "";
++    }
+ 
+     /* how many state_lists apply to this URI? */
+     num_that_apply = 0;
+@@ -1258,7 +1265,7 @@ static dav_error * dav_validate_resource_state(apr_pool_t *p,
+                         const char *errmsg;
+ 
+                         errmsg = apr_pstrcat(p, "User \"",
+-                                            r->user,
++                                            r->user ? r->user : "(anonymous)",
+                                             "\" submitted a locktoken created "
+                                             "by user \"",
+                                             lock->auth_user, "\".", NULL);
+diff --git a/modules/http/byterange_filter.c b/modules/http/byterange_filter.c
+index c307dca..91f746f 100644
+--- a/modules/http/byterange_filter.c
++++ b/modules/http/byterange_filter.c
+@@ -260,7 +260,8 @@ AP_CORE_DECLARE_NONSTD(apr_status_t) ap_byterange_filter(ap_filter_t *f,
+      * this avoids the cases where it is expensive to perform
+      * byteranging (i.e. may require arbitrary amounts of memory).
+      */
+-    if (!APR_BUCKET_IS_EOS(e) || clength <= 0) {
++    if (e == APR_BRIGADE_SENTINEL(bb) || !APR_BUCKET_IS_EOS(e)
++        || clength <= 0) {
+         ap_remove_output_filter(f);
+         return ap_pass_brigade(f->next, bb);
+     }
+diff --git a/modules/ldap/util_ldap.c b/modules/ldap/util_ldap.c
+index 756edca..bea1055 100644
+--- a/modules/ldap/util_ldap.c
++++ b/modules/ldap/util_ldap.c
+@@ -306,7 +306,11 @@ static int uldap_connection_init(request_rec *r,
+     }
+ 
+     if (result->rc) {
+-        ldc->reason = result->reason;
++        if (result->reason) {
++            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                          "LDAP: ldap_init failed: %s", result->reason);
++        }
++        ldc->reason = "LDAP: ldap initialization failed";
+     }
+ 
+     if (NULL == ldc->ldap)
+@@ -315,9 +319,6 @@ static int uldap_connection_init(request_rec *r,
+         if (NULL == ldc->reason) {
+             ldc->reason = "LDAP: ldap initialization failed";
+         }
+-        else {
+-            ldc->reason = result->reason;
+-        }
+         return(result->rc ? result->rc : LDAP_OTHER);
+     }
+ 
+@@ -330,7 +331,12 @@ static int uldap_connection_init(request_rec *r,
+                             ldc->client_certs, &(result));
+         if (LDAP_SUCCESS != result->rc) {
+             uldap_connection_unbind( ldc );
+-            ldc->reason = result->reason;
++            if (result->reason) {
++                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                              "LDAP: TLS client cert setup failed: %s",
++                              result->reason);
++            }
++            ldc->reason = "LDAP: failed to set TLS client certificate";
+             return(result->rc);
+         }
+     }
+@@ -341,7 +347,12 @@ static int uldap_connection_init(request_rec *r,
+                             APR_LDAP_OPT_TLS, &ldc->secure, &(result));
+         if (LDAP_SUCCESS != result->rc) {
+             uldap_connection_unbind( ldc );
+-            ldc->reason = result->reason;
++            if (result->reason) {
++                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
++                              "LDAP: TLS mode setup failed: %s",
++                              result->reason);
++            }
++            ldc->reason = "LDAP: failed to set TLS mode";
+             return(result->rc);
+         }
+     }
+diff --git a/modules/proxy/ajp_header.c b/modules/proxy/ajp_header.c
+index f2f22e8..2a23f31 100644
+--- a/modules/proxy/ajp_header.c
++++ b/modules/proxy/ajp_header.c
+@@ -527,6 +527,12 @@ static apr_status_t ajp_unmarshal_response(ajp_msg_t *msg,
+         ptr = apr_pstrdup(r->pool, ptr);
+         ap_xlate_proto_from_ascii(ptr, strlen(ptr));
+ #endif
++        if (strpbrk(ptr, "\r\n") != NULL ||
++            *ap_scan_http_field_content(ptr) != '\0') {
++            ap_log_error(APLOG_MARK, APLOG_ERR, 0, r->server,
++                         "ajp_unmarshal_response: invalid status line reason");
++            return AJP_EBAD_HEADER;
++        }
+         r->status_line = apr_psprintf(r->pool, "%d %s", status, ptr);
+     } else {
+         r->status_line = NULL;
+diff --git a/modules/proxy/mod_proxy_http.c b/modules/proxy/mod_proxy_http.c
+index d294ebe..8758fd8 100644
+--- a/modules/proxy/mod_proxy_http.c
++++ b/modules/proxy/mod_proxy_http.c
+@@ -327,7 +327,8 @@ static int stream_reqbody_chunked(apr_pool_t *p,
+         char chunk_hdr[20];  /* must be here due to transient bucket. */
+ 
+         /* If this brigade contains EOS, either stop or remove it. */
+-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
++        if (!APR_BRIGADE_EMPTY(input_brigade) &&
++            APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+             seen_eos = 1;
+ 
+             /* We can't pass this EOS to the output_filters. */
+@@ -493,7 +494,8 @@ static int stream_reqbody_cl(apr_pool_t *p,
+         bytes_streamed += bytes;
+ 
+         /* If this brigade contains EOS, either stop or remove it. */
+-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
++        if (!APR_BRIGADE_EMPTY(input_brigade) &&
++            APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+             seen_eos = 1;
+ 
+             /* We can't pass this EOS to the output_filters. */
+@@ -602,7 +604,8 @@ static int spool_reqbody_cl(apr_pool_t *p,
+     while (!APR_BUCKET_IS_EOS(APR_BRIGADE_FIRST(input_brigade)))
+     {
+         /* If this brigade contains EOS, either stop or remove it. */
+-        if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
++        if (!APR_BRIGADE_EMPTY(input_brigade) &&
++            APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+             seen_eos = 1;
+ 
+             /* We can't pass this EOS to the output_filters. */
+@@ -1133,7 +1136,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
+      * (an arbitrary value.)
+      */
+     } while ((bytes_read < MAX_MEM_SPOOL - 80)
+-              && !APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade)));
++              && (APR_BRIGADE_EMPTY(input_brigade)
++                  || !APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))));
+ 
+     /* Use chunked request body encoding or send a content-length body?
+      *
+@@ -1170,7 +1174,8 @@ int ap_proxy_http_request(apr_pool_t *p, request_rec *r,
+      * is absent, and the filters are unchanged (the body won't
+      * be resized by another content filter).
+      */
+-    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
++    if (!APR_BRIGADE_EMPTY(input_brigade) &&
++        APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(input_brigade))) {
+         /* The whole thing fit, so our decision is trivial, use
+          * the filtered bytes read from the client for the request
+          * body Content-Length.
+@@ -2001,7 +2006,8 @@ apr_status_t ap_proxy_http_process_response(apr_pool_t * p, request_rec *r,
+                     }
+ 
+                     /* found the last brigade? */
+-                    if (APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {
++                    if (!APR_BRIGADE_EMPTY(bb) &&
++                        APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(bb))) {
+                         /* signal that we must leave */
+                         finish = TRUE;
+                     }
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index a650015..a5b5316 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -376,9 +376,11 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
+     }
+     else if (strcEQ(var, "S_DN")) {
+         xsname = X509_get_subject_name(xs);
+-        cp = X509_NAME_oneline(xsname, NULL, 0);
+-        result = apr_pstrdup(p, cp);
+-        modssl_free(cp);
++        cp = xsname ? X509_NAME_oneline(xsname, NULL, 0) : NULL;
++        result = cp ? apr_pstrdup(p, cp) : NULL;
++        if (cp) {
++            modssl_free(cp);
++        }
+         resdup = FALSE;
+     }
+     else if (strlen(var) > 5 && strcEQn(var, "S_DN_", 5)) {
+@@ -388,9 +390,11 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
+     }
+     else if (strcEQ(var, "I_DN")) {
+         xsname = X509_get_issuer_name(xs);
+-        cp = X509_NAME_oneline(xsname, NULL, 0);
+-        result = apr_pstrdup(p, cp);
+-        modssl_free(cp);
++        cp = xsname ? X509_NAME_oneline(xsname, NULL, 0) : NULL;
++        result = cp ? apr_pstrdup(p, cp) : NULL;
++        if (cp) {
++            modssl_free(cp);
++        }
+         resdup = FALSE;
+     }
+     else if (strlen(var) > 5 && strcEQn(var, "I_DN_", 5)) {
+@@ -417,7 +421,10 @@ static char *ssl_var_lookup_ssl_cert(apr_pool_t *p, X509 *xs, char *var)
+         nid = OBJ_obj2nid((ASN1_OBJECT *)X509_get_key_algorithm(xs));
+ #else
+         ASN1_OBJECT *paoid = NULL;
+-        X509_PUBKEY_get0_param(&paoid, NULL, NULL, NULL, X509_get_X509_PUBKEY(xs));
++        X509_PUBKEY *pubkey = X509_get_X509_PUBKEY(xs);
++        if (pubkey) {
++            X509_PUBKEY_get0_param(&paoid, NULL, NULL, NULL, pubkey);
++        }
+         nid = paoid ? OBJ_obj2nid(paoid) : NID_undef;
+ #endif
+         result = apr_pstrdup(p,
+diff --git a/modules/ssl/ssl_scache_dbm.c b/modules/ssl/ssl_scache_dbm.c
+index 7349b7c..84fcfa6 100644
+--- a/modules/ssl/ssl_scache_dbm.c
++++ b/modules/ssl/ssl_scache_dbm.c
+@@ -154,10 +154,10 @@ BOOL ssl_scache_dbm_store(server_rec *s, UCHAR *id, int idlen, time_t expiry, SS
+         return FALSE;
+     }
+ #else
+-    if ((idlen + nData) >= 950 /* at least less than approx. 1KB */) {
++    if ((idlen + nData + (int)sizeof(time_t)) >= 950 /* at least less than approx. 1KB */) {
+         ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
+                  "data size too large for DBM session cache: %d >= %d",
+-                 (idlen + nData), 950);
++                 (idlen + nData + (int)sizeof(time_t)), 950);
+         return FALSE;
+     }
+ #endif
+diff --git a/server/core.c b/server/core.c
+index 95f8983..d2a21c3 100644
+--- a/server/core.c
++++ b/server/core.c
+@@ -3974,7 +3974,11 @@ static int default_handler(request_rec *r)
+                                            c->bucket_alloc);
+                 while (fsize > AP_MAX_SENDFILE) {
+                     apr_bucket *ce;
+-                    apr_bucket_copy(e, &ce);
++                    if (apr_bucket_copy(e, &ce) != APR_SUCCESS) {
++                        apr_brigade_destroy(bb);
++                        apr_file_close(fd);
++                        return HTTP_INTERNAL_SERVER_ERROR;
++                    }
+                     APR_BRIGADE_INSERT_TAIL(bb, ce);
+                     e->start += AP_MAX_SENDFILE;
+                     fsize -= AP_MAX_SENDFILE;
+diff --git a/server/util_filter.c b/server/util_filter.c
+index accdab3..614d16d 100644
+--- a/server/util_filter.c
++++ b/server/util_filter.c
+@@ -523,7 +523,8 @@ AP_DECLARE(apr_status_t) ap_pass_brigade(ap_filter_t *next,
+ {
+     if (next) {
+         apr_bucket *e;
+-        if ((e = APR_BRIGADE_LAST(bb)) && APR_BUCKET_IS_EOS(e) && next->r) {
++        if (!APR_BRIGADE_EMPTY(bb) && (e = APR_BRIGADE_LAST(bb)) &&
++            APR_BUCKET_IS_EOS(e) && next->r) {
+             /* This is only safe because HTTP_HEADER filter is always in
+              * the filter stack.   This ensures that there is ALWAYS a
+              * request-based filter that we can attach this to.  If the
