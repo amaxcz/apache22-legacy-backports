@@ -100,7 +100,7 @@ static void subst_append(apr_pool_t *pool, char **buf, apr_size_t *capacity,
         *buf = next;
         *capacity = size;
     }
-    if (len) {
+    if (len && *buf) {
         memcpy(*buf + *used, src, len);
         *used += len;
     }
@@ -310,7 +310,7 @@ static apr_status_t do_pattmatch(ap_filter_t *f, apr_bucket *inb,
                 if (!match_len) {
                     /* A zero-width match consumes no input. Preserve the byte
                      * at this position but start the next search after it. */
-                    if (!remaining || !*cursor) {
+                    if (!remaining || !cursor || !*cursor) {
                         break;
                     }
                     if (flatten) {

@@ -741,7 +741,7 @@ static int check_header(struct check_header_ctx *ctx,
                               ap_escape_logitem(ctx->r->pool, pos));
                 return 0;
             }
-            if (!dst) {
+            if (!dst && *val) {
                 *val = dst = apr_palloc(ctx->r->pool, strlen(*val) + 1);
             }
         }

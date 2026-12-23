@@ -61,7 +61,7 @@ void ssl_scache_dbm_init(server_rec *s, apr_pool_t *p)
      * the DBM file. But because there are brain-dead platforms where we
      * cannot exactly determine the suffixes we try all possibilities.
      */
-    if (geteuid() == 0 /* is superuser */) {
+    if (geteuid() == 0 && mc->szSessionCacheDataFile != NULL /* is superuser */) {
         if (chown(mc->szSessionCacheDataFile, unixd_config.user_id, -1) < 0) {
             /* best effort */
         }

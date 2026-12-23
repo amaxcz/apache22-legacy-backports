@@ -502,8 +502,10 @@ static int open_entity(cache_handle_t *h, request_rec *r, const char *key)
                 rmain = rtmp;
                 rtmp = rmain->main;
             }
-            apr_pool_cleanup_register(rmain->pool, obj, decrement_refcount,
-                                      apr_pool_cleanup_null);
+            if (rmain) {
+                apr_pool_cleanup_register(rmain->pool, obj, decrement_refcount,
+                                          apr_pool_cleanup_null);
+            }
         }
         else {
             obj = NULL;

@@ -613,7 +613,7 @@ static int imap_handler_internal(request_rec *r)
     apr_status_t status;
 
     double testpoint[2];
-    double pointarray[MAXVERTS + 1][2];
+    double pointarray[MAXVERTS + 1][2] = {{0}};
     int vertex;
 
     char *string_pos;

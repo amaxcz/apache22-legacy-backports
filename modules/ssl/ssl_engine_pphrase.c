@@ -146,7 +146,11 @@ static void pphrase_array_clear(apr_array_header_t *arr)
     arr->nelts = 0;
 }
 
-static void ssl_pphrase_die(apr_array_header_t *arr, char **current)
+static void
+#ifdef __GNUC__
+__attribute__((noreturn))
+#endif
+ssl_pphrase_die(apr_array_header_t *arr, char **current)
 {
     if (current != NULL && *current != NULL) {
         OPENSSL_cleanse(*current, strlen(*current));
