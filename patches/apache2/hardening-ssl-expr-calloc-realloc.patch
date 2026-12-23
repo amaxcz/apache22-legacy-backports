@@ -1,0 +1,198 @@
+diff --git a/modules/ssl/ssl_expr_parse.c b/modules/ssl/ssl_expr_parse.c
+index 1a2d7e6..6ae6281 100644
+--- a/modules/ssl/ssl_expr_parse.c
++++ b/modules/ssl/ssl_expr_parse.c
+@@ -126,6 +126,7 @@
+ /* Copy the first part of user declarations.  */
+ 
+ 
++#include <stdlib.h>
+ #include "ssl_private.h"
+ #include "ssl_expr_parse.h"
+ 
+@@ -335,72 +336,7 @@ void free (void *); /* INFRINGES ON USER NAME SPACE */
+ #endif /* ! defined yyoverflow || YYERROR_VERBOSE */
+ 
+ 
+-#if (! defined yyoverflow \
+-     && (! defined __cplusplus \
+-	 || (defined YYSTYPE_IS_TRIVIAL && YYSTYPE_IS_TRIVIAL)))
+-
+-/* A type that is properly aligned for any stack member.  */
+-union yyalloc
+-{
+-  yytype_int16 yyss;
+-  YYSTYPE yyvs;
+-  };
+-
+-/* The size of the maximum gap between one aligned stack and the next.  */
+-# define YYSTACK_GAP_MAXIMUM (sizeof (union yyalloc) - 1)
+-
+-/* The size of an array large to enough to hold all stacks, each with
+-   N elements.  */
+-# define YYSTACK_BYTES(N) \
+-     ((N) * (sizeof (yytype_int16) + sizeof (YYSTYPE)) \
+-      + YYSTACK_GAP_MAXIMUM)
+-
+-/* Copy COUNT objects from FROM to TO.  The source and destination do
+-   not overlap.  */
+-# ifndef YYCOPY
+-#  if defined __GNUC__ && 1 < __GNUC__
+-#   define YYCOPY(To, From, Count)					\
+-    do									\
+-      {									\
+-	if ((To) && (From) && (Count) > 0)				\
+-	  __builtin_memcpy (To, From, (Count) * sizeof (*(From)));	\
+-      }									\
+-    while (YYID (0))
+-#  else
+-#   define YYCOPY(To, From, Count)					\
+-    do									\
+-      {									\
+-	if ((To) && (From) && (Count) > 0)				\
+-	  {								\
+-	    YYSIZE_T yyi;						\
+-	    for (yyi = 0; yyi < (Count); yyi++)				\
+-	      (To)[yyi] = (From)[yyi];					\
+-	  }								\
+-      }									\
+-    while (YYID (0))
+-#  endif
+-# endif
+-
+-/* Relocate STACK from its old location to the new one.  The
+-   local variables YYSIZE and YYSTACKSIZE give the old and new number of
+-   elements in the stack, and YYPTR gives the new location of the
+-   stack.  Advance YYPTR to a properly aligned location for the next
+-   stack.  */
+-# define YYSTACK_RELOCATE(Stack)					\
+-    do									\
+-      {									\
+-	YYSIZE_T yynewbytes;						\
+-	if (yyptr && (Stack) && yysize <= yyoldsize && yysize <= yystacksize) \
+-	  {								\
+-	    YYCOPY (&yyptr->Stack, Stack, yysize);			\
+-	    Stack = &yyptr->Stack;					\
+-	  }								\
+-	yynewbytes = yystacksize * sizeof (*Stack) + YYSTACK_GAP_MAXIMUM; \
+-	yyptr += yynewbytes / sizeof (*yyptr);				\
+-      }									\
+-    while (YYID (0))
+-
+-#endif
++/* Stack relocation uses calloc/realloc directly in ssl_expr_yyparse.  */
+ 
+ /* YYFINAL -- State number of the termination state.  */
+ #define YYFINAL  18
+@@ -1213,13 +1149,11 @@ int yynerrs;
+      to reallocate them elsewhere.  */
+ 
+   /* The state stack.  */
+-  yytype_int16 yyssa[YYINITDEPTH] = { 0 };
+-  yytype_int16 *yyss = yyssa;
++  yytype_int16 *yyss = NULL;
+   yytype_int16 *yyssp;
+ 
+   /* The semantic value stack.  */
+-  YYSTYPE yyvsa[YYINITDEPTH];
+-  YYSTYPE *yyvs = yyvsa;
++  YYSTYPE *yyvs = NULL;
+   YYSTYPE *yyvsp;
+ 
+ 
+@@ -1237,8 +1171,15 @@ int yynerrs;
+      Keep to zero when no symbol should be popped.  */
+   int yylen = 0;
+ 
+-  memset (yyssa, 0, sizeof (yyssa));
+-  memset (yyvsa, 0, sizeof (yyvsa));
++  yyss = (yytype_int16 *) calloc (yystacksize, sizeof (*yyss));
++  yyvs = (YYSTYPE *) calloc (yystacksize, sizeof (*yyvs));
++  if (! yyss || ! yyvs)
++    {
++      free (yyss);
++      free (yyvs);
++      yyerror (info, scanner, YY_("memory exhausted"));
++      return 2;
++    }
+ 
+   YYDPRINTF ((stderr, "Starting parse\n"));
+ 
+@@ -1294,43 +1235,41 @@ int yynerrs;
+ 
+ 	yyss = yyss1;
+ 	yyvs = yyvs1;
++	yyssp = yyss + yysize - 1;
++	yyvsp = yyvs + yysize - 1;
+       }
+ #else /* no yyoverflow */
+-# ifndef YYSTACK_RELOCATE
+-      goto yyexhaustedlab;
+-# else
+       /* Extend the stack our own way.  */
+-      if (YYMAXDEPTH <= yystacksize || ! yyss || ! yyvs
+-	  || yysize > yystacksize
+-	  || (yyss == yyssa && yysize > YYINITDEPTH)
+-	  || (yyvs == yyvsa && yysize > YYINITDEPTH))
++      if (YYMAXDEPTH <= yystacksize || ! yyss || ! yyvs || yysize > yystacksize)
+ 	goto yyexhaustedlab;
+       {
+-	YYSIZE_T yyoldsize = yystacksize;
+-	yytype_int16 *yyss1 = yyss;
+-	union yyalloc *yyptr;
++	YYSIZE_T yynewsize = yystacksize * 2;
++	yytype_int16 *yyss1;
++	YYSTYPE *yyvs1;
+ 
+-	yystacksize *= 2;
+-	if (YYMAXDEPTH < yystacksize)
+-	  yystacksize = YYMAXDEPTH;
++	if (YYMAXDEPTH < yynewsize)
++	  yynewsize = YYMAXDEPTH;
+ 
+-	yyptr = (union yyalloc *) YYSTACK_ALLOC (YYSTACK_BYTES (yystacksize));
+-	if (! yyptr || yysize > yyoldsize)
++	yyss1 = (yytype_int16 *) realloc (yyss, yynewsize * sizeof (*yyss));
++	if (! yyss1)
+ 	  goto yyexhaustedlab;
+-	memset (yyptr, 0, YYSTACK_BYTES (yystacksize));
+-	YYSTACK_RELOCATE (yyss);
+-	YYSTACK_RELOCATE (yyvs);
++	yyss = yyss1;
++	yyssp = yyss + yysize - 1;
++
++	yyvs1 = (YYSTYPE *) realloc (yyvs, yynewsize * sizeof (*yyvs));
++	if (! yyvs1)
++	  goto yyexhaustedlab;
++	yyvs = yyvs1;
++	yyvsp = yyvs + yysize - 1;
+ 
+-#  undef YYSTACK_RELOCATE
+-	if (yyss1 != yyssa)
+-	  YYSTACK_FREE (yyss1);
++	memset (yyss + yystacksize, 0,
++		(yynewsize - yystacksize) * sizeof (*yyss));
++	memset (yyvs + yystacksize, 0,
++		(yynewsize - yystacksize) * sizeof (*yyvs));
++	yystacksize = yynewsize;
+       }
+-# endif
+ #endif /* no yyoverflow */
+ 
+-      yyssp = yyss + yysize - 1;
+-      yyvsp = yyvs + yysize - 1;
+-
+ 
+       YYDPRINTF ((stderr, "Stack size increased to %lu\n",
+ 		  (unsigned long int) yystacksize));
+@@ -1805,8 +1744,8 @@ yyreturn:
+       YYPOPSTACK (1);
+     }
+ #ifndef yyoverflow
+-  if (yyss != yyssa)
+-    YYSTACK_FREE (yyss);
++  free (yyss);
++  free (yyvs);
+ #endif
+ #if YYERROR_VERBOSE
+   if (yymsg != yymsgbuf)
