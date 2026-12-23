@@ -856,7 +856,7 @@ static int dav_parse_range(request_rec *r,
 /* handle the GET method */
 static int dav_method_get(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     dav_error *err;
     int status;
 
@@ -907,7 +907,7 @@ static int dav_method_get(request_rec *r)
 /* validate resource/locks on POST, then pass to the default handler */
 static int dav_method_post(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     dav_error *err;
 
     /* Ask repository module to resolve the resource */
@@ -929,7 +929,7 @@ static int dav_method_post(request_rec *r)
 /* handle the PUT method */
 static int dav_method_put(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     int resource_state;
     dav_auto_version_info av_info;
     const dav_hooks_locks *locks_hooks = DAV_GET_HOOKS_LOCKS(r);
@@ -1211,7 +1211,7 @@ DAV_DECLARE(void) dav_add_response(dav_walk_resource *wres,
 /* handle the DELETE method */
 static int dav_method_delete(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     dav_auto_version_info av_info;
     dav_error *err;
     dav_error *err2;
@@ -1574,7 +1574,7 @@ static dav_error *dav_gen_supported_reports(request_rec *r,
 static int dav_method_search(request_rec *r)
 {
     const dav_hooks_search *search_hooks = DAV_GET_HOOKS_SEARCH(r);
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     dav_error *err;
     dav_response *multi_status;
 
@@ -1632,7 +1632,7 @@ static int dav_method_options(request_rec *r)
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     const dav_hooks_binding *binding_hooks = DAV_GET_HOOKS_BINDING(r);
     const dav_hooks_search *search_hooks = DAV_GET_HOOKS_SEARCH(r);
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const char *dav_level;
     char *allow;
     char *s;
@@ -2016,7 +2016,7 @@ static dav_error * dav_propfind_walker(dav_walk_resource *wres, int calltype)
 /* handle the PROPFIND method */
 static int dav_method_propfind(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     int depth;
     dav_error *err;
     int result;
@@ -2294,7 +2294,7 @@ static int dav_process_ctx_list(void (*func)(dav_prop_ctx *ctx),
 static int dav_method_proppatch(request_rec *r)
 {
     dav_error *err;
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     int result;
     apr_xml_doc *doc;
     apr_xml_elem *child;
@@ -2525,7 +2525,7 @@ static int process_mkcol_body(request_rec *r)
 /* handle the MKCOL method */
 static int dav_method_mkcol(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     int resource_state;
     dav_auto_version_info av_info;
     const dav_hooks_locks *locks_hooks = DAV_GET_HOOKS_LOCKS(r);
@@ -2642,8 +2642,8 @@ static int dav_method_mkcol(request_rec *r)
 /* handle the COPY and MOVE methods */
 static int dav_method_copymove(request_rec *r, int is_move)
 {
-    dav_resource *resource;
-    dav_resource *resnew;
+    dav_resource *resource = NULL;
+    dav_resource *resnew = NULL;
     dav_auto_version_info src_av_info = { 0 };
     dav_auto_version_info dst_av_info = { 0 };
     const char *body;
@@ -3061,8 +3061,8 @@ static int dav_method_copymove(request_rec *r, int is_move)
 static int dav_method_lock(request_rec *r)
 {
     dav_error *err;
-    dav_resource *resource;
-    dav_resource *parent;
+    dav_resource *resource = NULL;
+    dav_resource *parent = NULL;
     const dav_hooks_locks *locks_hooks;
     int result;
     int depth;
@@ -3250,7 +3250,7 @@ static int dav_method_lock(request_rec *r)
 static int dav_method_unlock(request_rec *r)
 {
     dav_error *err;
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const dav_hooks_locks *locks_hooks;
     int result;
     const char *const_locktoken_txt;
@@ -3342,7 +3342,7 @@ static int dav_method_unlock(request_rec *r)
 
 static int dav_method_vsn_control(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     int resource_state;
     dav_auto_version_info av_info;
     const dav_hooks_locks *locks_hooks = DAV_GET_HOOKS_LOCKS(r);
@@ -3529,8 +3529,8 @@ static int dav_method_vsn_control(request_rec *r)
 /* handle the CHECKOUT method */
 static int dav_method_checkout(request_rec *r)
 {
-    dav_resource *resource;
-    dav_resource *working_resource;
+    dav_resource *resource = NULL;
+    dav_resource *working_resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     dav_error *err;
     int result;
@@ -3672,7 +3672,7 @@ static int dav_method_checkout(request_rec *r)
 /* handle the UNCHECKOUT method */
 static int dav_method_uncheckout(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     dav_error *err;
     int result;
@@ -3735,8 +3735,8 @@ static int dav_method_uncheckout(request_rec *r)
 /* handle the CHECKIN method */
 static int dav_method_checkin(request_rec *r)
 {
-    dav_resource *resource;
-    dav_resource *new_version;
+    dav_resource *resource = NULL;
+    dav_resource *new_version = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     dav_error *err;
     int result;
@@ -3809,7 +3809,7 @@ static int dav_method_checkin(request_rec *r)
 
 static int dav_method_update(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     dav_resource *version = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     apr_xml_doc *doc;
@@ -4019,7 +4019,7 @@ static dav_error * dav_label_walker(dav_walk_resource *wres, int calltype)
 
 static int dav_method_label(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     apr_xml_doc *doc;
     apr_xml_elem *child;
@@ -4144,7 +4144,7 @@ static int dav_method_label(request_rec *r)
 
 static int dav_method_report(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     int result;
     int label_allowed;
@@ -4209,7 +4209,7 @@ static int dav_method_report(request_rec *r)
 
 static int dav_method_make_workspace(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     dav_error *err;
     apr_xml_doc *doc;
@@ -4274,7 +4274,7 @@ static int dav_method_make_workspace(request_rec *r)
 
 static int dav_method_make_activity(request_rec *r)
 {
-    dav_resource *resource;
+    dav_resource *resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     dav_error *err;
     int result;
@@ -4345,8 +4345,8 @@ static int dav_method_baseline_control(request_rec *r)
 
 static int dav_method_merge(request_rec *r)
 {
-    dav_resource *resource;
-    dav_resource *source_resource;
+    dav_resource *resource = NULL;
+    dav_resource *source_resource = NULL;
     const dav_hooks_vsn *vsn_hooks = DAV_GET_HOOKS_VSN(r);
     dav_error *err;
     int result;
@@ -4480,8 +4480,8 @@ static int dav_method_merge(request_rec *r)
 
 static int dav_method_bind(request_rec *r)
 {
-    dav_resource *resource;
-    dav_resource *binding;
+    dav_resource *resource = NULL;
+    dav_resource *binding = NULL;
     dav_auto_version_info av_info = { 0 };
     const dav_hooks_binding *binding_hooks = DAV_GET_HOOKS_BINDING(r);
     const char *dest;

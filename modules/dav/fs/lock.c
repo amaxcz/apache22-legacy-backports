@@ -1435,6 +1435,10 @@ static int dav_fs_do_refresh(dav_lock_discovery *dp,
 {
     int dirty = 0;
 
+    if (!dp) {
+        return 0;
+    }
+
     for (; ltl != NULL; ltl = ltl->next) {
         if (dav_compare_locktoken(dp->locktoken, ltl->locktoken) == 0)
         {
@@ -1473,7 +1477,7 @@ static dav_error * dav_fs_refresh_locks(dav_lockdb *lockdb,
 
     /* refresh all of the direct locks on this resource */
     for (dp_scan = dp; dp_scan != NULL; dp_scan = dp_scan->next) {
-        if (dav_fs_do_refresh(dp_scan, ltl, new_time)) {
+        if (dp_scan && dav_fs_do_refresh(dp_scan, ltl, new_time)) {
             /* the lock was refreshed. return the lock. */
             newlock = dav_fs_alloc_lock(lockdb, key, dp_scan->locktoken);
             newlock->is_locknull = !resource->exists;
@@ -1508,7 +1512,7 @@ static dav_error * dav_fs_refresh_locks(dav_lockdb *lockdb,
             /* ### push a higher-level desc? */
             return err;
         }
-        if (dav_fs_do_refresh(dp_scan, ltl, new_time)) {
+        if (dp_scan && dav_fs_do_refresh(dp_scan, ltl, new_time)) {
             /* the lock was refreshed. return the lock. */
             newlock = dav_fs_alloc_lock(lockdb, ip->key, dp_scan->locktoken);
             newlock->is_locknull = !resource->exists;

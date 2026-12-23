@@ -2765,6 +2765,10 @@ static int setup_choice_response(request_rec *r, negotiation_state *neg,
     request_rec *sub_req;
     const char *sub_vary;
 
+    if (!variant) {
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
     if (!variant->sub_req) {
         int status;
 
