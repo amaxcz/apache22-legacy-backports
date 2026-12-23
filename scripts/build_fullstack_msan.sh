@@ -51,6 +51,9 @@ build_apr() {
   dpkg-source -x "$TARBALL_DIR/apr_1.4.6-3+deb7u2.dsc" "$WORK_ROOT/apr"
   cd "$WORK_ROOT/apr"
   "$REPO_DIR/scripts/apply-patch-series.sh" "$REPO_DIR/patches/apr" "$PWD"
+  # MSan does not intercept raw syscall(SYS_getrandom, ...); unpoison the filled buffer.
+  sed -i 's|#include <sys/syscall.h>|#include <sys/syscall.h>\n#include <sanitizer/msan_interface.h>|' misc/unix/rand.c
+  sed -i 's|buf += gr;|__msan_unpoison(buf, (size_t)gr);\n                    buf += gr;|' misc/unix/rand.c
   ac_cv_working_getaddrinfo=yes ac_cv_working_getnameinfo=yes \
     ac_cv_sizeof_off_t=8 ac_cv_sizeof_struct_iovec=16 ac_cv_sizeof_pid_t=4 ac_cv_struct_rlimit=yes \
     ./configure --prefix="$PREFIX/apr" --enable-threads --enable-pool-debug=yes \
