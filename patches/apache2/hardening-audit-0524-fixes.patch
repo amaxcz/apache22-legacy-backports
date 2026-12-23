@@ -1,0 +1,316 @@
+diff --git a/modules/cache/cache_util.c b/modules/cache/cache_util.c
+index b9ebdd5..0136a27 100644
+--- a/modules/cache/cache_util.c
++++ b/modules/cache/cache_util.c
+@@ -235,8 +235,9 @@ static int uri_meets_conditions(const apr_uri_t filter, const int pathlen,
+                 const size_t fhostlen = strlen(filter.hostname + 1);
+                 const size_t uhostlen = url.hostname ? strlen(url.hostname) : 0;
+ 
+-                if (fhostlen > uhostlen || strcasecmp(filter.hostname + 1,
+-                        url.hostname + uhostlen - fhostlen)) {
++                if (!url.hostname || fhostlen > uhostlen ||
++                    strcasecmp(filter.hostname + 1,
++                               url.hostname + uhostlen - fhostlen)) {
+                     return 0;
+                 }
+             }
+@@ -546,6 +547,9 @@ CACHE_DECLARE(apr_status_t) ap_cache_try_lock(cache_server_conf *conf,
+         status = apr_pool_userdata_setn(owner, CACHE_LOCKFILE_KEY,
+                                         cache_lock_owner_cleanup, r->pool);
+         if (status != APR_SUCCESS) {
++            if (cleanup_guard.pool != NULL) {
++                cache_lock_guard_release(&cleanup_guard);
++            }
+             cache_lock_owner_release(owner);
+         }
+     }
+diff --git a/modules/cache/mod_cache.c b/modules/cache/mod_cache.c
+index 523c833..f63a621 100644
+--- a/modules/cache/mod_cache.c
++++ b/modules/cache/mod_cache.c
+@@ -1496,12 +1496,15 @@ static const char *set_cache_lock_maxage(cmd_parms *parms, void *dummy,
+ {
+     cache_server_conf *conf;
+     apr_int64_t seconds;
++    char *end;
+ 
+     conf =
+         (cache_server_conf *)ap_get_module_config(parms->server->module_config,
+                                                   &cache_module);
+-    seconds = apr_atoi64(arg);
+-    if (seconds <= 0) {
++    errno = 0;
++    seconds = apr_strtoi64(arg, &end, 10);
++    if (errno || end == arg || *end != '\0' || seconds <= 0 ||
++        seconds > APR_INT64_MAX / APR_USEC_PER_SEC) {
+         return "CacheLockMaxAge value must be a non-zero positive integer";
+     }
+     conf->lockmaxage = apr_time_from_sec(seconds);
+diff --git a/modules/cache/mod_mem_cache.c b/modules/cache/mod_mem_cache.c
+index 7140409..b826d0c 100644
+--- a/modules/cache/mod_mem_cache.c
++++ b/modules/cache/mod_mem_cache.c
+@@ -1131,11 +1131,11 @@ static const char
+ static const char
+ *set_cache_removal_algorithm(cmd_parms *parms, void *name, const char *arg)
+ {
+-    if (strcasecmp("LRU", arg)) {
++    if (!strcasecmp("LRU", arg)) {
+         sconf->cache_remove_algorithm = memcache_lru_algorithm;
+     }
+     else {
+-        if (strcasecmp("GDSF", arg)) {
++        if (!strcasecmp("GDSF", arg)) {
+             sconf->cache_remove_algorithm = memcache_gdsf_algorithm;
+         }
+         else {
+diff --git a/modules/database/mod_dbd.c b/modules/database/mod_dbd.c
+index b7ffe47..d9232a8 100644
+--- a/modules/database/mod_dbd.c
++++ b/modules/database/mod_dbd.c
+@@ -721,7 +721,7 @@ DBD_DECLARE_NONSTD(void) ap_dbd_close(server_rec *s, ap_dbd_t *rec)
+     }
+     svr = ap_get_module_config(s->module_config, &dbd_module);
+ 
+-    if (svr == NULL || svr->cfg == NULL || svr->group == NULL) {
++    if (svr == NULL || svr->cfg == NULL) {
+         return;
+     }
+ 
+@@ -729,7 +729,7 @@ DBD_DECLARE_NONSTD(void) ap_dbd_close(server_rec *s, ap_dbd_t *rec)
+         apr_pool_destroy(rec->pool);
+     }
+ #if APR_HAS_THREADS
+-    else {
++    else if (svr->group != NULL) {
+         apr_reslist_release(svr->group->reslist, rec);
+     }
+ #endif
+@@ -770,7 +770,7 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+         return NULL;
+     }
+     svr = ap_get_module_config(s->module_config, &dbd_module);
+-    if (svr == NULL || svr->group == NULL || svr->cfg == NULL) {
++    if (svr == NULL || svr->cfg == NULL) {
+         return NULL;
+     }
+     group = svr->group;
+@@ -793,6 +793,9 @@ DBD_DECLARE_NONSTD(ap_dbd_t*) ap_dbd_open(apr_pool_t *pool, server_rec *s)
+         }
+         return rec;
+     }
++    if (group == NULL) {
++        return NULL;
++    }
+ 
+ #if APR_HAS_THREADS
+     /* If initial pool setup failed, every retry must inspect and update the
+diff --git a/modules/filters/mod_deflate.c b/modules/filters/mod_deflate.c
+index 0adb092..decc060 100644
+--- a/modules/filters/mod_deflate.c
++++ b/modules/filters/mod_deflate.c
+@@ -1079,7 +1079,7 @@ static apr_status_t deflate_in_filter(ap_filter_t *f,
+         if (APR_BRIGADE_EMPTY(ctx->bb)) {
+             rv = ap_get_brigade(f->next, ctx->bb, AP_MODE_READBYTES,
+                                 block, needed);
+-            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(ctx->bb)) {
++            if (rv != APR_SUCCESS) {
+                 return rv;
+             }
+             if (APR_BRIGADE_EMPTY(ctx->bb)) {
+diff --git a/modules/filters/mod_ext_filter.c b/modules/filters/mod_ext_filter.c
+index a2cc41c..1fab64c 100644
+--- a/modules/filters/mod_ext_filter.c
++++ b/modules/filters/mod_ext_filter.c
+@@ -357,6 +357,9 @@ static const char *define_filter(cmd_parms *cmd, void *dummy, const char *args)
+ 
+     /* parsing is done...  register the filter
+      */
++    if (!filter->command) {
++        return "ExtFilterDefine requires a cmd= parameter";
++    }
+     if (filter->mode == OUTPUT_FILTER) {
+         /* XXX need a way to ensure uniqueness among all filters */
+         ap_register_output_filter(filter->name, ef_output_filter, NULL, filter->ftype);
+diff --git a/modules/mappers/mod_rewrite.c b/modules/mappers/mod_rewrite.c
+index 4997eac..0721254 100644
+--- a/modules/mappers/mod_rewrite.c
++++ b/modules/mappers/mod_rewrite.c
+@@ -408,13 +408,15 @@ static char *current_logtime(request_rec *r)
+     apr_time_exp_t t;
+     char tstr[80];
+     apr_size_t len;
++    int gmtoff;
+ 
+     apr_time_exp_lt(&t, apr_time_now());
++    gmtoff = t.tm_gmtoff < 0 ? -t.tm_gmtoff : t.tm_gmtoff;
+ 
+     apr_strftime(tstr, &len, sizeof(tstr), "[%d/%b/%Y:%H:%M:%S ", &t);
+     apr_snprintf(tstr+len, sizeof(tstr)-len, "%c%.2d%.2d]",
+                  t.tm_gmtoff < 0 ? '-' : '+',
+-                 t.tm_gmtoff / (60*60), t.tm_gmtoff % (60*60));
++                 gmtoff / (60*60), (gmtoff % (60*60)) / 60);
+ 
+     return apr_pstrdup(r->pool, tstr);
+ }
+diff --git a/modules/proxy/mod_proxy_ajp.c b/modules/proxy/mod_proxy_ajp.c
+index 9785c68..536693d 100644
+--- a/modules/proxy/mod_proxy_ajp.c
++++ b/modules/proxy/mod_proxy_ajp.c
+@@ -122,7 +122,7 @@ static apr_status_t ajp_read_body_chunk(request_rec *r,
+         if (APR_BRIGADE_EMPTY(bb)) {
+             rv = ap_get_brigade(r->input_filters, bb, AP_MODE_READBYTES,
+                                 APR_BLOCK_READ, capacity);
+-            if (rv != APR_SUCCESS && APR_BRIGADE_EMPTY(bb)) {
++            if (rv != APR_SUCCESS) {
+                 return rv;
+             }
+             if (APR_BRIGADE_EMPTY(bb)) {
+diff --git a/modules/ssl/ssl_engine_init.c b/modules/ssl/ssl_engine_init.c
+index 97b192b..ba85059 100644
+--- a/modules/ssl/ssl_engine_init.c
++++ b/modules/ssl/ssl_engine_init.c
+@@ -155,6 +155,7 @@ int ssl_init_Module(apr_pool_t *p, apr_pool_t *plog,
+     ssl_rand_seed(base_server, ptemp, SSL_RSCTX_STARTUP, "Init: ");
+ 
+ #ifdef HAVE_FIPS
++    sc = mySrvConfig(base_server);
+     if(sc->fips) {
+         if (!FIPS_mode()) {
+             if (FIPS_mode_set(1)) {
+diff --git a/modules/ssl/ssl_engine_io.c b/modules/ssl/ssl_engine_io.c
+index f2cfe37..f05c1a4 100644
+--- a/modules/ssl/ssl_engine_io.c
++++ b/modules/ssl/ssl_engine_io.c
+@@ -716,7 +716,8 @@ static apr_status_t ssl_io_input_read(bio_filter_in_ctx_t *inctx,
+                 /* We want to rollback this read. */
+                 char_buffer_write(&inctx->cbuf, buf, rc);
+             }
+-            return inctx->rc;
++            inctx->rc = APR_SUCCESS;
++            return APR_SUCCESS;
+         }
+         else if (rc == 0) {
+             /* If EAGAIN, we will loop given a blocking read,
+diff --git a/modules/ssl/ssl_engine_vars.c b/modules/ssl/ssl_engine_vars.c
+index a5b5316..2dec8c1 100644
+--- a/modules/ssl/ssl_engine_vars.c
++++ b/modules/ssl/ssl_engine_vars.c
+@@ -258,9 +258,11 @@ char *ssl_var_lookup(apr_pool_t *p, server_rec *s, conn_rec *c, request_rec *r,
+         }
+         /* all other env-variables from the parent Apache process */
+         else if (strlen(var) > 4 && strcEQn(var, "ENV:", 4)) {
+-            result = apr_table_get(r->notes, var+4);
+-            if (result == NULL)
+-                result = apr_table_get(r->subprocess_env, var+4);
++            if (r != NULL) {
++                result = apr_table_get(r->notes, var+4);
++                if (result == NULL)
++                    result = apr_table_get(r->subprocess_env, var+4);
++            }
+             if (result == NULL)
+                 result = getenv(var+4);
+         }
+diff --git a/modules/ssl/ssl_util_ssl.c b/modules/ssl/ssl_util_ssl.c
+index 1d52748..8e1ef79 100644
+--- a/modules/ssl/ssl_util_ssl.c
++++ b/modules/ssl/ssl_util_ssl.c
+@@ -518,10 +518,12 @@ int SSL_CTX_use_certificate_chain(
+         X509_free(x509);
+     }
+ #if OPENSSL_VERSION_NUMBER < 0x10100000L
+-    extra_certs=SSL_CTX_get_extra_certs(ctx);
+-    if (extra_certs != NULL) {
+-        sk_X509_pop_free((STACK_OF(X509) *)extra_certs, X509_free);
+-        SSL_CTX_set_extra_certs(ctx,NULL);
++    {
++        STACK_OF(X509) *extra_certs = SSL_CTX_get_extra_certs(ctx);
++        if (extra_certs != NULL) {
++            sk_X509_pop_free(extra_certs, X509_free);
++            SSL_CTX_set_extra_certs(ctx, NULL);
++        }
+     }
+ #else
+     SSL_CTX_clear_extra_chain_certs(ctx);
+diff --git a/server/scoreboard.c b/server/scoreboard.c
+index b857ed8..1433738 100644
+--- a/server/scoreboard.c
++++ b/server/scoreboard.c
+@@ -569,17 +569,20 @@ AP_DECLARE(int) ap_update_child_status_from_indexes(int child_num,
+                                                     REMOTE_NOLOOKUP, NULL);
+             {
+                 char value[sizeof(ws->client)];
++                memset(value, 0, sizeof(value));
+                 apr_cpystrn(value, client ? client : (c->remote_ip ? c->remote_ip : ""),
+                             sizeof(value));
+                 sb_store_bytes(ws->client, value, sizeof(ws->client));
+             }
+             {
+                 char value[sizeof(ws->request)];
++                memset(value, 0, sizeof(value));
+                 copy_request(value, sizeof(value), r);
+                 sb_store_bytes(ws->request, value, sizeof(ws->request));
+             }
+             {
+                 char value[sizeof(ws->vhost)];
++                memset(value, 0, sizeof(value));
+                 apr_cpystrn(value, r->server->server_hostname
+                             ? r->server->server_hostname : "",
+                             sizeof(value));
+diff --git a/server/util.c b/server/util.c
+index 6b22f6d..9bbd89a 100644
+--- a/server/util.c
++++ b/server/util.c
+@@ -2330,14 +2330,14 @@ AP_DECLARE(apr_status_t) ap_timeout_parameter_parse(
+         switch (*(++time_str)) {
+         /* Time is in miliseconds */
+         case 's':
+-            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 1000) {
++            if (time_str[1] != '\0' || tout > APR_INT64_MAX / 1000) {
+                 return APR_EGENERAL;
+             }
+             *timeout = (apr_interval_time_t)(tout * 1000);
+             break;
+         /* Time is in minutes */
+         case 'i':
+-            if (time_str[2] != '\0' || tout > APR_INT64_MAX / 60000000) {
++            if (time_str[1] != '\0' || tout > APR_INT64_MAX / 60000000) {
+                 return APR_EGENERAL;
+             }
+             *timeout = (apr_interval_time_t)(tout * 60000000);
+diff --git a/support/htcacheclean.c b/support/htcacheclean.c
+index cd1d63d..f6c4f6a 100644
+--- a/support/htcacheclean.c
++++ b/support/htcacheclean.c
+@@ -640,12 +640,16 @@ static void purge(char *path, apr_pool_t *pool, apr_off_t max)
+          e = APR_RING_NEXT(e, link)) {
+         if (e->hsize < 0 || e->dsize < 0 ||
+             e->hsize > APR_INT64_MAX - sum) {
+-            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
++            if (errfile) {
++                apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
++            }
+             return;
+         }
+         sum += e->hsize;
+         if (e->dsize > APR_INT64_MAX - sum) {
+-            apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
++            if (errfile) {
++                apr_file_printf(errfile, "cache size accounting overflow" APR_EOL_STR);
++            }
+             return;
+         }
+         sum += e->dsize;
+diff --git a/support/htpasswd.c b/support/htpasswd.c
+index 5376d23..5a7aab0 100644
+--- a/support/htpasswd.c
++++ b/support/htpasswd.c
+@@ -630,7 +630,7 @@ int main(int argc, const char * const argv[])
+             goto cleanup;
+         }
+         if (mask & APHTP_NOFILE) {
+-            printf("%s" NL, record);
++            fputs(record, stdout);
+             goto cleanup;
+         }
+     }

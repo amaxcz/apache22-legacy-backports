@@ -228,3 +228,4 @@ hardening-audit-0250-cgid-pid-comment.patch
 hardening-audit-0250-p1-guards.patch
 hardening-audit-0250-p1-p2-sweep.patch
 hardening-audit-0250-ext-filter-stdin-null.patch
+hardening-audit-0524-fixes.patch
