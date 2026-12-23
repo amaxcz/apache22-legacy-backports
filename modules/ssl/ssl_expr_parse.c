@@ -1237,6 +1237,7 @@ int yynerrs;
      Keep to zero when no symbol should be popped.  */
   int yylen = 0;
 
+  memset (yyssa, 0, sizeof (yyssa));
   memset (yyvsa, 0, sizeof (yyvsa));
 
   YYDPRINTF ((stderr, "Starting parse\n"));
