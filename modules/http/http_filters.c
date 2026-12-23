@@ -729,6 +729,10 @@ static int check_header(struct check_header_ctx *ctx,
         return 0;
     }
 
+    if (!val || !*val) {
+        return 0;
+    }
+
     for (pos = *val; *pos; pos = end) {
         end = ap_scan_http_field_content(pos);
         if (*end) {
@@ -741,7 +745,7 @@ static int check_header(struct check_header_ctx *ctx,
                               ap_escape_logitem(ctx->r->pool, pos));
                 return 0;
             }
-            if (!dst && *val) {
+            if (!dst) {
                 *val = dst = apr_palloc(ctx->r->pool, strlen(*val) + 1);
             }
         }

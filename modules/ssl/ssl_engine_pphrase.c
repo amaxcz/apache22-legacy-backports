@@ -160,6 +160,7 @@ ssl_pphrase_die(apr_array_header_t *arr, char **current)
         pphrase_array_clear(arr);
     }
     ssl_die();
+    exit(1);
 }
 
 void ssl_pphrase_Handle(server_rec *s, apr_pool_t *p)
