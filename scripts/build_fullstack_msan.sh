@@ -20,6 +20,7 @@ trap 'rm -rf "$WORK_ROOT"' EXIT
 # libraries or hand-written assembly (OpenSSL is therefore built with no-asm).
 SAN_FLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=memory -fsanitize-memory-track-origins=2"
 export CC=clang
+export CXX=clang++
 export CFLAGS="$SAN_FLAGS"
 export LDFLAGS="-fsanitize=memory -fsanitize-memory-track-origins=2"
 
@@ -92,7 +93,7 @@ build_pcre() {
   tar -xzf "$TARBALL_DIR/pcre-8.45.tar.gz" -C "$WORK_ROOT"
   cd "$WORK_ROOT/pcre-8.45"
   ./configure --prefix="$PREFIX/pcre" --enable-static --disable-shared \
-    --enable-utf --enable-unicode-properties --disable-jit --disable-stack-for-recursion
+    --disable-cpp --enable-utf --enable-unicode-properties --disable-jit --disable-stack-for-recursion
   make -j"$(nproc)"
   make install
 }
