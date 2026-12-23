@@ -1859,14 +1859,9 @@ apr_status_t ap_http_outerror_filter(ap_filter_t *f,
          e = APR_BUCKET_NEXT(e))
     {
         if (AP_BUCKET_IS_ERROR(e)) {
-            /*
-             * Start of error handling state tree. Just one condition
-             * right now :)
-             */
-            if (((ap_bucket_error *)(e->data))->status == HTTP_BAD_GATEWAY) {
-                /* stream aborted and we have not ended it yet */
-                r->connection->keepalive = AP_CONN_CLOSE;
-            }
+            /* Close the connection on any post-header error bucket so the
+             * client cannot mistake an aborted chunked stream for complete. */
+            r->connection->keepalive = AP_CONN_CLOSE;
             continue;
         }
         /* Detect EOC buckets and memorize this in the context. */

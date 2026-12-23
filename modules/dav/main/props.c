@@ -725,13 +725,13 @@ DAV_DECLARE(dav_get_props_result) dav_get_props(dav_propdb *propdb,
     apr_text_header hdr_ns = { 0 };
     int have_good = 0;
     dav_get_props_result result = { 0 };
+    char *marks_liveprop;
+    dav_xmlns_info *xi;
+    int xi_filled = 0;
 
     if (!elem) {
         return result;
     }
-    char *marks_liveprop;
-    dav_xmlns_info *xi;
-    int xi_filled = 0;
 
     /* ### NOTE: we should pass in TWO buffers -- one for keys, one for
        the marks */

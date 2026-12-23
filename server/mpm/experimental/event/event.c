@@ -1034,6 +1034,15 @@ static void *listener_thread(apr_thread_t * thd, void *dummy)
                     signal_threads(ST_GRACEFUL);
                     goto listener_shutdown;
                 }
+                if (pt->status == 1) {
+                    apr_thread_mutex_unlock(timeout_mutex);
+                    if (ap_queue_info_set_idle(worker_queue_info, NULL) == APR_SUCCESS) {
+                        have_idle_worker = 0;
+                    }
+                    out_pfd++;
+                    num--;
+                    continue;
+                }
                 switch (cs->state) {
                 case CONN_STATE_CHECK_REQUEST_LINE_READABLE:
                     cs->state = CONN_STATE_READ_REQUEST_LINE;

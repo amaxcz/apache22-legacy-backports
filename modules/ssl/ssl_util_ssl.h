@@ -96,7 +96,7 @@ int         SSL_CTX_use_certificate_chain(SSL_CTX *, char *, int, modssl_read_bi
 char       *SSL_SESSION_id2sz(unsigned char *, int, char *, int);
 
 /** util functions for OpenSSL+sslc compat */
-int modssl_session_get_time(SSL_SESSION *session);
+long modssl_session_get_time(SSL_SESSION *session);
 
 DH *modssl_dh_configure(const unsigned char *p, int plen,
                         const unsigned char *g, int glen);

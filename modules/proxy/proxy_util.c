@@ -2552,35 +2552,41 @@ static apr_status_t send_http_connect(proxy_conn_rec *backend,
     /* Size the complete request first so a long Host/Auth header cannot be
      * silently truncated into a malformed CONNECT request. */
     if (forward->proxy_auth != NULL) {
+        int is_ipv6 = (strchr(forward->target_host, ':') != NULL);
         request_len = apr_snprintf(NULL, 0,
-                                   "CONNECT %s:%d HTTP/1.0" CRLF
+                                   "CONNECT %s%s%s:%d HTTP/1.0" CRLF
                                    "Proxy-Authorization: %s" CRLF
                                    "Proxy-agent: %s" CRLF CRLF,
-                                   forward->target_host, forward->target_port,
+                                   is_ipv6 ? "[" : "", forward->target_host,
+                                   is_ipv6 ? "]" : "", forward->target_port,
                                    forward->proxy_auth, ap_get_server_banner());
         if (request_len < 0 || (apr_size_t)request_len >= sizeof(buffer)) {
             return APR_ENOSPC;
         }
         written = apr_snprintf(buffer, sizeof(buffer),
-                               "CONNECT %s:%d HTTP/1.0" CRLF
+                               "CONNECT %s%s%s:%d HTTP/1.0" CRLF
                                "Proxy-Authorization: %s" CRLF
                                "Proxy-agent: %s" CRLF CRLF,
-                               forward->target_host, forward->target_port,
+                               is_ipv6 ? "[" : "", forward->target_host,
+                               is_ipv6 ? "]" : "", forward->target_port,
                                forward->proxy_auth, ap_get_server_banner());
     }
     else {
+        int is_ipv6 = (strchr(forward->target_host, ':') != NULL);
         request_len = apr_snprintf(NULL, 0,
-                                   "CONNECT %s:%d HTTP/1.0" CRLF
+                                   "CONNECT %s%s%s:%d HTTP/1.0" CRLF
                                    "Proxy-agent: %s" CRLF CRLF,
-                                   forward->target_host, forward->target_port,
+                                   is_ipv6 ? "[" : "", forward->target_host,
+                                   is_ipv6 ? "]" : "", forward->target_port,
                                    ap_get_server_banner());
         if (request_len < 0 || (apr_size_t)request_len >= sizeof(buffer)) {
             return APR_ENOSPC;
         }
         written = apr_snprintf(buffer, sizeof(buffer),
-                               "CONNECT %s:%d HTTP/1.0" CRLF
+                               "CONNECT %s%s%s:%d HTTP/1.0" CRLF
                                "Proxy-agent: %s" CRLF CRLF,
-                               forward->target_host, forward->target_port,
+                               is_ipv6 ? "[" : "", forward->target_host,
+                               is_ipv6 ? "]" : "", forward->target_port,
                                ap_get_server_banner());
     }
     if (written != request_len) {

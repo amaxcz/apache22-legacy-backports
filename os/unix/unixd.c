@@ -419,6 +419,9 @@ AP_DECLARE(void) unixd_set_rlimit(cmd_parms *cmd, struct rlimit **plimit,
             limit->rlim_max = max;
         }
     }
+    if (limit->rlim_cur > limit->rlim_max) {
+        limit->rlim_cur = limit->rlim_max;
+    }
 #else
 
     ap_log_error(APLOG_MARK, APLOG_ERR, 0, cmd->server,

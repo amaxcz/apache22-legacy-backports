@@ -585,7 +585,7 @@ char *SSL_SESSION_id2sz(unsigned char *id, int idlen,
 
 /* sslc+OpenSSL compat */
 
-int modssl_session_get_time(SSL_SESSION *session)
+long modssl_session_get_time(SSL_SESSION *session)
 {
 #ifdef OPENSSL_VERSION_NUMBER
     return SSL_SESSION_get_time(session);

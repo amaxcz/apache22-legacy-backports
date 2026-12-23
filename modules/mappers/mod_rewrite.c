@@ -1351,13 +1351,18 @@ static apr_status_t rewrite_map_discard_line(apr_file_t *fpout, char current)
 {
     apr_status_t rv;
     apr_size_t nbytes;
+    apr_size_t discarded = 0;
 
     while (current != '\n') {
+        if (discarded >= REWRITE_PRG_MAP_MAX_OUTPUT) {
+            return APR_ENOSPC;
+        }
         nbytes = 1;
         rv = apr_file_read(fpout, &current, &nbytes);
         if (rv != APR_SUCCESS || nbytes != 1) {
             return rv == APR_SUCCESS ? APR_EOF : rv;
         }
+        discarded++;
     }
 
     return APR_SUCCESS;

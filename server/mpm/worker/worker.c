@@ -1895,7 +1895,7 @@ int ap_mpm_run(apr_pool_t *_pconf, apr_pool_t *plog, server_rec *s)
                 apr_proc_mutex_name(accept_mutex),
                 apr_proc_mutex_defname());
 #endif
-    restart_pending = shutdown_pending = 0;
+    restart_pending = 0;
     apr_atomic_xchg32(&mpm_state, AP_MPMQ_RUNNING);
 
     server_main_loop(remaining_children_to_start);

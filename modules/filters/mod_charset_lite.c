@@ -917,6 +917,14 @@ static apr_status_t xlate_out_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             }
             if (APR_BUCKET_IS_METADATA(dptr)) {
                 apr_bucket *metadata_bucket;
+                if (space_avail < sizeof(tmp)) {
+                    rv = send_downstream(f, tmp, sizeof(tmp) - space_avail);
+                    space_avail = sizeof(tmp);
+                    if (rv != APR_SUCCESS) {
+                        done = 1;
+                        break;
+                    }
+                }
                 metadata_bucket = dptr;
                 dptr = APR_BUCKET_NEXT(dptr);
                 APR_BUCKET_REMOVE(metadata_bucket);

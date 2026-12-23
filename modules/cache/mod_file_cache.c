@@ -157,8 +157,11 @@ static void cache_the_file(cmd_parms *cmd, const char *filename, int mmap)
         return;
     }
 
-    rc = apr_file_open(&fd, fspec, APR_READ | APR_BINARY | APR_XTHREAD,
-                       APR_OS_DEFAULT, cmd->pool);
+    rc = apr_file_open(&fd, fspec, APR_READ | APR_BINARY | APR_XTHREAD
+#if APR_HAS_SENDFILE
+                       | (!mmap ? APR_SENDFILE_ENABLED : 0)
+#endif
+                       , APR_OS_DEFAULT, cmd->pool);
     if (rc != APR_SUCCESS) {
         ap_log_error(APLOG_MARK, APLOG_WARNING, rc, cmd->server,
                      "mod_file_cache: unable to open(%s, O_RDONLY), skipping", fspec);

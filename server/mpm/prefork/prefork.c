@@ -683,6 +683,10 @@ static void child_main(int child_num_arg)
         /* if we accept() something we don't want to die, so we have to
          * defer the exit
          */
+        if (die_now) {
+            SAFE_ACCEPT(accept_mutex_off());
+            clean_child_exit(0);
+        }
         status = lr->accept_func(&csd, lr, ptrans);
 
         SAFE_ACCEPT(accept_mutex_off());      /* unlock after "accept" */

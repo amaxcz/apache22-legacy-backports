@@ -1056,20 +1056,28 @@ static int ef_input_filter(ap_filter_t *f, apr_bucket_brigade *bb,
         return ap_get_brigade(f->next, bb, mode, block, readbytes);
     }
 
-    rv = ap_get_brigade(f->next, bb, mode, block, readbytes);
-    if (rv != APR_SUCCESS) {
-        return rv;
-    }
+    do {
+        rv = ap_get_brigade(f->next, bb, mode, block, readbytes);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+        if (APR_BRIGADE_EMPTY(bb)) {
+            return block == APR_BLOCK_READ ? APR_EAGAIN : APR_SUCCESS;
+        }
 
-    rv = ef_unified_filter(f, bb);
-    if (rv != APR_SUCCESS && rv != AP_FILTER_ERROR &&
-        ctx->dc->onfail == 1) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
-                      "ef_unified_filter() failed; removing input filter");
-        ap_remove_input_filter(f);
-        return ap_get_brigade(f->next, bb, mode, block, readbytes);
-    }
-    return rv;
+        rv = ef_unified_filter(f, bb);
+        if (rv != APR_SUCCESS && rv != AP_FILTER_ERROR &&
+            ctx->dc->onfail == 1) {
+            ap_log_rerror(APLOG_MARK, APLOG_ERR, rv, f->r,
+                          "ef_unified_filter() failed; removing input filter");
+            ap_remove_input_filter(f);
+            return ap_get_brigade(f->next, bb, mode, block, readbytes);
+        }
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+    } while (block == APR_BLOCK_READ && APR_BRIGADE_EMPTY(bb));
+    return APR_SUCCESS;
 }
 
 module AP_MODULE_DECLARE_DATA ext_filter_module =
