@@ -219,3 +219,4 @@ hardening-audit-2325-formats-and-resources.patch
 hardening-audit-2325-xml-ftp-balancer.patch
 hardening-audit-2325-example-trace-and-info.patch
 hardening-audit-2325-cgi-core-worker.patch
+hardening-audit-2325-error-path-guards.patch

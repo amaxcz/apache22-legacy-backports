@@ -1,0 +1,92 @@
+diff --git a/modules/experimental/mod_example.c b/modules/experimental/mod_example.c
+index da4cfd0..d627caf 100644
+--- a/modules/experimental/mod_example.c
++++ b/modules/experimental/mod_example.c
+@@ -878,12 +878,7 @@ static int x_post_config(apr_pool_t *pconf, apr_pool_t *plog,
+ {
+ #if APR_HAS_THREADS
+     apr_status_t rv;
+-#endif
+-    /*
+-     * Log the call and exit.
+-     */
+-    trace_add(NULL, NULL, NULL, "x_post_config()");
+-#if APR_HAS_THREADS
++    setup_module_cells();
+     if (!trace_mutex) {
+         rv = apr_thread_mutex_create(&trace_mutex, APR_THREAD_MUTEX_DEFAULT,
+                                      x_pool);
+@@ -894,6 +889,10 @@ static int x_post_config(apr_pool_t *pconf, apr_pool_t *plog,
+         }
+     }
+ #endif
++    /*
++     * Log the call and exit.
++     */
++    trace_add(NULL, NULL, NULL, "x_post_config()");
+     return OK;
+ }
+ 
+diff --git a/modules/generators/mod_asis.c b/modules/generators/mod_asis.c
+index 33ec153..f9c6e5c 100644
+--- a/modules/generators/mod_asis.c
++++ b/modules/generators/mod_asis.c
+@@ -110,12 +110,14 @@ static int asis_handler(request_rec *r)
+             b = apr_bucket_file_create(f, pos, AP_MAX_SENDFILE,
+                                        r->pool, c->bucket_alloc);
+             while (fsize > AP_MAX_SENDFILE) {
++                apr_bucket *next = NULL;
+                 APR_BRIGADE_INSERT_TAIL(bb, b);
+-                if (apr_bucket_copy(b, &b) != APR_SUCCESS) {
++                if (apr_bucket_copy(b, &next) != APR_SUCCESS) {
+                     apr_brigade_destroy(bb);
+                     apr_file_close(f);
+                     return HTTP_INTERNAL_SERVER_ERROR;
+                 }
++                b = next;
+                 b->start += AP_MAX_SENDFILE;
+                 fsize -= AP_MAX_SENDFILE;
+             }
+diff --git a/modules/metadata/mod_mime_magic.c b/modules/metadata/mod_mime_magic.c
+index 3c90573..b9153a6 100644
+--- a/modules/metadata/mod_mime_magic.c
++++ b/modules/metadata/mod_mime_magic.c
+@@ -1837,7 +1837,9 @@ static void mprint(request_rec *r, union VALUETYPE *p, struct magic *m)
+     case DATE:
+     case BEDATE:
+     case LEDATE:
+-        apr_ctime(time_str, apr_time_from_sec((time_t)p->l));
++        if (apr_ctime(time_str, apr_time_from_sec((time_t)p->l)) != APR_SUCCESS) {
++            time_str[0] = '\0';
++        }
+         pp = time_str;
+         if (m->desc_arg == MAGIC_DESC_STRING)
+             (void) magic_rsl_printf(r, m->desc, pp);
+diff --git a/modules/proxy/mod_proxy_ftp.c b/modules/proxy/mod_proxy_ftp.c
+index ccd607a..fabf2df 100644
+--- a/modules/proxy/mod_proxy_ftp.c
++++ b/modules/proxy/mod_proxy_ftp.c
+@@ -470,6 +470,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+         /* make sure page intro gets sent out */
+         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_flush_create(c->bucket_alloc));
+         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
++            apr_brigade_cleanup(out);
+             return rv;
+         }
+         apr_brigade_cleanup(out);
+@@ -629,6 +630,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+                                                             c->bucket_alloc));
+         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_flush_create(c->bucket_alloc));
+         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
++            apr_brigade_cleanup(out);
+             return rv;
+         }
+         apr_brigade_cleanup(out);
+@@ -642,6 +644,7 @@ static apr_status_t proxy_send_dir_filter(ap_filter_t *f,
+         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_flush_create(c->bucket_alloc));
+         APR_BRIGADE_INSERT_TAIL(out, apr_bucket_eos_create(c->bucket_alloc));
+         if (APR_SUCCESS != (rv = ap_pass_brigade(f->next, out))) {
++            apr_brigade_cleanup(out);
+             return rv;
+         }
+         apr_brigade_cleanup(out);
