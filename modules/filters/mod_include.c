@@ -3050,7 +3050,11 @@ static apr_size_t find_argument(include_ctx_t *ctx, const char *data,
 {
     struct ssi_internal_ctx *intern = ctx->intern;
     const char *p = data;
-    const char *ep = data + len;
+    const char *ep = data ? data + len : NULL;
+
+    if (!data || !len) {
+        return 0;
+    }
 
     switch (intern->state) {
     case PARSE_ARG:

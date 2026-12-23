@@ -1683,6 +1683,9 @@ static int inflate_out_header(deflate_ctx *ctx, const char **data,
         case 6:
             ctx->inflate_init = 1;
             break;
+
+        default:
+            return -1;
         }
     }
 
