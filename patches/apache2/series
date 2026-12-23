@@ -244,3 +244,4 @@ hardening-zero-analyzer-warnings.patch
 hardening-ssl-expr-yyptr-zero.patch
 hardening-ssl-expr-pragma.patch
 hardening-ssl-expr-stack-guard.patch
+hardening-ssl-expr-yycopy-guard.patch
