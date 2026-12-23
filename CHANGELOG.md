@@ -4,6 +4,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 
 ## History
 
+- [2026-12-23](#2026-12-23)
 - [2026-12-22](#2026-12-22)
 - [2026-12-20](#2026-12-20)
 - [2026-12-18](#2026-12-18)
@@ -14,6 +15,17 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - [2026-12-12](#2026-12-12)
 - [2026-12-11](#2026-12-11)
 - [2026-12-10](#2026-12-10)
+
+## 2026-12-23
+
+### Audit 2325 and 0250 follow-up
+
+- Added defensive guards across core filters, event/worker MPM teardown and `pod.c`, `mod_proxy_http`, `mod_proxy_ftp`, `mod_proxy_balancer`, `mod_asis`, `mod_cgi`/`mod_cgid`, `mod_info`, `mod_ident`, `mod_mime_magic`, `mod_authn_anon`, `mod_authn_dbm`, `mod_dbd`, `mod_alias`, `mod_setenvif`, `mod_cern_meta`, `mod_example`, `util_ldap`, `util_filter`, `util_script`, `util_xml`, `ab`, `htdbm`, and `logresolve`; declined handler hooks when `r->handler` is `NULL`.
+- Checked `apr_ctime()` status in `mod_mime_magic`, created `mod_example`'s trace mutex before the first `trace_add(NULL, ...)`, cleaned up `mod_proxy_ftp`'s reusable output brigade on `ap_pass_brigade()` errors, and used a separate output pointer for `apr_bucket_copy()` in `mod_asis`.
+- Initialized `mc->bMutexChildInitFailed = FALSE` in `mod_ssl`'s `ssl_config_global_create()` so SHMCB and session-cache locking do not fail silently on uninitialized `apr_palloc` memory.
+- Fixed confirmed `0250` P0 and SSL issues: preserved the looked-up base provider in `mod_authn_alias`, cleared `group->rec` after destroying a failed non-threaded `mod_dbd` connection pool, kept `util_ldap` `ldc->reason` free of `r->pool` pointers, guarded `APR_BUCKET_IS_EOS(APR_BRIGADE_LAST(...))` against empty brigades across `util_filter`, `byterange_filter`, `mod_disk_cache`, and `mod_proxy_http`, added overflow checks (`dav_lock_size_add`) in `modules/dav/fs/lock.c`, guarded empty URIs / `NULL` ETags / `NULL` `r->user` in `dav_validate_resource_state()`, validated AJP status reason lines against CR/LF/control bytes, checked `apr_bucket_copy()` in `default_handler()`, rejected negative `ns_count` and removed a duplicate check in `modules/dav/fs/dbm.c`, added `sizeof(time_t)` to the SDBM limit in `ssl_scache_dbm.c`, and added `NULL` checks in `ssl_engine_vars.c`.
+- Disabled `mod_mem_cache`'s `CACHE_TYPE_FILE` provider only under threaded MPMs (`worker`/`event`) to avoid shared OS file-descriptor offset races while keeping `prefork` behavior intact; bounded `mod_cgid` control-socket I/O with a 5-second timeout (reset before CGI execution) and always dropped `script_hash` entries on `GETPID_REQ`.
+- Documented intentional compatibility and scope trade-offs in `mod_mem_cache.c`, `ssl_engine_dh.c` (preserving `dh1024`/`dh512` fallback for legacy clients alongside `dh2048+` for standard keys), and `mod_cgid.c` (`SIGCHLD=SIG_IGN` PID-reuse window).
 
 ## 2026-12-22
 
