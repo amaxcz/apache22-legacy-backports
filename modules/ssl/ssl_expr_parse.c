@@ -1296,19 +1296,10 @@ int yynerrs;
 	yytype_int16 *yyss1 = yyss;
 	union yyalloc *yyptr =
 	  (union yyalloc *) YYSTACK_ALLOC (YYSTACK_BYTES (yystacksize));
-	if (! yyptr)
+	if (! yyptr || ! yyss || ! yyvs || yysize > yystacksize)
 	  goto yyexhaustedlab;
 	memset (yyptr, 0, YYSTACK_BYTES (yystacksize));
-#if defined(__GNUC__) && __GNUC__ >= 10
-	/* Both yyssa and yyptr are zero-initialized; GCC -fanalyzer still
-	 * reports a false positive on Bison's __builtin_memcpy relocation. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wanalyzer-use-of-uninitialized-value"
-#endif
 	YYSTACK_RELOCATE (yyss);
-#if defined(__GNUC__) && __GNUC__ >= 10
-#pragma GCC diagnostic pop
-#endif
 	YYSTACK_RELOCATE (yyvs);
 
 #  undef YYSTACK_RELOCATE
