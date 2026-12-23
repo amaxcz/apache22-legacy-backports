@@ -60,6 +60,7 @@ Here we track the security fixes, compatibility work, and maintenance updates ma
 - Zero-initialized relocated `mod_ssl` expression parser stacks before copying existing states.
 - Scoped a GCC 10+ analyzer diagnostic suppression solely to the zero-initialized Bison stack relocation call in `mod_ssl`.
 - Added explicit `NULL` and bounds checks around `YYCOPY` and `YYSTACK_RELOCATE` in `mod_ssl` expression parsing while keeping the fast `__builtin_memcpy` path on GCC.
+- Zero-initialized the Bison semantic value stack (`yyvsa`) before parsing expressions in `mod_ssl`.
 
 ## 2026-12-22
 
