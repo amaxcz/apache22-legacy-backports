@@ -601,7 +601,12 @@ static DH *get_dh8192(void)
                                dh8192_g, sizeof(dh8192_g));
 }
 
-/* Storage and initialization for DH parameters. */
+/* Storage and initialization for DH parameters.
+ * NOTE: Keys >= 1025 bits (all standard 2048+ bit certificates) already select
+ * dh2048 or larger automatically.  The 1024/512-bit entries remain strictly as
+ * a legacy compatibility fallback for <= 1024-bit keys and older clients (e.g.
+ * Java 6/7) that reject DH primes larger than 1024 bits; do not remove without
+ * confirming no legacy DHE clients/certificates remain. */
 static struct dhparam {
     DH *(*const make)(void);          /* function to generate... */
     DH *dh;                           /* ...this, used for keys.... */
